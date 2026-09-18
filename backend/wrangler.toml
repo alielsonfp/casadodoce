@@ -23,7 +23,7 @@ preview_bucket_name = "casadodoce-midia-preview"
 # Cache de Sessão e Configurações Rápidas (Cloudflare KV)
 [[kv_namespaces]]
 binding = "KV_CACHE"
-id = "casadodoce_kv_cache_id"
+id = "50c6f01ab8504814b0c641517c2c3a64"
 
 [vars]
 CHATVOLT_API_KEY = "fcf3431d-6217-4299-8897-e6b9d40874d6"
