@@ -1,0 +1,108 @@
+export interface ChatvoltAttachment {
+  url: string;
+  name: string;
+  mimeType: string;
+  size?: number;
+}
+
+export interface ChatvoltMessageResponse {
+  success: boolean;
+  message?: any;
+  error?: string;
+}
+
+export async function dispararEnvioChatvolt(
+  conversationId: string,
+  anexo: ChatvoltAttachment,
+  mensagemTexto: string,
+  apiKey: string
+): Promise<ChatvoltMessageResponse> {
+  if (!conversationId) {
+    return { success: false, error: 'conversationId não informado.' };
+  }
+
+  const endpoint = `https://api.chatvolt.ai/conversation/message/conversationId/${encodeURIComponent(conversationId)}`;
+  const payload = {
+    message: mensagemTexto,
+    attachments: [anexo]
+  };
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      return {
+        success: false,
+        error: `Chatvolt HTTP ${response.status}: ${JSON.stringify(data)}`
+      };
+    }
+
+    return {
+      success: true,
+      message: data
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: `Falha ao conectar na API da Chatvolt: ${err.message}`
+    };
+  }
+}
+
+export async function salvarVariavelChatvolt(
+  conversationId: string,
+  varName: string,
+  varValue: string,
+  apiKey: string
+): Promise<boolean> {
+  if (!conversationId || !varName) return false;
+
+  const endpoint = 'https://api.chatvolt.ai/variables';
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        conversationId,
+        varName,
+        varValue
+      })
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function obterVariaveisChatvolt(
+  conversationId: string,
+  apiKey: string
+): Promise<Array<{ varName: string; varValue: string }> | null> {
+  if (!conversationId) return null;
+
+  const endpoint = `https://api.chatvolt.ai/variables/${encodeURIComponent(conversationId)}`;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`
+      }
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}

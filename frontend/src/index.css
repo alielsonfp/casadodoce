@@ -1,0 +1,87 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+}
+
+/* Scrollbar estilizada */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0d131f;
+}
+::-webkit-scrollbar-thumb {
+  background: #243048;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #374665;
+}
+
+/* Efeito Glassmorphism Premium */
+.glass-panel {
+  background: rgba(17, 24, 39, 0.75);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.glass-panel-vinho {
+  background: linear-gradient(135deg, rgba(92, 22, 83, 0.25) 0%, rgba(17, 24, 39, 0.85) 100%);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(212, 163, 89, 0.2);
+}
+
+/* Animação de pulso sutil para pedidos novos e status */
+@keyframes subtle-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.85; transform: scale(1.02); }
+}
+
+.animate-subtle-pulse {
+  animation: subtle-pulse 3s infinite ease-in-out;
+}
+
+/* =========================================================================
+   ESTILOS DE IMPRESSÃO DA COMANDA TÉRMICA (80mm)
+   Formatada para impressoras não-fiscais térmicas (Bematech, Epson, Elgin, etc.)
+   ========================================================================= */
+@media print {
+  /* Ocultar tudo na página exceto o container de comanda */
+  body * {
+    visibility: hidden;
+  }
+
+  #thermal-receipt, #thermal-receipt * {
+    visibility: visible;
+  }
+
+  #thermal-receipt {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 80mm !important;
+    max-width: 80mm !important;
+    padding: 2mm 3mm !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: 'Courier New', Courier, monospace !important;
+    font-size: 11pt !important;
+    line-height: 1.25 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  /* Remove margens do navegador na impressão */
+  @page {
+    margin: 0;
+    size: 80mm auto;
+  }
+}

@@ -1,0 +1,107 @@
+export type UserRole = 'admin' | 'operador' | 'cozinha';
+
+export interface User {
+  id: string;
+  nome: string;
+  email: string;
+  perfil: UserRole;
+  ativo?: number;
+  ultimo_login?: string;
+}
+
+export type OrderStatus =
+  | 'Aguardando Pagamento'
+  | 'Em Produção'
+  | 'Pronto'
+  | 'Pronto para Retirada'
+  | 'Saiu para Entrega'
+  | 'Entregue'
+  | 'Cancelado';
+
+export interface Order {
+  id_pedido: string;
+  conversation_id?: string;
+  telefone: string;
+  cliente: string;
+  endereco?: string;
+  itens_lista: string;
+  total_final: number;
+  data_hora: string;
+  status: OrderStatus;
+  data_encomenda?: string;
+  retirada_ou_entrega?: string;
+  loja?: string;
+  observacoes?: string;
+  criado_por?: string;
+}
+
+export interface Product {
+  id: number;
+  nome: string;
+  tamanho: string;
+  massa: string;
+  recheio: string;
+  cobertura: string;
+  preco: string;
+  preco_numerico: number;
+  unidade: string;
+  classe: string;
+  catalogo: string;
+  canal: 'Cliente' | 'Revenda';
+  sob_consulta: number;
+  ativo: number;
+  atualizado_em?: string;
+}
+
+export interface CartItem {
+  nome: string;
+  tamanho?: string;
+  preco: string;
+  preco_numerico?: number;
+  quantidade: number;
+  subtotal: number;
+  observacao?: string;
+}
+
+export interface Cart {
+  chave: string;
+  conversation_id?: string;
+  telefone?: string;
+  cliente?: string;
+  endereco?: string;
+  itens_json: string;
+  total_parcial: number;
+  data_encomenda?: string;
+  retirada_ou_entrega?: string;
+  loja?: string;
+  status: 'aberto' | 'abandonado' | 'convertido';
+  ultima_atualizacao?: string;
+}
+
+export interface CatalogPDF {
+  chave: string;
+  titulo: string;
+  canal: 'Cliente' | 'Revenda';
+  r2_object_key: string;
+  url_publica: string;
+  tamanho_bytes?: number;
+  atualizado_em?: string;
+}
+
+export interface StoreStatus {
+  aberto_agora: boolean;
+  horario_atual: string;
+  dia_semana: string;
+  mensagem: string;
+  proxima_abertura: string;
+}
+
+export interface DashboardStats {
+  pedidos_por_status: Array<{ status: string; count: number; total_valor: number }>;
+  hoje: {
+    pedidos: number;
+    faturamento: number;
+  };
+  carrinhos: Array<{ status: string; count: number; total_parcial: number }>;
+  status_loja: StoreStatus;
+}
