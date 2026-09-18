@@ -83,6 +83,89 @@ export async function atualizarUsuario(
     .run();
 }
 
+// Helpers de NLP e Sanitização para Busca Inteligente
+const STOP_WORDS = new Set(['de', 'da', 'do', 'das', 'dos', 'com', 'e', 'em', 'para', 'c', 'ao', 'a', 'o']);
+
+const SYNONYM_MAP: Record<string, string> = {
+  'martha': 'marta',
+  'banoffee': 'banoff',
+  'banofe': 'banoff',
+  'ovomaltine': 'ovo maltine',
+  'estrogonofe': 'strogonoff'
+};
+
+function sanitizarTermoBusca(termo: string): string {
+  let limpo = normalizeText(termo);
+
+  for (const [chave, valor] of Object.entries(SYNONYM_MAP)) {
+    const reg = new RegExp(`\\b${chave}\\b`, 'gi');
+    limpo = limpo.replace(reg, valor);
+  }
+
+  return limpo;
+}
+
+function singularizarToken(token: string): string {
+  if (token.endsWith('oes')) return token.slice(0, -3) + 'ao';
+  if (token.endsWith('ns')) return token.slice(0, -2) + 'm';
+  if (token.endsWith('es') && token.length > 4) return token.slice(0, -2);
+  if (token.endsWith('s') && !token.endsWith('ss') && token.length > 3) return token.slice(0, -1);
+  return token;
+}
+
+/**
+ * Gera variantes cirúrgicas para busca em SQLite sem explodir em falsos positivos.
+ * Evita substituir todas as vogais por wildcard '_' (o que causava falso positivo como 'camarao' -> 'maracuja').
+ */
+function gerarVariantesToken(token: string): string[] {
+  const variantes = new Set<string>();
+  const base = token.toLowerCase();
+  variantes.add(base);
+
+  const sing = singularizarToken(base);
+  variantes.add(sing);
+
+  // Equivalências numéricas pontuais
+  if (base === '4' || sing === '4') variantes.add('quatro');
+  if (base === 'quatro' || sing === 'quatro') variantes.add('4');
+  if (base === '2' || sing === '2') variantes.add('dois');
+  if (base === 'dois' || sing === 'dois') variantes.add('2');
+
+  for (const t of [base, sing]) {
+    // 1. Terminação 'ao' -> '_o' (ex: limao -> lim_o, camarao -> camar_o, requeijao -> requeij_o, empadao -> empad_o)
+    if (t.endsWith('ao') && t.length > 2) {
+      variantes.add(t.slice(0, -2) + '_o');
+    }
+
+    // 2. Cedilha: 'c' seguido de a/o/u -> '_a', '_o', '_u' (ex: pacoca -> pa_oca, acucar -> a_ucar)
+    if (t.includes('c')) {
+      const comCedilha = t.replace(/c(?=[aou])/g, '_');
+      if (comCedilha !== t) {
+        variantes.add(comCedilha);
+      }
+    }
+
+    // 3. Casos de palavras curtas ou com múltiplos acentos
+    if (t === 'maca') {
+      variantes.add('ma_a');
+      variantes.add('ma__');
+    }
+
+    // 4. Acento final: palavras que terminam em a, e, o (ex: alema -> alem_, cafe -> caf_, bento -> bent_, maracuja -> maracuj_)
+    if (t.length >= 4 && (t.endsWith('a') || t.endsWith('e') || t.endsWith('o'))) {
+      variantes.add(t.slice(0, -1) + '_');
+    }
+
+    // 5. Acento específico no meio de palavras conhecidas
+    if (t === 'siria') variantes.add('s_ria');
+    if (t === 'prestigio') variantes.add('prest_gio');
+    if (t === 'delicia') variantes.add('del_cia');
+    if (t === 'andre') variantes.add('andr_');
+  }
+
+  return Array.from(variantes);
+}
+
 // 2. PRODUTOS (858 ITENS)
 export async function buscarProdutos(
   db: D1Database,
@@ -124,11 +207,51 @@ export async function buscarProdutos(
     params.push(filtros.tamanho);
   }
 
+  let orderByRelevance = 'ORDER BY catalogo ASC, classe ASC, nome ASC, tamanho ASC';
+  let orderParams: any[] = [];
+
   if (filtros.termo) {
-    const limpo = normalizeText(filtros.termo);
-    const limpoWildcard = limpo.replace(/[aeiouc]/g, '_');
-    whereClauses.push('(LOWER(nome) LIKE ? OR LOWER(nome) LIKE ? OR LOWER(classe) LIKE ? OR LOWER(recheio) LIKE ?)');
-    params.push(`%${limpo}%`, `%${limpoWildcard}%`, `%${limpo}%`, `%${limpo}%`);
+    const termoTratado = sanitizarTermoBusca(filtros.termo);
+    const palavras = termoTratado
+      .split(/\s+/)
+      .map(p => p.trim())
+      .filter(p => p.length > 0 && !STOP_WORDS.has(p));
+
+    if (palavras.length === 0) {
+      const limpo = normalizeText(filtros.termo);
+      whereClauses.push('(LOWER(nome) LIKE ? OR LOWER(classe) LIKE ? OR LOWER(recheio) LIKE ?)');
+      params.push(`%${limpo}%`, `%${limpo}%`, `%${limpo}%`);
+    } else {
+      for (const palavra of palavras) {
+        const variantes = gerarVariantesToken(palavra);
+        const orClauses: string[] = [];
+        for (const v of variantes) {
+          orClauses.push('LOWER(nome) LIKE ? OR LOWER(recheio) LIKE ? OR LOWER(classe) LIKE ?');
+          params.push(`%${v}%`, `%${v}%`, `%${v}%`);
+        }
+        whereClauses.push(`(${orClauses.join(' OR ')})`);
+      }
+
+      // Relevância: priorizar itens cujo nome contém a busca ou palavras-chave
+      const primeiroToken = palavras[0];
+      orderByRelevance = `
+        ORDER BY 
+          (CASE 
+            WHEN LOWER(nome) = ? THEN 0
+            WHEN LOWER(nome) LIKE ? THEN 1
+            WHEN LOWER(nome) LIKE ? THEN 2
+            WHEN LOWER(recheio) LIKE ? THEN 3
+            ELSE 4 
+          END) ASC,
+          catalogo ASC, classe ASC, nome ASC, tamanho ASC
+      `;
+      orderParams.push(
+        termoTratado.toLowerCase(),
+        `%${termoTratado.toLowerCase()}%`,
+        `%${primeiroToken.toLowerCase()}%`,
+        `%${termoTratado.toLowerCase()}%`
+      );
+    }
   }
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
@@ -138,18 +261,18 @@ export async function buscarProdutos(
   const countRes = await countStmt.bind(...params).first<{ total: number }>();
   const total = countRes?.total || 0;
 
-  // Buscar itens paginados
+  // Buscar itens paginados com ordenação de relevância
   const limite = filtros.limite || 50;
   const offset = filtros.offset || 0;
-  params.push(limite, offset);
+  const queryParams = [...params, ...orderParams, limite, offset];
 
   const queryStmt = db.prepare(`
     SELECT * FROM produtos 
     ${whereSql} 
-    ORDER BY catalogo ASC, classe ASC, nome ASC, tamanho ASC 
+    ${orderByRelevance}
     LIMIT ? OFFSET ?
   `);
-  const { results } = await queryStmt.bind(...params).all<Produto>();
+  const { results } = await queryStmt.bind(...queryParams).all<Produto>();
 
   return { total, produtos: results || [] };
 }
@@ -434,21 +557,37 @@ export async function buscarPrecoProduto(
   canal: string = 'Cliente',
   tamanho?: string
 ): Promise<{ preco: string; preco_numerico: number } | null> {
-  const limpo = normalizeText(nome);
-  const limpoWildcard = limpo.replace(/[aeiouc]/g, '_');
-  let sql = `
-    SELECT preco, preco_numerico FROM produtos 
-    WHERE (LOWER(nome) = LOWER(?) OR LOWER(nome) LIKE ? OR LOWER(nome) LIKE ?)
-      AND LOWER(canal) = LOWER(?)
-  `;
-  const params: any[] = [nome, `%${limpo}%`, `%${limpoWildcard}%`, canal];
+  const termoTratado = sanitizarTermoBusca(nome);
+  const palavras = termoTratado
+    .split(/\s+/)
+    .map(p => p.trim())
+    .filter(p => p.length > 0 && !STOP_WORDS.has(p));
+
+  let whereClauses: string[] = ['LOWER(canal) = LOWER(?)'];
+  let params: any[] = [canal];
 
   if (tamanho) {
-    sql += ' AND UPPER(tamanho) = UPPER(?)';
+    whereClauses.push('(tamanho IS NULL OR UPPER(tamanho) = UPPER(?))');
     params.push(tamanho);
   }
 
-  sql += ' ORDER BY id ASC LIMIT 1';
+  if (palavras.length === 0) {
+    const limpo = normalizeText(nome);
+    whereClauses.push('(LOWER(nome) = LOWER(?) OR LOWER(nome) LIKE ?)');
+    params.push(nome, `%${limpo}%`);
+  } else {
+    for (const palavra of palavras) {
+      const variantes = gerarVariantesToken(palavra);
+      const orClauses: string[] = [];
+      for (const v of variantes) {
+        orClauses.push('LOWER(nome) LIKE ?');
+        params.push(`%${v}%`);
+      }
+      whereClauses.push(`(${orClauses.join(' OR ')})`);
+    }
+  }
+
+  const sql = `SELECT preco, preco_numerico FROM produtos WHERE ${whereClauses.join(' AND ')} ORDER BY id ASC LIMIT 1`;
   const prod = await db.prepare(sql).bind(...params).first<{ preco: string; preco_numerico: number }>();
   return prod || null;
 }
