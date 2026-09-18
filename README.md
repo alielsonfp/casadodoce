@@ -1,165 +1,170 @@
-# 🍰 Sistema Casa do Doce — Cloudflare Architecture (Workers + D1 + R2 + Pages)
+# 🍰 Casa do Doce — Sistema Unificado Cloudflare (Workers + D1 + R2 + Static Assets)
 
-Sistema completo e unificado de **Vendas, Atendimento via Chatbot (Chatvolt/WhatsApp) e Painel Administrativo com Kanban e Impressão Térmica (80mm)** da **Casa do Doce**, construído sobre a infraestrutura global da Cloudflare para latência sub-50ms e custo otimizado.
+Sistema completo e unificado de **Vendas, Atendimento via Chatbot (Chatvolt/WhatsApp) e Painel Administrativo com Kanban e Impressão Térmica (80mm)** da **Casa do Doce**.
+
+O **Front-end SPA (React/Vite)** e o **Back-end Serverless (Worker API)** rodam no **mesmo Worker**, sob o mesmo domínio, com latência sub-20ms e custo otimizado na rede global da Cloudflare.
 
 ---
 
-## 🏛️ 1. Arquitetura da Solução
+## 🏛️ 1. Arquitetura Unificada
 
 ```
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                               CLOUDFLARE GLOBAL NETWORK                                │
-│                                                                                        │
-│   ┌───────────────────────────────────┐        ┌───────────────────────────────────┐   │
-│   │   Cloudflare Pages (Front-end)    │        │      Cloudflare Worker (API)      │   │
-│   │   - React 18 + Vite + TypeScript  │──REST─►│   - Framework Hono / Web Fetch    │   │
-│   │   - TailwindCSS + UI Components   │◄───────│   - Auth Middleware (JWT/RBAC)    │   │
-│   │   - TanStack Query (Polling 15s)  │        │   - D1 Relational Engine          │   │
-│   │   - Impressão de Comanda 80mm     │        │   - R2 Storage Engine (PDFs)      │   │
-│   └───────────────────────────────────┘        └─────────┬─────────┬───────────────┘   │
-│                                                          │         │                   │
-│                 ┌────────────────────────────────────────┘         │                   │
-│                 ▼                                                  ▼                   │
-│   ┌───────────────────────────┐                       ┌─────────────────────────┐      │
-│   │  Cloudflare D1 (SQLite)   │                       │  Cloudflare R2 Storage  │      │
-│   │  - 3 Usuários & Sessões   │                       │  - 11 Catálogos em PDF  │      │
-│   │  - 858 Produtos           │                       │  - URLs Canônicas       │      │
-│   │  - Carrinhos & Pedidos    │                       └─────────────────────────┘      │
-│   │  - Horários & Auditoria   │                                                        │
-│   └───────────────────────────┘                                                        │
-└───────────────────────────────────────┬────────────────────────────────────────────────┘
-                                        │ HTTPS
-                                        ▼
-                        ┌───────────────────────────────┐
-                        │      API do Chatvolt          │
-                        │ (Mensagens, Anexos, Variáveis)│
-                        └───────────────────────────────┘
+                                  CLOUDFLARE WORKER UNIFICADO
+                          (ex: https://casadodoce-sistema.workers.dev)
+                                                │
+                 ┌──────────────────────────────┴──────────────────────────────┐
+                 │                                                             │
+                 ▼                                                             ▼
+     ┌───────────────────────┐                                     ┌───────────────────────┐
+     │   Front-end (Assets)  │                                     │     Back-end (API)    │
+     │   - React 18 + Vite   │                                     │   - Hono / REST API   │
+     │   - TailwindCSS UI    │                                     │   - Auth JWT (PBKDF2) │
+     │   - Rotas: /, /pedidos│                                     │   - Rotas: /api/*     │
+     │   - Comanda 80mm      │                                     │   - Chatbot & Hooks   │
+     └───────────────────────┘                                     └───────────┬───────────┘
+                                                                               │
+                                    ┌──────────────────────────────────────────┼───────────────────────┐
+                                    ▼                                          ▼                       ▼
+                       ┌─────────────────────────┐                ┌─────────────────────────┐    ┌───────────┐
+                       │  Cloudflare D1 (SQLite) │                │  Cloudflare R2 Storage  │    │ Chatvolt  │
+                       │  - 3 Usuários & RBAC    │                │  - 11 Catálogos em PDF  │    │ WhatsApp  │
+                       │  - 858 Produtos         │                │  - URLs Canônicas       │    │ API       │
+                       │  - Carrinhos & Pedidos  │                └─────────────────────────┘    └───────────┘
+                       └─────────────────────────┘
 ```
 
 ---
 
-## 🚀 2. Como Rodar Localmente
+## 🚀 2. Testar Localmente (Tudo Unificado em 1 Porta)
 
-### Pré-requisitos
-* Node.js v20+ instalado
-* Wrangler instalado (`npm install -g wrangler` ou via `npx wrangler`)
+O sistema compila o Front-end e o serve pelo Worker na porta **`8787`**:
 
-### Passo 1: Configurar e Iniciar o Backend (Worker + D1 + R2)
 ```bash
-cd backend
-npm install
-
-# 1. Executar as Migrações do D1 localmente (Schema + Seed com 858 produtos e admin)
-npm run d1:migrate:local
-
-# 2. Iniciar o servidor local do Cloudflare Worker (Porta 8787)
+# 1. Compilar o front e iniciar o Worker unificado
 npm run dev
 ```
 
-### Passo 2: Configurar e Iniciar o Frontend (Cloudflare Pages / Vite)
-Em um novo terminal:
-```bash
-cd frontend
-npm install
+Acesse no seu navegador: **`http://localhost:8787`**
+* O Front-end SPA abrirá diretamente na raiz (`/`).
+* A API responderá em `http://localhost:8787/api/*`.
+* O healthcheck responderá em `http://localhost:8787/health`.
 
-# Iniciar o servidor Vite (Porta 5173 com proxy automático para o Worker)
-npm run dev
-```
-Acesse no seu navegador: **`http://localhost:5173`**
-
----
-
-## 🔑 3. Credenciais Padrão (RBAC)
-
-| Perfil | E-mail | Senha | Permissões |
-| :--- | :--- | :--- | :--- |
-| **👑 Admin** | `admin@casadodoce.com.br` | `SenhaForteSegura123!` | Acesso total, edição de preços, upload no R2 e gestão de usuários. |
-| **💼 Operador** | `operador@casadodoce.com.br` | `Operador123!` | Gerencia pedidos, cria pedidos manuais, monitora carrinhos e consulta produtos. |
-| **👨‍🍳 Cozinha** | `cozinha@casadodoce.com.br` | `Cozinha123!` | Visão simplificada de produção (Kanban) e marcação de pedidos como "Pronto". |
+### 🔑 Credenciais Padrão (RBAC):
+* **👑 Administrador**: `admin@casadodoce.com.br` | Senha: `SenhaForteSegura123!`
+* **💼 Operador**: `operador@casadodoce.com.br` | Senha: `Operador123!`
+* **👨‍🍳 Cozinha**: `cozinha@casadodoce.com.br` | Senha: `Cozinha123!`
 
 ---
 
-## 💻 4. Exemplos de Comandos cURL da API
+## ☁️ 3. Guia Passo a Passo: Criar e Configurar na Cloudflare (Produção)
 
-### 4.1. Login Administrativo (`POST /api/auth/login`)
+Siga estes passos simples para colocar o sistema no ar na sua conta Cloudflare:
+
+### Passo 1: Autenticar no Cloudflare
+Se ainda não estiver logado no Wrangler, execute:
 ```bash
-curl -X POST "http://127.0.0.1:8787/api/auth/login" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "email": "admin@casadodoce.com.br",
-    "senha": "SenhaForteSegura123!"
-  }'
+npx wrangler login
 ```
+*Irá abrir o navegador para você autorizar o acesso à sua conta Cloudflare.*
 
-### 4.2. Listar Pedidos do Kanban (`GET /api/admin/pedidos`)
+---
+
+### Passo 2: Criar o Banco de Dados D1 (SQLite)
 ```bash
-curl -X GET "http://127.0.0.1:8787/api/admin/pedidos" \
-  -H "Authorization: Bearer {TOKEN_JWT}"
+npx wrangler d1 create casadodoce-db
 ```
-
-### 4.3. Atualizar Status do Pedido (`PATCH /api/admin/pedidos/{id}/status`)
-```bash
-curl -X PATCH "http://127.0.0.1:8787/api/admin/pedidos/PED-20260918-1001/status" \
-  -H "Authorization: Bearer {TOKEN_JWT}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "status": "Pronto para Retirada",
-    "notificar_cliente": true
-  }'
+O terminal exibirá uma saída parecida com:
+```toml
+[[d1_databases]]
+binding = "DB"
+database_name = "casadodoce-db"
+database_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 ```
+👉 **Copie esse `database_id`** e cole dentro do arquivo `backend/wrangler.toml` na linha `database_id`.
 
-### 4.4. Atualizar Preço de Produto (`PATCH /api/admin/produtos/{id}`)
-```bash
-curl -X PATCH "http://127.0.0.1:8787/api/admin/produtos/1" \
-  -H "Authorization: Bearer {TOKEN_JWT}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "preco": "R$ 2,10",
-    "preco_numerico": 2.10,
-    "ativo": 1
-  }'
-```
+---
 
-### 4.5. Upload de Novo PDF de Catálogo no R2 (`PUT /api/admin/catalogos/{chave}/upload`)
+### Passo 3: Criar o Bucket de Mídia R2 (Catálogos em PDF)
 ```bash
-curl -X PUT "http://127.0.0.1:8787/api/admin/catalogos/tortas_cliente/upload" \
-  -H "Authorization: Bearer {TOKEN_JWT}" \
-  -H "Content-Type: application/pdf" \
-  --data-binary "@/caminho/para/Novo_Catalogo_Tortas.pdf"
+npx wrangler r2 bucket create casadodoce-midia
 ```
 
 ---
 
-## 🌐 5. Deploy em Produção na Cloudflare
-
-### 5.1. Criar Recursos na Cloudflare
+### Passo 4: Criar o KV (Cache & Configurações Rápidas)
 ```bash
-# Criar banco D1
-wrangler d1 create casadodoce-db
+npx wrangler kv:namespace create KV_CACHE
+```
+👉 **Copie o `id` retornado** e cole em `backend/wrangler.toml` na linha `id` de `[[kv_namespaces]]`.
 
-# Criar bucket R2
-wrangler r2 bucket create casadodoce-midia
+---
 
-# Aplicar schema e seed no D1 remoto
-wrangler d1 execute casadodoce-db --remote --file=migrations/0001_schema.sql
-wrangler d1 execute casadodoce-db --remote --file=migrations/0002_seed.sql
+### Passo 5: Executar as Migrações no Banco D1 de Produção
+Aplique o schema das tabelas e o seed inicial dos **858 produtos** e usuários na nuvem:
+```bash
+# 1. Cria as 8 tabelas e índices
+npx wrangler d1 execute casadodoce-db --remote --file=backend/migrations/0001_schema.sql
 
-# Atualizar o database_id no backend/wrangler.toml
+# 2. Insere os 858 produtos, usuários admin, catálogos e horários
+npx wrangler d1 execute casadodoce-db --remote --file=backend/migrations/0002_seed.sql
 ```
 
-### 5.2. Publicar a API (Worker)
+---
+
+### Passo 6: Definir Variáveis e Segredos de Produção (Opcional)
+Se desejar alterar a chave do Chatvolt ou o segredo JWT de produção:
 ```bash
 cd backend
-wrangler deploy
+npx wrangler secret put JWT_SECRET
+# Digite uma chave forte de 32+ caracteres
+
+npx wrangler secret put CHATVOLT_API_KEY
+# Digite a sua chave de API da Chatvolt (ou mantenha a padrão já configurada)
 ```
 
-### 5.3. Publicar o Front-end (Cloudflare Pages)
+---
+
+### Passo 7: Fazer o Deploy Unificado (1 Comando)
+Na pasta raiz do projeto, execute:
 ```bash
-cd frontend
-npm run build
-npx wrangler pages deploy dist --project-name=admin-casadodoce
+npm run deploy
 ```
-Ou conecte o repositório Git diretamente no painel do Cloudflare Pages apontando para:
-* **Build command**: `npm run build`
-* **Build output directory**: `dist`
-* **Root directory**: `frontend`
+Este comando executa:
+1. `npm --prefix frontend run build` (compila o React com Tailwind em `frontend/dist`).
+2. `cd backend && wrangler deploy` (sobe o Worker com a API + Assets Estáticos).
+
+Ao final, a Cloudflare fornecerá a URL pública oficial do sistema, por exemplo:
+`https://casadodoce-sistema.<seu-subdominio>.workers.dev`
+
+---
+
+## 🌐 4. Vincular Domínio Personalizado (Ex: `painel.casadodoce.com.br`)
+
+1. Acesse o **Cloudflare Dashboard** (`dash.cloudflare.com`).
+2. Vá em **Workers & Pages** > selecione o worker **`casadodoce-sistema`**.
+3. Clique na aba **Settings** > **Triggers** (ou **Domínios e Rotas**).
+4. Clique em **Add Custom Domain** e digite:
+   `painel.casadodoce.com.br` (ou `casadodoce.com.br`).
+5. A Cloudflare gerará o certificado SSL automático e o roteamento global em menos de 1 minuto!
+
+---
+
+## 💻 5. Endpoints REST da API Unificada
+
+Todas as rotas da API estão disponíveis no mesmo domínio:
+
+* `POST /api/auth/login`: Login administrativo e emissão de token JWT.
+* `GET /api/auth/me`: Dados do usuário logado e perfil RBAC.
+* `GET /api/admin/pedidos`: Lista pedidos com filtros (status, data, loja, tipo).
+* `PATCH /api/admin/pedidos/:id/status`: Altera status no Kanban e notifica cliente.
+* `POST /api/admin/pedidos`: Criação manual de pedidos pelo atendente.
+* `GET /api/admin/carrinhos`: Monitor de conversas ativas no Chatvolt.
+* `GET /api/admin/produtos`: Busca com debounce nos 858 produtos.
+* `PATCH /api/admin/produtos/:id`: Edição inline de preços (exclusivo admin).
+* `GET /api/admin/catalogos`: Lista os 11 catálogos canônicos em PDF.
+* `PUT /api/admin/catalogos/:chave/upload`: Upload direto de PDF para o Cloudflare R2.
+* `GET /api/admin/configuracoes`: Horários da semana e feriados.
+* `GET /api/chatbot/produtos`: Busca de produtos pelo bot do WhatsApp.
+* `POST /api/chatbot/carrinho/item`: Adiciona item ao carrinho no bot.
+* `POST /api/chatbot/pedido`: Fecha pedido automaticamente pelo bot.
+* `POST /api/chatbot/enviar-catalogo`: Dispara mensagem com PDF anexo na conversa do Chatvolt.

@@ -1,12 +1,18 @@
-name = "api-casadodoce"
+name = "casadodoce-sistema"
 main = "src/index.ts"
 compatibility_date = "2026-09-18"
+
+# Front-end SPA Unificado (React/Vite compilado em frontend/dist)
+[assets]
+directory = "../frontend/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
 
 # Banco SQLite Relacional (Cloudflare D1)
 [[d1_databases]]
 binding = "DB"
 database_name = "casadodoce-db"
-database_id = "casadodoce-d1-local-id"
+database_id = "8987ecb5-d727-4add-b40c-dbbdc537e591"
 
 # Armazenamento de Arquivos e PDFs (Cloudflare R2)
 [[r2_buckets]]

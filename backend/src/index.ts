@@ -991,7 +991,12 @@ app.all('/', async (c) => {
     return c.json({ sucesso: true, atendimento: calcularStatusAtendimento() });
   }
 
-  // Default: Status e rotas disponíveis
+  // Se houver ASSETS (front-end estático unificado), entrega o front
+  if (c.env.ASSETS) {
+    return await c.env.ASSETS.fetch(c.req.raw);
+  }
+
+  // Default: Status e rotas disponíveis caso não haja assets compilados
   return c.json({
     sucesso: true,
     mensagem: 'Cloudflare Worker Casa do Doce ativo e operando em alta performance.',
@@ -1000,6 +1005,14 @@ app.all('/', async (c) => {
     storage: 'Cloudflare R2',
     atendimento: calcularStatusAtendimento()
   });
+});
+
+// Fallback universal para rotas do Front-end SPA (ex: /pedidos, /carrinhos, /produtos, /assets/*)
+app.get('*', async (c) => {
+  if (c.env.ASSETS) {
+    return await c.env.ASSETS.fetch(c.req.raw);
+  }
+  return c.text('Not found', 404);
 });
 
 export default app;
