@@ -2,6 +2,7 @@
   "name": "casa-do-doce-sistema-cloudflare",
   "version": "1.0.0",
   "description": "Sistema Completo Unificado (Workers + D1 + R2 + Pages/Assets) - Casa do Doce",
+  "type": "module",
   "private": true,
   "scripts": {
     "build": "npm --prefix frontend run build",
@@ -12,6 +13,7 @@
     "d1:create": "cd backend && wrangler d1 create casadodoce-db",
     "r2:create": "cd backend && wrangler r2 bucket create casadodoce-midia",
     "d1:migrate:local": "npm --prefix backend run d1:migrate:local",
-    "d1:migrate:remote": "npm --prefix backend run d1:migrate:remote"
+    "d1:migrate:remote": "npm --prefix backend run d1:migrate:remote",
+    "test:benchmark": "node scripts/benchmark_teste_completo.js"
   }
 }
