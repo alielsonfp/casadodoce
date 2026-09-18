@@ -74,14 +74,19 @@ CREATE TABLE IF NOT EXISTS pedidos (
   criado_por TEXT DEFAULT 'Chatbot' -- 'Chatbot' ou ID do usuário operador
 );
 
--- 6. TABELA DE CATÁLOGOS PDF (INTEGRADO AO R2)
+-- 6. TABELA DE CATÁLOGOS PDF (INTEGRADO AO GOOGLE DRIVE & R2)
 CREATE TABLE IF NOT EXISTS catalogos_pdf (
   chave TEXT PRIMARY KEY, -- ex: 'tortas_cliente'
   titulo TEXT NOT NULL,
   canal TEXT NOT NULL,
-  r2_object_key TEXT NOT NULL,
+  nome_arquivo TEXT,
+  google_drive_id TEXT,
+  link_download TEXT,
+  link_visualizacao TEXT,
+  r2_object_key TEXT,
   url_publica TEXT NOT NULL,
   tamanho_bytes INTEGER,
+  tamanho_formatado TEXT,
   atualizado_em TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 

@@ -174,6 +174,7 @@ export async function buscarProdutos(
     canal?: string;
     catalogo?: string;
     classe?: string;
+    tamanho?: string;
     ativo?: number;
     limite?: number;
     offset?: number;
@@ -529,6 +530,45 @@ export async function atualizarCatalogoDB(
     SET url_publica = ?, r2_object_key = ?, tamanho_bytes = COALESCE(?, tamanho_bytes), atualizado_em = datetime('now', 'localtime')
     WHERE chave = ?
   `).bind(urlPublica, r2ObjectKey, tamanhoBytes || null, chave).run();
+}
+
+export async function obterCatalogoPorChaveDB(db: D1Database, chave: string): Promise<any | null> {
+  return await db.prepare('SELECT * FROM catalogos_pdf WHERE chave = ? LIMIT 1').bind(chave).first();
+}
+
+export async function buscarCatalogoFlexivelDB(db: D1Database, termo: string, canal?: string): Promise<any | null> {
+  const t = termo.trim().toLowerCase();
+  const c = (canal || 'Cliente').toLowerCase();
+
+  // 1. Busca exata por chave
+  let cat = await db.prepare('SELECT * FROM catalogos_pdf WHERE LOWER(chave) = ? LIMIT 1').bind(t).first();
+  if (cat) return cat;
+
+  // 2. Busca exata por nome de arquivo
+  cat = await db.prepare('SELECT * FROM catalogos_pdf WHERE LOWER(nome_arquivo) = ? LIMIT 1').bind(t).first();
+  if (cat) return cat;
+
+  // 3. Busca combinando termo + canal
+  const chaveComCanal = `${t}_${c}`;
+  cat = await db.prepare('SELECT * FROM catalogos_pdf WHERE LOWER(chave) = ? LIMIT 1').bind(chaveComCanal).first();
+  if (cat) return cat;
+
+  // 4. Busca parcial no título ou nome do arquivo filtrando por canal
+  cat = await db.prepare(`
+    SELECT * FROM catalogos_pdf 
+    WHERE LOWER(canal) = ? AND (LOWER(titulo) LIKE ? OR LOWER(nome_arquivo) LIKE ?)
+    LIMIT 1
+  `).bind(c, `%${t}%`, `%${t}%`).first();
+  if (cat) return cat;
+
+  // 5. Busca ampla sem canal
+  cat = await db.prepare(`
+    SELECT * FROM catalogos_pdf 
+    WHERE LOWER(titulo) LIKE ? OR LOWER(nome_arquivo) LIKE ? OR LOWER(chave) LIKE ?
+    LIMIT 1
+  `).bind(`%${t}%`, `%${t}%`, `%${t}%`).first();
+
+  return cat || null;
 }
 
 // 7. AUDITORIA

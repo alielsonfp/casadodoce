@@ -33,6 +33,8 @@ import {
   listarPedidos,
   listarUsuarios,
   obterCarrinho,
+  obterCatalogoPorChaveDB,
+  buscarCatalogoFlexivelDB,
   obterConfiguracao,
   registrarLogAuditoria,
   removerCarrinho,
@@ -703,7 +705,7 @@ app.get('/api/admin/clientes', authMiddleware, async (c) => {
 });
 
 app.get('/api/admin/clientes/:id', authMiddleware, async (c) => {
-  const id = parseInt(c.req.param('id'), 10);
+  const id = parseInt(c.req.param('id') || '', 10);
   if (!id) return c.json({ sucesso: false, erro: 'ID inválido.' }, 400);
 
   const cliente = await buscarClientePorId(c.env.DB, id);
@@ -740,7 +742,7 @@ app.post('/api/admin/clientes', authMiddleware, async (c) => {
 });
 
 app.put('/api/admin/clientes/:id', authMiddleware, async (c) => {
-  const id = parseInt(c.req.param('id'), 10);
+  const id = parseInt(c.req.param('id') || '', 10);
   if (!id) return c.json({ sucesso: false, erro: 'ID inválido.' }, 400);
 
   const body = await c.req.json().catch(() => ({}));
@@ -767,7 +769,7 @@ app.put('/api/admin/clientes/:id', authMiddleware, async (c) => {
 });
 
 app.delete('/api/admin/clientes/:id', authMiddleware, rbacMiddleware(['admin']), async (c) => {
-  const id = parseInt(c.req.param('id'), 10);
+  const id = parseInt(c.req.param('id') || '', 10);
   if (!id) return c.json({ sucesso: false, erro: 'ID inválido.' }, 400);
 
   const removido = await excluirCliente(c.env.DB, id);
@@ -1037,6 +1039,152 @@ app.post('/api/chatbot/carrinho/item', handleChatbotAdicionarItem);
 app.all('/api/chatbot/adicionar-item', handleChatbotAdicionarItem);
 app.all('/api/chatbot/adicionar-carrinho', handleChatbotAdicionarItem);
 
+// Remover Item do Carrinho
+const handleChatbotRemoverItem = async (c: any) => {
+  let params: any = {};
+  if (c.req.method === 'POST' || c.req.method === 'DELETE') {
+    params = await c.req.json().catch(() => ({}));
+  } else {
+    params = c.req.query();
+  }
+
+  const chave = params.conversationId || params.conversation_id || params.telefone || params.chave || '';
+  if (!chave) {
+    return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
+  }
+
+  const nome = params.nome || params.produto || '';
+  const tamanho = params.tamanho || '';
+  const quantidadeRemover = parseInt(params.quantidade || '0', 10);
+
+  if (!nome) {
+    return c.json({ sucesso: false, erro: 'Nome do produto a remover é obrigatório.' }, 400);
+  }
+
+  const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
+  if (!carrinhoAtual || !carrinhoAtual.itens_json) {
+    return c.json({ sucesso: false, erro: 'Carrinho não encontrado ou já está vazio.' }, 404);
+  }
+
+  let itens: any[] = [];
+  try { itens = JSON.parse(carrinhoAtual.itens_json); } catch {}
+
+  const itemIndex = itens.findIndex(i =>
+    normalizeText(i.nome) === normalizeText(nome) &&
+    (!tamanho || (i.tamanho || '').toUpperCase() === tamanho.toUpperCase())
+  );
+
+  if (itemIndex === -1) {
+    return c.json({
+      sucesso: false,
+      erro: `Item "${nome}" não encontrado no carrinho.`,
+      carrinho: {
+        chave,
+        itens,
+        total_parcial: carrinhoAtual.total_parcial,
+        itens_count: itens.length
+      }
+    }, 404);
+  }
+
+  const itemAlvo = itens[itemIndex];
+
+  if (quantidadeRemover > 0 && quantidadeRemover < itemAlvo.quantidade) {
+    itemAlvo.quantidade -= quantidadeRemover;
+    itemAlvo.subtotal = itemAlvo.quantidade * (itemAlvo.preco_numerico || 0);
+  } else {
+    itens.splice(itemIndex, 1);
+  }
+
+  const totalParcial = itens.reduce((sum, item) => sum + (item.subtotal || 0), 0);
+
+  await salvarCarrinho(c.env.DB, {
+    chave,
+    conversation_id: carrinhoAtual.conversation_id || chave,
+    telefone: carrinhoAtual.telefone,
+    cliente: carrinhoAtual.cliente,
+    endereco: carrinhoAtual.endereco,
+    itens_json: JSON.stringify(itens),
+    total_parcial: totalParcial,
+    data_encomenda: carrinhoAtual.data_encomenda,
+    retirada_ou_entrega: carrinhoAtual.retirada_ou_entrega,
+    loja: carrinhoAtual.loja,
+    status: 'aberto'
+  });
+
+  return c.json({
+    sucesso: true,
+    mensagem: `Item "${nome}" removido/atualizado com sucesso!`,
+    item_removido: itemAlvo.nome,
+    carrinho: {
+      chave,
+      itens,
+      total_parcial: totalParcial,
+      itens_count: itens.length,
+      data_encomenda: carrinhoAtual.data_encomenda || '',
+      retirada_ou_entrega: carrinhoAtual.retirada_ou_entrega || '',
+      loja: carrinhoAtual.loja || ''
+    },
+    atendimento: calcularStatusAtendimento()
+  });
+};
+
+app.post('/api/chatbot/carrinho/remover-item', handleChatbotRemoverItem);
+app.delete('/api/chatbot/carrinho/item', handleChatbotRemoverItem);
+app.all('/api/chatbot/remover-item', handleChatbotRemoverItem);
+app.all('/api/chatbot/remover-carrinho-item', handleChatbotRemoverItem);
+
+// Limpar / Esvaziar Carrinho
+const handleChatbotLimparCarrinho = async (c: any) => {
+  let params: any = {};
+  if (c.req.method === 'POST' || c.req.method === 'DELETE') {
+    params = await c.req.json().catch(() => ({}));
+  } else {
+    params = c.req.query();
+  }
+
+  const chave = params.conversationId || params.conversation_id || params.telefone || params.chave || '';
+  if (!chave) {
+    return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
+  }
+
+  const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
+  if (carrinhoAtual) {
+    await salvarCarrinho(c.env.DB, {
+      chave,
+      conversation_id: carrinhoAtual.conversation_id || chave,
+      telefone: carrinhoAtual.telefone,
+      cliente: carrinhoAtual.cliente,
+      endereco: carrinhoAtual.endereco,
+      itens_json: '[]',
+      total_parcial: 0,
+      data_encomenda: undefined,
+      retirada_ou_entrega: undefined,
+      loja: undefined,
+      status: 'aberto'
+    });
+  }
+
+  return c.json({
+    sucesso: true,
+    mensagem: 'Carrinho limpo e esvaziado com sucesso!',
+    carrinho: {
+      chave,
+      itens: [],
+      total_parcial: 0,
+      itens_count: 0,
+      status: 'aberto'
+    },
+    atendimento: calcularStatusAtendimento()
+  });
+};
+
+app.post('/api/chatbot/limpar-carrinho', handleChatbotLimparCarrinho);
+app.post('/api/chatbot/carrinho/limpar', handleChatbotLimparCarrinho);
+app.delete('/api/chatbot/carrinho', handleChatbotLimparCarrinho);
+app.all('/api/chatbot/limpar-carrinho', handleChatbotLimparCarrinho);
+app.all('/api/chatbot/esvaziar-carrinho', handleChatbotLimparCarrinho);
+
 // Definir Dados da Encomenda
 const handleChatbotEncomenda = async (c: any) => {
   let params: any = {};
@@ -1088,12 +1236,12 @@ const handleChatbotPedido = async (c: any) => {
   const telefone = body.telefone || '';
 
   // 1. Checagem de DUPLICIDADE / IDEMPOTÊNCIA (pedidos nos últimos 5 minutos)
-  const pedidoDuplicado = await c.env.DB.prepare(`
+  const pedidoDuplicado = await (c.env.DB.prepare(`
     SELECT * FROM pedidos 
     WHERE (conversation_id = ? OR (telefone = ? AND telefone != ''))
       AND datetime(data_hora) >= datetime('now', '-5 minutes')
     ORDER BY data_hora DESC LIMIT 1
-  `).bind(chave, telefone).first<Pedido>();
+  `).bind(chave, telefone) as any).first() as Pedido | null;
 
   if (pedidoDuplicado) {
     return c.json({
@@ -1279,35 +1427,65 @@ app.all('/api/chatbot/enviar-catalogo', async (c) => {
     params = c.req.query();
   }
 
-  const conversationId = params.conversationId || params.conversation_id || '';
-  const catalogoChave = params.catalogo || params.chave || params.nome || 'tortas_cliente';
+  const conversationId = params.conversationId || params.conversation_id || params.telefone || params.chave || '';
+  const catalogoChave = (params.catalogo || params.chave || params.nome || params.termo || 'tortas_cliente').trim();
   const canal = params.canal || 'Cliente';
   const apiKey = params.token || c.env.CHATVOLT_API_KEY;
 
   if (!conversationId) {
-    return c.json({ sucesso: false, erro: 'conversationId é obrigatório.' }, 400);
+    return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
   }
 
-  const catDef = CATALOGOS_CANONICOS[catalogoChave];
-  if (!catDef) {
-    return c.json({ sucesso: false, erro: `Catálogo desconhecido: ${catalogoChave}` }, 400);
+  // 1. Busca no Banco de Dados D1 (Prioridade Total aos links do Google Drive salvos)
+  let catDb = await buscarCatalogoFlexivelDB(c.env.DB, catalogoChave, canal);
+
+  // 2. Se não encontrou no D1, busca nos canônicos
+  let catCanonico = CATALOGOS_CANONICOS[catalogoChave.toLowerCase()];
+  if (!catCanonico && !catDb) {
+    catCanonico = CATALOGOS_CANONICOS[`${catalogoChave.toLowerCase()}_${canal.toLowerCase()}`];
   }
 
-  // Buscar URL mais recente no D1 (caso tenha havido upload no R2)
-  const listaDb = await listarCatalogosDB(c.env.DB);
-  const catDb = listaDb.find((item: any) => item.chave === catalogoChave);
-  const urlFinal = catDb?.url_publica || catDef.drive_url;
+  // Fallback padrão se não achar nenhum
+  if (!catDb && !catCanonico) {
+    catCanonico = canal.toLowerCase() === 'revenda' ? CATALOGOS_CANONICOS['tortas_revenda'] : CATALOGOS_CANONICOS['tortas_cliente'];
+  }
 
-  const msg = params.mensagem || `Aqui está o ${catDef.titulo} da Casa do Doce em PDF! 🍰📄`;
+  const tituloFinal = catDb?.titulo || catCanonico?.titulo || 'Catálogo Casa do Doce';
+  const nomeArquivo = catDb?.nome_arquivo || catCanonico?.nome_arquivo || 'Catalogo_CasaDoDoce.pdf';
+  const linkDownload = catDb?.link_download || catDb?.url_publica || catCanonico?.drive_url;
+  const linkVisualizacao = catDb?.link_visualizacao || catCanonico?.drive_view_url;
+  const tamanhoBytes = catDb?.tamanho_bytes || catCanonico?.size_bytes;
+  const tamanhoFormatado = catDb?.tamanho_formatado || catCanonico?.tamanho;
+
+  const msgPadrao = `Aqui está o ${tituloFinal} da Casa do Doce em PDF! 🍰📄\n\nCaso prefira abrir diretamente no navegador:\n🔗 ${linkVisualizacao}`;
+  const msgFinal = params.mensagem || msgPadrao;
 
   const resultado = await dispararEnvioChatvolt(conversationId, {
-    url: urlFinal,
-    name: catDef.nome_arquivo,
+    url: linkDownload,
+    name: nomeArquivo,
     mimeType: 'application/pdf',
-    size: catDb?.tamanho_bytes || catDef.size_bytes
-  }, msg, apiKey);
+    size: tamanhoBytes
+  }, msgFinal, apiKey);
 
-  return c.json(resultado);
+  return c.json({
+    sucesso: resultado.success,
+    mensagem: resultado.success
+      ? 'Catálogo em PDF enviado com sucesso no WhatsApp!'
+      : (resultado.error || 'Falha ao disparar envio do catálogo'),
+    catalogo: {
+      chave: catDb?.chave || catCanonico?.chave,
+      titulo: tituloFinal,
+      canal: catDb?.canal || catCanonico?.canal,
+      nome_arquivo: nomeArquivo,
+      google_drive_id: catDb?.google_drive_id || catCanonico?.google_drive_id,
+      link_download: linkDownload,
+      link_visualizacao: linkVisualizacao,
+      tamanho_bytes: tamanhoBytes,
+      tamanho: tamanhoFormatado
+    },
+    chatvolt_detalhes: resultado,
+    atendimento: calcularStatusAtendimento()
+  });
 });
 
 // Compatibilidade de rota raiz para ferramentas que chamam ?action=...
@@ -1330,16 +1508,37 @@ app.all('/', async (c) => {
 
   // 2. Enviar Catálogo
   if (acao === 'enviar_catalogo' || acao === 'mandar_catalogo') {
-    const catalogoChave = payload.nome || payload.catalogo || 'tortas_cliente';
-    const catDef = CATALOGOS_CANONICOS[catalogoChave] || CATALOGOS_CANONICOS['tortas_cliente'];
-    const msg = payload.mensagem || `Aqui está o ${catDef.titulo} da Casa do Doce em PDF! 🍰📄`;
+    const catalogoChave = (payload.nome || payload.catalogo || payload.termo || 'tortas_cliente').trim();
+    const canal = payload.canal || 'Cliente';
+
+    let catDb = await buscarCatalogoFlexivelDB(c.env.DB, catalogoChave, canal);
+    let catDef = CATALOGOS_CANONICOS[catalogoChave.toLowerCase()] || (catDb ? null : CATALOGOS_CANONICOS['tortas_cliente']);
+
+    const tituloFinal = catDb?.titulo || catDef?.titulo || 'Catálogo Casa do Doce';
+    const nomeArquivo = catDb?.nome_arquivo || catDef?.nome_arquivo || 'Catalogo_CasaDoDoce.pdf';
+    const linkDownload = catDb?.link_download || catDb?.url_publica || catDef?.drive_url;
+    const linkVisualizacao = catDb?.link_visualizacao || catDef?.drive_view_url;
+    const tamanhoBytes = catDb?.tamanho_bytes || catDef?.size_bytes;
+
+    const msg = payload.mensagem || `Aqui está o ${tituloFinal} da Casa do Doce em PDF! 🍰📄\n\nLink no navegador: ${linkVisualizacao}`;
     const resultado = await dispararEnvioChatvolt(chave, {
-      url: catDef.drive_url,
-      name: catDef.nome_arquivo,
+      url: linkDownload,
+      name: nomeArquivo,
       mimeType: 'application/pdf',
-      size: catDef.size_bytes
+      size: tamanhoBytes
     }, msg, payload.token || c.env.CHATVOLT_API_KEY);
-    return c.json(resultado);
+
+    return c.json({
+      sucesso: resultado.success,
+      mensagem: resultado.success ? 'Catálogo enviado com sucesso!' : (resultado.error || 'Falha ao enviar catálogo'),
+      catalogo: {
+        titulo: tituloFinal,
+        nome_arquivo: nomeArquivo,
+        link_download: linkDownload,
+        link_visualizacao: linkVisualizacao
+      },
+      chatvolt: resultado
+    });
   }
 
   // 3. Buscar Produtos
@@ -1358,6 +1557,130 @@ app.all('/', async (c) => {
   // 4. Status de Atendimento
   if (acao === 'status_atendimento' || acao === 'atendimento') {
     return c.json({ sucesso: true, atendimento: calcularStatusAtendimento() });
+  }
+
+  // 5. Consultar Carrinho
+  if (acao === 'consultar_carrinho' || acao === 'carrinho') {
+    if (!chave) {
+      return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
+    }
+    const carrinho = await obterCarrinho(c.env.DB, chave);
+    return c.json({
+      sucesso: true,
+      chave,
+      carrinho: carrinho ? {
+        ...carrinho,
+        itens: JSON.parse(carrinho.itens_json || '[]'),
+        itens_count: JSON.parse(carrinho.itens_json || '[]').length
+      } : {
+        chave,
+        itens: [],
+        total_parcial: 0.0,
+        itens_count: 0,
+        status: 'aberto'
+      },
+      atendimento: calcularStatusAtendimento()
+    });
+  }
+
+  // 6. Limpar Carrinho
+  if (acao === 'limpar_carrinho' || acao === 'esvaziar_carrinho') {
+    if (!chave) {
+      return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
+    }
+    const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
+    if (carrinhoAtual) {
+      await salvarCarrinho(c.env.DB, {
+        chave,
+        conversation_id: carrinhoAtual.conversation_id || chave,
+        telefone: carrinhoAtual.telefone,
+        cliente: carrinhoAtual.cliente,
+        endereco: carrinhoAtual.endereco,
+        itens_json: '[]',
+        total_parcial: 0,
+        status: 'aberto'
+      });
+    }
+    return c.json({
+      sucesso: true,
+      mensagem: 'Carrinho limpo e esvaziado com sucesso!',
+      carrinho: {
+        chave,
+        itens: [],
+        total_parcial: 0,
+        itens_count: 0,
+        status: 'aberto'
+      },
+      atendimento: calcularStatusAtendimento()
+    });
+  }
+
+  // 7. Remover Item do Carrinho
+  if (acao === 'remover_item' || acao === 'remover_carrinho_item') {
+    if (!chave) {
+      return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
+    }
+    const nome = payload.nome || payload.produto || '';
+    const tamanho = payload.tamanho || '';
+    const quantidadeRemover = parseInt(payload.quantidade || '0', 10);
+
+    if (!nome) {
+      return c.json({ sucesso: false, erro: 'Nome do produto a remover é obrigatório.' }, 400);
+    }
+
+    const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
+    if (!carrinhoAtual || !carrinhoAtual.itens_json) {
+      return c.json({ sucesso: false, erro: 'Carrinho não encontrado ou já está vazio.' }, 404);
+    }
+
+    let itens: any[] = [];
+    try { itens = JSON.parse(carrinhoAtual.itens_json); } catch {}
+
+    const itemIndex = itens.findIndex(i =>
+      normalizeText(i.nome) === normalizeText(nome) &&
+      (!tamanho || (i.tamanho || '').toUpperCase() === tamanho.toUpperCase())
+    );
+
+    if (itemIndex === -1) {
+      return c.json({
+        sucesso: false,
+        erro: `Item "${nome}" não encontrado no carrinho.`,
+        carrinho: { chave, itens, total_parcial: carrinhoAtual.total_parcial, itens_count: itens.length }
+      }, 404);
+    }
+
+    const itemAlvo = itens[itemIndex];
+    if (quantidadeRemover > 0 && quantidadeRemover < itemAlvo.quantidade) {
+      itemAlvo.quantidade -= quantidadeRemover;
+      itemAlvo.subtotal = itemAlvo.quantidade * (itemAlvo.preco_numerico || 0);
+    } else {
+      itens.splice(itemIndex, 1);
+    }
+
+    const totalParcial = itens.reduce((sum, item) => sum + (item.subtotal || 0), 0);
+
+    await salvarCarrinho(c.env.DB, {
+      chave,
+      conversation_id: carrinhoAtual.conversation_id || chave,
+      telefone: carrinhoAtual.telefone,
+      cliente: carrinhoAtual.cliente,
+      endereco: carrinhoAtual.endereco,
+      itens_json: JSON.stringify(itens),
+      total_parcial: totalParcial,
+      status: 'aberto'
+    });
+
+    return c.json({
+      sucesso: true,
+      mensagem: `Item "${nome}" removido/atualizado com sucesso!`,
+      carrinho: {
+        chave,
+        itens,
+        total_parcial: totalParcial,
+        itens_count: itens.length
+      },
+      atendimento: calcularStatusAtendimento()
+    });
   }
 
   // Se houver ASSETS (front-end estático unificado), entrega o front

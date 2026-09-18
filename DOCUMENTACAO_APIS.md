@@ -40,12 +40,14 @@ Content-Type: application/json
 | | `GET` | `/api/auth/me` | Bearer JWT | Dados do usuário autenticado |
 | | `POST` | `/api/auth/alterar-senha` | Bearer JWT | Troca de senha com hash seguro PBKDF2 |
 | **Chatbot & WhatsApp** | `ALL` | `/api/chatbot/produtos` | Pública | Busca inteligente no catálogo com 858 itens |
-| | `ALL` | `/api/chatbot/carrinho` | Pública | Consulta de carrinho e total parcial |
+| | `ALL` | `/api/chatbot/carrinho` | Pública | Consulta de carrinho da conversa, total parcial e itens ativos |
 | | `POST` | `/api/chatbot/carrinho/item` | Pública | Adiciona produto com busca automática de preço no D1 |
+| | `ALL` | `/api/chatbot/carrinho/remover-item` | Pública | Remove item específico do carrinho ou decrementa quantidade |
+| | `ALL` | `/api/chatbot/limpar-carrinho` | Pública | Esvazia todos os itens do carrinho em aberto |
 | | `ALL` | `/api/chatbot/encomenda` | Pública | Define data, tipo (entrega/retirada) e loja |
 | | `POST` | `/api/chatbot/pedido` | Pública | Fecha o pedido com anti-duplicidade em 5 minutos |
 | | `ALL` | `/api/chatbot/cliente` | Pública | Consulta e cadastra cliente com sync no Chatvolt CRM |
-| | `ALL` | `/api/chatbot/enviar-catalogo` | Pública | Retorna link do catálogo PDF solicitado |
+| | `ALL` | `/api/chatbot/enviar-catalogo` | Pública | Dispara envio do catálogo PDF no WhatsApp do cliente via Chatvolt |
 | **Clientes** | `GET` | `/api/admin/clientes` | Bearer JWT | Listagem paginada com busca fonética e telefone |
 | | `GET` | `/api/admin/clientes/:id` | Bearer JWT | Detalhes do cliente e histórico de compras |
 | | `POST` | `/api/admin/clientes` | Bearer JWT | Cadastro de cliente com deduplicação por 8 dígitos |
@@ -192,8 +194,65 @@ curl -X GET "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/pro
 
 ---
 
+#### `GET / POST /api/chatbot/carrinho` (Consultar Carrinho)
+Recupera o carrinho ativo da conversa no Cloudflare D1. Converte o JSON dos itens em array estruturado, calcula o total parcial, contagem de itens e traz o status de atendimento da loja. Se a conversa ainda não tiver itens, retorna um carrinho vazio com status `"aberto"`.
+
+* **Aliases aceitos**: `/api/chatbot/consultar-carrinho` ou na raiz `/?action=consultar_carrinho`.
+* **Identificadores suportados**: `conversationId`, `conversation_id`, `telefone` ou `chave`.
+
+##### 💻 cURL (GET via Query String):
+```bash
+curl -X GET "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/carrinho?conversationId=cmu61ok4s0zf0v3qegqg37s9y"
+```
+
+##### 💻 cURL (POST via JSON Body):
+```bash
+curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/carrinho" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "conversationId": "cmu61ok4s0zf0v3qegqg37s9y"
+  }'
+```
+
+##### Resposta (200 OK):
+```json
+{
+  "sucesso": true,
+  "chave": "cmu61ok4s0zf0v3qegqg37s9y",
+  "carrinho": {
+    "chave": "cmu61ok4s0zf0v3qegqg37s9y",
+    "itens": [
+      {
+        "nome": "BRIGADEIRO",
+        "tamanho": "M",
+        "preco": "R$ 1,90",
+        "preco_numerico": 1.9,
+        "quantidade": 12,
+        "subtotal": 22.8
+      }
+    ],
+    "total_parcial": 22.8,
+    "itens_count": 1,
+    "status": "aberto",
+    "data_encomenda": "2026-11-28",
+    "retirada_ou_entrega": "entrega",
+    "loja": "Loja Centro"
+  },
+  "atendimento": {
+    "aberto_agora": true,
+    "horario_atual": "18/09/2026 09:30",
+    "dia_semana": "Sexta-feira",
+    "mensagem": "Loja aberta no momento.",
+    "proxima_abertura": ""
+  }
+}
+```
+
+---
+
 #### `POST /api/chatbot/carrinho/item`
 Adiciona ou incrementa um item no carrinho da conversa. **Se o bot não informar o preço, o Worker pesquisa automaticamente o valor oficial no catálogo D1**. Também associa o nome e endereço do cliente caso o telefone já exista na base.
+* **Aliases aceitos**: `/api/chatbot/adicionar-item`, `/api/chatbot/adicionar-carrinho`.
 
 ##### 💻 cURL:
 ```bash
@@ -233,6 +292,100 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
     "loja": ""
   },
   "atendimento": { "aberto_agora": true }
+}
+```
+
+---
+
+#### `POST / DELETE / ALL /api/chatbot/carrinho/remover-item` (Remover Item do Carrinho)
+Remove um item específico do carrinho ou decrementa a quantidade existente.
+* **Busca Inteligente**: Localiza o produto no carrinho ignorando maiúsculas/minúsculas e acentos (ex: `brigadeiro` encontra `BRIGADEIRO`).
+* **Remoção Total vs Parcial**: Se `quantidade` for informada e for menor que a quantidade no carrinho, apenas decrementa e recalcula o subtotal. Se não for informada ou for maior/igual à quantidade existente, o item é completamente removido.
+* **Aliases aceitos**: `DELETE /api/chatbot/carrinho/item`, `/api/chatbot/remover-item`, `/api/chatbot/remover-carrinho-item`, ou na raiz `/?action=remover_item`.
+
+##### 💻 cURL (Remoção Completa do Item):
+```bash
+curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/carrinho/remover-item" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "conversationId": "cmu61ok4s0zf0v3qegqg37s9y",
+    "nome": "BRIGADEIRO",
+    "tamanho": "M"
+  }'
+```
+
+##### 💻 cURL (Decremento Parcial de Quantidade):
+```bash
+curl -X DELETE "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/carrinho/item" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "conversationId": "cmu61ok4s0zf0v3qegqg37s9y",
+    "nome": "BRIGADEIRO",
+    "quantidade": 2
+  }'
+```
+
+##### Resposta (200 OK):
+```json
+{
+  "sucesso": true,
+  "mensagem": "Item \"BRIGADEIRO\" removido/atualizado com sucesso!",
+  "item_removido": "BRIGADEIRO",
+  "carrinho": {
+    "chave": "cmu61ok4s0zf0v3qegqg37s9y",
+    "itens": [],
+    "total_parcial": 0.0,
+    "itens_count": 0,
+    "data_encomenda": "",
+    "retirada_ou_entrega": "",
+    "loja": ""
+  },
+  "atendimento": {
+    "aberto_agora": true
+  }
+}
+```
+
+---
+
+#### `POST / DELETE / ALL /api/chatbot/limpar-carrinho` (Limpar / Esvaziar Carrinho)
+Esvazia todos os itens do carrinho em aberto para a conversa (`itens: []`, `total_parcial: 0.0`).
+* **Preservação Cadastral**: Mantém os dados já preenchidos do cliente (nome, telefone e endereço) para que o cliente não precise se recadastrar caso queira adicionar novos itens em seguida.
+* **Aliases aceitos**: `DELETE /api/chatbot/carrinho`, `/api/chatbot/carrinho/limpar`, `/api/chatbot/esvaziar-carrinho`, ou na raiz `/?action=limpar_carrinho`.
+
+##### 💻 cURL (POST via JSON):
+```bash
+curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/limpar-carrinho" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "conversationId": "cmu61ok4s0zf0v3qegqg37s9y"
+  }'
+```
+
+##### 💻 cURL (DELETE):
+```bash
+curl -X DELETE "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/carrinho" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "conversationId": "cmu61ok4s0zf0v3qegqg37s9y"
+  }'
+```
+
+##### Resposta (200 OK):
+```json
+{
+  "sucesso": true,
+  "mensagem": "Carrinho limpo e esvaziado com sucesso!",
+  "carrinho": {
+    "chave": "cmu61ok4s0zf0v3qegqg37s9y",
+    "itens": [],
+    "total_parcial": 0.0,
+    "itens_count": 0,
+    "status": "aberto"
+  },
+  "atendimento": {
+    "aberto_agora": true
+  }
 }
 ```
 
@@ -333,6 +486,73 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/cl
     "endereco": "Rua Marechal Deodoro, 100 - Centro - Criciúma/SC",
     "conversationId": "cmu61ycl20e5mx7pg7ey83o02"
   }'
+```
+
+---
+
+#### `GET / POST /api/chatbot/enviar-catalogo` (Envio de Catálogo PDF via WhatsApp)
+Dispara o envio oficial do catálogo solicitado em arquivo binário PDF diretamente na conversa do WhatsApp através da API do Chatvolt.
+* **Banco de Dados D1 Integrado**: O sistema consulta a tabela `catalogos_pdf` no Cloudflare D1, que armazena os metadados oficiais e links diretos do Google Drive para download e visualização.
+* **Resolução Inteligente de Termos**: O robô ou operador pode passar o nome do arquivo (`Catalogo_Tortas_Cliente.pdf`), chave canônica (`tortas_cliente`), termo simples (`torta`, `bolo`, `doce`, `cesta`, `salgado`, `presente`) juntamente com o canal (`Cliente` ou `Revenda`), e o sistema localiza automaticamente o PDF correspondente no banco.
+* **Entrega Dual no WhatsApp**: Envia o anexo binário PDF via `link_download` e insere na mensagem o link oficial de visualização no Google Drive (`link_visualizacao`) para quem preferir abrir no navegador sem baixar.
+* **Aliases aceitos**: compatibilidade na rota raiz `/?action=enviar_catalogo` ou `/?action=mandar_catalogo`.
+
+##### 📋 Catálogos Cadastrados no Banco de Dados (Google Drive):
+| Nome do Arquivo | Chave | Canal | Tamanho | Google Drive ID | Link de Download / Envio | Link de Visualização |
+| :--- | :--- | :---: | :---: | :--- | :--- | :--- |
+| `Catalogo_Bolos_Cliente.pdf` | `bolos_cliente` | Cliente | 20.17 MB | `1rAKeR0wq5Lxxb3p0zuGRIz4ecdwPuqMi` | [Download](https://drive.google.com/uc?export=download&id=1rAKeR0wq5Lxxb3p0zuGRIz4ecdwPuqMi) | [Visualizar](https://drive.google.com/file/d/1rAKeR0wq5Lxxb3p0zuGRIz4ecdwPuqMi/view?usp=drivesdk) |
+| `Catalogo_Bolos_Revenda.pdf` | `bolos_revenda` | Revenda | 20.46 MB | `1yFWVnlfa9213Q09Vx2RnaQhl8FIzyKWu` | [Download](https://drive.google.com/uc?export=download&id=1yFWVnlfa9213Q09Vx2RnaQhl8FIzyKWu) | [Visualizar](https://drive.google.com/file/d/1yFWVnlfa9213Q09Vx2RnaQhl8FIzyKWu/view?usp=drivesdk) |
+| `Catalogo_Cestas_Cliente.pdf` | `cestas_cliente` | Cliente | 42.48 MB | `1PmGsSMAGSQyu9w90lhp67wk5PUuUw-NF` | [Download](https://drive.google.com/uc?export=download&id=1PmGsSMAGSQyu9w90lhp67wk5PUuUw-NF) | [Visualizar](https://drive.google.com/file/d/1PmGsSMAGSQyu9w90lhp67wk5PUuUw-NF/view?usp=drivesdk) |
+| `Catalogo_Cestas_Revenda.pdf` | `cestas_revenda` | Revenda | 42.48 MB | `1tsa2MTWT2wzoX6HTY3R48pnneR_bOiEa` | [Download](https://drive.google.com/uc?export=download&id=1tsa2MTWT2wzoX6HTY3R48pnneR_bOiEa) | [Visualizar](https://drive.google.com/file/d/1tsa2MTWT2wzoX6HTY3R48pnneR_bOiEa/view?usp=drivesdk) |
+| `Catalogo_Doces_Cliente.pdf` | `doces_cliente` | Cliente | 41.01 MB | `1LnYYB9Wb0syEcur2UKNcS6WJDR1gf7ig` | [Download](https://drive.google.com/uc?export=download&id=1LnYYB9Wb0syEcur2UKNcS6WJDR1gf7ig) | [Visualizar](https://drive.google.com/file/d/1LnYYB9Wb0syEcur2UKNcS6WJDR1gf7ig/view?usp=drivesdk) |
+| `Catalogo_Doces_Revenda.pdf` | `doces_revenda` | Revenda | 44.58 MB | `10u-IaX3vblkM1r-pQpQzAKYy5LuHW2m6` | [Download](https://drive.google.com/uc?export=download&id=10u-IaX3vblkM1r-pQpQzAKYy5LuHW2m6) | [Visualizar](https://drive.google.com/file/d/10u-IaX3vblkM1r-pQpQzAKYy5LuHW2m6/view?usp=drivesdk) |
+| `Catalogo_LinhaPresente_Cliente.pdf` | `linha_presente_cliente` | Cliente | 2.16 MB | `1MSI_3jArUz9mRIR240n50aJs2yQ6hSkg` | [Download](https://drive.google.com/uc?export=download&id=1MSI_3jArUz9mRIR240n50aJs2yQ6hSkg) | [Visualizar](https://drive.google.com/file/d/1MSI_3jArUz9mRIR240n50aJs2yQ6hSkg/view?usp=drivesdk) |
+| `Catalogo_Salgados_Cliente.pdf` | `salgados_cliente` | Cliente | 1.36 MB | `1mqMDcBAhGpSD-XvY76RAaJN-nHZ070bR` | [Download](https://drive.google.com/uc?export=download&id=1mqMDcBAhGpSD-XvY76RAaJN-nHZ070bR) | [Visualizar](https://drive.google.com/file/d/1mqMDcBAhGpSD-XvY76RAaJN-nHZ070bR/view?usp=drivesdk) |
+| `Catalogo_Salgados_Revenda.pdf` | `salgados_revenda` | Revenda | 38.60 MB | `1Y6ZyJfvrlCUtllcU5pxVVscl-VBJ1Dsx` | [Download](https://drive.google.com/uc?export=download&id=1Y6ZyJfvrlCUtllcU5pxVVscl-VBJ1Dsx) | [Visualizar](https://drive.google.com/file/d/1Y6ZyJfvrlCUtllcU5pxVVscl-VBJ1Dsx/view?usp=drivesdk) |
+| `Catalogo_Tortas_Cliente.pdf` | `tortas_cliente` | Cliente | 20.23 MB | `1c3GwXgElFPYG3tsGjZm5sfMlElTV-Ic2` | [Download](https://drive.google.com/uc?export=download&id=1c3GwXgElFPYG3tsGjZm5sfMlElTV-Ic2) | [Visualizar](https://drive.google.com/file/d/1c3GwXgElFPYG3tsGjZm5sfMlElTV-Ic2/view?usp=drivesdk) |
+| `Catalogo_Tortas_Revenda.pdf` | `tortas_revenda` | Revenda | 20.23 MB | `1bL5J9bs1tFy7erDw1-J1FhbzjqSZZmwy` | [Download](https://drive.google.com/uc?export=download&id=1bL5J9bs1tFy7erDw1-J1FhbzjqSZZmwy) | [Visualizar](https://drive.google.com/file/d/1bL5J9bs1tFy7erDw1-J1FhbzjqSZZmwy/view?usp=drivesdk) |
+
+##### 💻 cURL (POST via JSON):
+```bash
+curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/enviar-catalogo" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "conversationId": "cmu61ok4s0zf0v3qegqg37s9y",
+    "catalogo": "tortas",
+    "canal": "Cliente",
+    "mensagem": "Aqui está o Catálogo de Tortas da Casa do Doce em PDF! 🍰📄"
+  }'
+```
+
+##### 💻 cURL (GET via Query String):
+```bash
+curl -X GET "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/enviar-catalogo?conversationId=cmu61ok4s0zf0v3qegqg37s9y&catalogo=doces_cliente"
+```
+
+##### Resposta (200 OK):
+```json
+{
+  "sucesso": true,
+  "mensagem": "Catálogo em PDF enviado com sucesso no WhatsApp!",
+  "catalogo": {
+    "chave": "tortas_cliente",
+    "titulo": "Catálogo de Tortas",
+    "canal": "Cliente",
+    "nome_arquivo": "Catalogo_Tortas_Cliente.pdf",
+    "google_drive_id": "1c3GwXgElFPYG3tsGjZm5sfMlElTV-Ic2",
+    "link_download": "https://drive.google.com/uc?export=download&id=1c3GwXgElFPYG3tsGjZm5sfMlElTV-Ic2",
+    "link_visualizacao": "https://drive.google.com/file/d/1c3GwXgElFPYG3tsGjZm5sfMlElTV-Ic2/view?usp=drivesdk",
+    "tamanho_bytes": 21216371,
+    "tamanho": "20.23 MB"
+  },
+  "chatvolt_detalhes": {
+    "success": true,
+    "message": { "id": "msg_chatvolt_123" }
+  },
+  "atendimento": {
+    "aberto_agora": true
+  }
+}
 ```
 
 ---

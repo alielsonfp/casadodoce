@@ -6,9 +6,11 @@ import {
   Clock,
   Copy,
   FileText,
+  MinusCircle,
   Play,
   Send,
   ShoppingCart,
+  Trash2,
   Zap
 } from 'lucide-react';
 
@@ -16,6 +18,7 @@ export const ChatvoltPlayground: React.FC = () => {
   const [selectedTool, setSelectedTool] = useState<string>('buscar_produtos');
   const [conversationId, setConversationId] = useState('cmu6q3om700012v6xmwt4jxzg');
   const [termoBusca, setTermoBusca] = useState('torta holandesa');
+  const [produtoRemover, setProdutoRemover] = useState('BRIGADEIRO');
   const [canal, setCanal] = useState('Cliente');
   const [catalogoChave, setCatalogoChave] = useState('tortas_cliente');
   const [mensagemBot, setMensagemBot] = useState('Aqui está o Catálogo de Tortas da Casa do Doce em PDF! 🍰📄');
@@ -42,6 +45,19 @@ export const ChatvoltPlayground: React.FC = () => {
       } else if (selectedTool === 'consultar_carrinho') {
         url = `/api/chatbot/carrinho?conversationId=${encodeURIComponent(conversationId)}`;
         method = 'GET';
+      } else if (selectedTool === 'remover_item') {
+        url = '/api/chatbot/carrinho/remover-item';
+        method = 'POST';
+        body = JSON.stringify({
+          conversationId,
+          nome: produtoRemover
+        });
+      } else if (selectedTool === 'limpar_carrinho') {
+        url = '/api/chatbot/limpar-carrinho';
+        method = 'POST';
+        body = JSON.stringify({
+          conversationId
+        });
       } else if (selectedTool === 'status_atendimento') {
         url = '/health';
         method = 'GET';
@@ -121,8 +137,10 @@ export const ChatvoltPlayground: React.FC = () => {
                 {[
                   { id: 'buscar_produtos', label: '1. Buscar Produtos no Catálogo', icon: CakeSlice },
                   { id: 'consultar_carrinho', label: '2. Consultar Carrinho da Conversa', icon: ShoppingCart },
-                  { id: 'enviar_catalogo', label: '3. Enviar Catálogo em PDF (WhatsApp)', icon: FileText },
-                  { id: 'status_atendimento', label: '4. Verificar Horário & Loja Aberta', icon: Clock }
+                  { id: 'remover_item', label: '3. Remover Item do Carrinho', icon: MinusCircle },
+                  { id: 'limpar_carrinho', label: '4. Limpar / Esvaziar Carrinho', icon: Trash2 },
+                  { id: 'enviar_catalogo', label: '5. Enviar Catálogo em PDF (WhatsApp)', icon: FileText },
+                  { id: 'status_atendimento', label: '6. Verificar Horário & Loja Aberta', icon: Clock }
                 ].map(tool => {
                   const Icon = tool.icon;
                   const isSel = selectedTool === tool.id;
@@ -176,7 +194,7 @@ export const ChatvoltPlayground: React.FC = () => {
                 </>
               )}
 
-              {(selectedTool === 'consultar_carrinho' || selectedTool === 'enviar_catalogo') && (
+              {(selectedTool === 'consultar_carrinho' || selectedTool === 'remover_item' || selectedTool === 'limpar_carrinho' || selectedTool === 'enviar_catalogo') && (
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-400 mb-1">
                     Conversation ID (Chatvolt):
@@ -187,6 +205,21 @@ export const ChatvoltPlayground: React.FC = () => {
                     onChange={e => setConversationId(e.target.value)}
                     placeholder="cmu6q3om700012v6xmwt4jxzg"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-dourado"
+                  />
+                </div>
+              )}
+
+              {selectedTool === 'remover_item' && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                    Nome do Produto a Remover:
+                  </label>
+                  <input
+                    type="text"
+                    value={produtoRemover}
+                    onChange={e => setProdutoRemover(e.target.value)}
+                    placeholder="Ex: BRIGADEIRO"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-dourado"
                   />
                 </div>
               )}
