@@ -14,11 +14,11 @@ binding = "DB"
 database_name = "casadodoce-db"
 database_id = "8987ecb5-d727-4add-b40c-dbbdc537e591"
 
-# Armazenamento de Arquivos e PDFs (Cloudflare R2)
-[[r2_buckets]]
-binding = "BUCKET_MIDIA"
-bucket_name = "casadodoce-midia"
-preview_bucket_name = "casadodoce-midia-preview"
+# Armazenamento de Arquivos e PDFs (Cloudflare R2 - desativado temporariamente)
+# [[r2_buckets]]
+# binding = "BUCKET_MIDIA"
+# bucket_name = "casadodoce-midia"
+# preview_bucket_name = "casadodoce-midia-preview"
 
 # Cache de Sessão e Configurações Rápidas (Cloudflare KV)
 [[kv_namespaces]]

@@ -1,6 +1,6 @@
 export interface Env {
   DB: D1Database;
-  BUCKET_MIDIA: R2Bucket;
+  BUCKET_MIDIA?: R2Bucket;
   KV_CACHE: KVNamespace;
   ASSETS?: Fetcher;
   CHATVOLT_API_KEY: string;

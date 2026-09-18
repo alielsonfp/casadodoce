@@ -48,12 +48,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: CakeSlice,
       roles: ['admin', 'operador']
     },
-    {
-      id: 'catalogos',
-      label: 'Central de PDFs (R2)',
-      icon: FileText,
-      roles: ['admin']
-    },
+    // {
+    //   id: 'catalogos',
+    //   label: 'Central de PDFs (R2)',
+    //   icon: FileText,
+    //   roles: ['admin']
+    // },
     {
       id: 'horarios',
       label: 'Horários & Feriados',
