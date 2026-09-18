@@ -11,6 +11,7 @@ import { ProductsCatalog } from './pages/ProductsCatalog';
 import { CatalogsR2 } from './pages/CatalogsR2';
 import { BusinessHoursConfig } from './pages/BusinessHoursConfig';
 import { UsersManagement } from './pages/UsersManagement';
+import { CustomersManagement } from './pages/CustomersManagement';
 import { ChatvoltPlayground } from './pages/ChatvoltPlayground';
 import { api } from './services/api';
 
@@ -60,6 +61,8 @@ const MainLayout: React.FC = () => {
         return <CartsMonitor />;
       case 'produtos':
         return <ProductsCatalog />;
+      case 'clientes':
+        return <CustomersManagement />;
       case 'catalogos':
         return <CatalogsR2 />;
       case 'horarios':

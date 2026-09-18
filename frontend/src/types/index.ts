@@ -98,10 +98,19 @@ export interface StoreStatus {
 
 export interface DashboardStats {
   pedidos_por_status: Array<{ status: string; count: number; total_valor: number }>;
-  hoje: {
-    pedidos: number;
-    faturamento: number;
-  };
+  hoje: { pedidos: number; faturamento: number };
   carrinhos: Array<{ status: string; count: number; total_parcial: number }>;
-  status_loja: StoreStatus;
+  status_loja?: StoreStatus;
+}
+
+export interface Customer {
+  id: number;
+  nome: string;
+  telefone: string;
+  telefone_clean: string;
+  telefone_sufixo8: string;
+  endereco: string;
+  criado_em?: string;
+  atualizado_em?: string;
+  total_pedidos?: number;
 }

@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   LogOut,
   ShoppingCart,
+  UserCheck,
   Users,
   UtensilsCrossed
 } from 'lucide-react';
@@ -46,6 +47,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'produtos',
       label: 'Catálogo de Produtos',
       icon: CakeSlice,
+      roles: ['admin', 'operador']
+    },
+    {
+      id: 'clientes',
+      label: 'Gestão de Clientes',
+      icon: UserCheck,
       roles: ['admin', 'operador']
     },
     // {

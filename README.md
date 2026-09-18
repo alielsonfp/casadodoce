@@ -4,6 +4,8 @@ Sistema completo e unificado de **Vendas, Atendimento via Chatbot (Chatvolt/What
 
 O **Front-end SPA (React/Vite)** e o **Back-end Serverless (Worker API)** rodam no **mesmo Worker**, sob o mesmo domínio, com latência sub-20ms e custo otimizado na rede global da Cloudflare.
 
+> 📖 **Consulte a [Documentação Completa das APIs](file:///home/anderson/Documents/Notebook/CHATVOLT/casa-do-doce-sistema-cloudflare/DOCUMENTACAO_APIS.md)** para visualizar todos os endpoints, parâmetros e comandos cURL prontos para execução.
+
 ---
 
 ## 🏛️ 1. Arquitetura Unificada

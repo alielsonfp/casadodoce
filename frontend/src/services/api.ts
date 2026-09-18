@@ -1,6 +1,7 @@
 import {
   Cart,
   CatalogPDF,
+  Customer,
   DashboardStats,
   Order,
   OrderStatus,
@@ -237,5 +238,42 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(updates)
     });
+  },
+
+  // 9. Gestão de Clientes
+  async getCustomers(params?: { termo?: string; limite?: number; offset?: number }): Promise<{ total: number; clientes: Customer[] }> {
+    const searchParams = new URLSearchParams();
+    if (params?.termo) searchParams.append('termo', params.termo);
+    if (params?.limite) searchParams.append('limite', String(params.limite));
+    if (params?.offset) searchParams.append('offset', String(params.offset));
+
+    const qs = searchParams.toString();
+    const endpoint = `/api/admin/clientes${qs ? `?${qs}` : ''}`;
+    return await request<{ total: number; clientes: Customer[] }>(endpoint);
+  },
+
+  async getCustomerById(id: number): Promise<{ cliente: Customer; pedidos: Order[] }> {
+    return await request<{ cliente: Customer; pedidos: Order[] }>(`/api/admin/clientes/${id}`);
+  },
+
+  async createCustomer(cliente: { nome: string; telefone: string; endereco?: string }): Promise<{ cliente: Customer; criado: boolean }> {
+    return await request<{ sucesso: boolean; cliente: Customer; criado: boolean }>('/api/admin/clientes', {
+      method: 'POST',
+      body: JSON.stringify(cliente)
+    });
+  },
+
+  async updateCustomer(id: number, cliente: { nome: string; telefone: string; endereco?: string }): Promise<{ cliente: Customer }> {
+    return await request<{ sucesso: boolean; cliente: Customer }>(`/api/admin/clientes/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(cliente)
+    });
+  },
+
+  async deleteCustomer(id: number): Promise<void> {
+    await request(`/api/admin/clientes/${id}`, {
+      method: 'DELETE'
+    });
   }
 };
+

@@ -109,7 +109,7 @@ export async function buscarProdutos(
     params.push(filtros.canal);
   }
 
-  if (filtros.catalogo) {
+  if (filtros.catalogo && filtros.catalogo.toLowerCase() !== 'todos') {
     whereClauses.push('LOWER(catalogo) = LOWER(?)');
     params.push(filtros.catalogo);
   }
@@ -119,10 +119,16 @@ export async function buscarProdutos(
     params.push(`%${filtros.classe.toLowerCase()}%`);
   }
 
+  if (filtros.tamanho) {
+    whereClauses.push('(tamanho IS NULL OR UPPER(tamanho) = UPPER(?))');
+    params.push(filtros.tamanho);
+  }
+
   if (filtros.termo) {
     const limpo = normalizeText(filtros.termo);
-    whereClauses.push('(LOWER(nome) LIKE ? OR LOWER(classe) LIKE ? OR LOWER(recheio) LIKE ?)');
-    params.push(`%${limpo}%`, `%${limpo}%`, `%${limpo}%`);
+    const limpoWildcard = limpo.replace(/[aeiouc]/g, '_');
+    whereClauses.push('(LOWER(nome) LIKE ? OR LOWER(nome) LIKE ? OR LOWER(classe) LIKE ? OR LOWER(recheio) LIKE ?)');
+    params.push(`%${limpo}%`, `%${limpoWildcard}%`, `%${limpo}%`, `%${limpo}%`);
   }
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
@@ -420,3 +426,195 @@ export async function registrarLogAuditoria(
     console.error('Falha ao registrar log de auditoria:', err);
   }
 }
+
+// 8. BUSCA AUTOMÁTICA DE PREÇO DE PRODUTO
+export async function buscarPrecoProduto(
+  db: D1Database,
+  nome: string,
+  canal: string = 'Cliente',
+  tamanho?: string
+): Promise<{ preco: string; preco_numerico: number } | null> {
+  const limpo = normalizeText(nome);
+  const limpoWildcard = limpo.replace(/[aeiouc]/g, '_');
+  let sql = `
+    SELECT preco, preco_numerico FROM produtos 
+    WHERE (LOWER(nome) = LOWER(?) OR LOWER(nome) LIKE ? OR LOWER(nome) LIKE ?)
+      AND LOWER(canal) = LOWER(?)
+  `;
+  const params: any[] = [nome, `%${limpo}%`, `%${limpoWildcard}%`, canal];
+
+  if (tamanho) {
+    sql += ' AND UPPER(tamanho) = UPPER(?)';
+    params.push(tamanho);
+  }
+
+  sql += ' ORDER BY id ASC LIMIT 1';
+  const prod = await db.prepare(sql).bind(...params).first<{ preco: string; preco_numerico: number }>();
+  return prod || null;
+}
+
+// 9. GESTÃO COMPLETA DE CLIENTES
+export interface Cliente {
+  id: number;
+  nome: string;
+  telefone: string;
+  telefone_clean: string;
+  telefone_sufixo8: string;
+  endereco: string;
+  criado_em?: string;
+  atualizado_em?: string;
+  total_pedidos?: number;
+  tipo_match?: string;
+}
+
+export function limparTelefone(tel: string): string {
+  let limpo = (tel || '').replace(/\D/g, '');
+  if (limpo.startsWith('55') && limpo.length >= 12) {
+    limpo = limpo.slice(2);
+  }
+  return limpo;
+}
+
+export function extrairSufixo8(tel: string): string {
+  const limpo = limparTelefone(tel);
+  return limpo.slice(-8);
+}
+
+export async function buscarClientePorTelefone(db: D1Database, telefone: string): Promise<Cliente | null> {
+  const sufixo8 = extrairSufixo8(telefone);
+  const limpo = limparTelefone(telefone);
+
+  if (!sufixo8) return null;
+
+  let cliente = await db.prepare(`
+    SELECT * FROM clientes 
+    WHERE telefone_sufixo8 = ? OR telefone_clean = ? OR telefone_clean LIKE ?
+    ORDER BY id ASC LIMIT 1
+  `).bind(sufixo8, limpo, `%${sufixo8}`).first<Cliente>();
+
+  if (cliente) {
+    cliente.tipo_match = 'telefone';
+  }
+
+  return cliente;
+}
+
+export async function buscarClientePorNome(db: D1Database, termoNome: string): Promise<Cliente[]> {
+  const norm = normalizeText(termoNome);
+  const tokens = norm.split(/\s+/).filter(t => t.length > 1);
+  if (tokens.length === 0) return [];
+
+  const { results } = await db.prepare(`
+    SELECT * FROM clientes WHERE LOWER(nome) LIKE ? LIMIT 50
+  `).bind(`%${tokens[0]}%`).all<Cliente>();
+
+  const matches = (results || []).filter(cli => {
+    const nomeNorm = normalizeText(cli.nome);
+    return tokens.every(tok => nomeNorm.includes(tok));
+  });
+
+  matches.forEach(cli => { cli.tipo_match = 'nome'; });
+  return matches;
+}
+
+export async function listarClientes(
+  db: D1Database,
+  filtros: { termo?: string; limite?: number; offset?: number } = {}
+): Promise<{ total: number; clientes: Cliente[] }> {
+  let whereClauses: string[] = [];
+  let params: any[] = [];
+
+  if (filtros.termo) {
+    const termoLimpo = normalizeText(filtros.termo);
+    const telLimpo = limparTelefone(filtros.termo);
+    const sufixo8 = extrairSufixo8(filtros.termo);
+
+    if (sufixo8.length >= 6) {
+      whereClauses.push('(telefone_sufixo8 LIKE ? OR telefone_clean LIKE ? OR LOWER(nome) LIKE ?)');
+      params.push(`%${sufixo8}%`, `%${telLimpo}%`, `%${termoLimpo}%`);
+    } else {
+      whereClauses.push('(LOWER(nome) LIKE ? OR LOWER(endereco) LIKE ?)');
+      params.push(`%${termoLimpo}%`, `%${termoLimpo}%`);
+    }
+  }
+
+  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+
+  const countRes = await db.prepare(`SELECT COUNT(*) as total FROM clientes ${whereSql}`)
+    .bind(...params)
+    .first<{ total: number }>();
+  const total = countRes?.total || 0;
+
+  const limite = filtros.limite || 50;
+  const offset = filtros.offset || 0;
+  params.push(limite, offset);
+
+  const querySql = `
+    SELECT c.*, 
+      (SELECT COUNT(*) FROM pedidos p WHERE p.telefone LIKE '%' || c.telefone_sufixo8) as total_pedidos
+    FROM clientes c
+    ${whereSql}
+    ORDER BY c.atualizado_em DESC, c.id DESC
+    LIMIT ? OFFSET ?
+  `;
+
+  const { results } = await db.prepare(querySql).bind(...params).all<Cliente>();
+  return { total, clientes: results || [] };
+}
+
+export async function buscarClientePorId(db: D1Database, id: number): Promise<Cliente | null> {
+  return await db.prepare('SELECT * FROM clientes WHERE id = ? LIMIT 1').bind(id).first<Cliente>();
+}
+
+export async function salvarOuAtualizarCliente(
+  db: D1Database,
+  dados: {
+    id?: number;
+    nome: string;
+    telefone: string;
+    endereco?: string;
+  }
+): Promise<{ cliente: Cliente; criado: boolean; atualizado: boolean }> {
+  const telLimpo = limparTelefone(dados.telefone);
+  const sufixo8 = extrairSufixo8(dados.telefone);
+  const endereco = dados.endereco || '';
+
+  let existente: Cliente | null = null;
+  if (dados.id) {
+    existente = await db.prepare('SELECT * FROM clientes WHERE id = ? LIMIT 1').bind(dados.id).first<Cliente>();
+  }
+  if (!existente && sufixo8) {
+    existente = await buscarClientePorTelefone(db, dados.telefone);
+  }
+
+  if (existente) {
+    await db.prepare(`
+      UPDATE clientes 
+      SET nome = ?, telefone = ?, telefone_clean = ?, telefone_sufixo8 = ?, endereco = ?, atualizado_em = datetime('now', 'localtime')
+      WHERE id = ?
+    `).bind(dados.nome.trim(), dados.telefone.trim(), telLimpo, sufixo8, endereco.trim(), existente.id).run();
+
+    const atualizado = await db.prepare('SELECT * FROM clientes WHERE id = ? LIMIT 1').bind(existente.id).first<Cliente>();
+    return { cliente: atualizado!, criado: false, atualizado: true };
+  } else {
+    let novoId = dados.id;
+    if (!novoId) {
+      const maxRes = await db.prepare('SELECT MAX(id) as max_id FROM clientes').first<{ max_id: number }>();
+      novoId = Math.max(17124, maxRes?.max_id || 0) + 1;
+    }
+
+    await db.prepare(`
+      INSERT INTO clientes (id, nome, telefone, telefone_clean, telefone_sufixo8, endereco, criado_em, atualizado_em)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+    `).bind(novoId, dados.nome.trim(), dados.telefone.trim(), telLimpo, sufixo8, endereco.trim()).run();
+
+    const criado = await db.prepare('SELECT * FROM clientes WHERE id = ? LIMIT 1').bind(novoId).first<Cliente>();
+    return { cliente: criado!, criado: true, atualizado: false };
+  }
+}
+
+export async function excluirCliente(db: D1Database, id: number): Promise<boolean> {
+  const res = await db.prepare('DELETE FROM clientes WHERE id = ?').bind(id).run();
+  return (res.meta?.changes || 0) > 0;
+}
+

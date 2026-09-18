@@ -13,7 +13,7 @@
     "d1:create": "cd backend && wrangler d1 create casadodoce-db",
     "r2:create": "cd backend && wrangler r2 bucket create casadodoce-midia",
     "d1:migrate:local": "npm --prefix backend run d1:migrate:local",
-    "d1:migrate:remote": "npm --prefix backend run d1:migrate:remote",
-    "test:benchmark": "node scripts/benchmark_teste_completo.js"
+    "test:benchmark": "node scripts/benchmark_20_rodadas.js",
+    "test:payloads": "node scripts/benchmark_teste_completo.js"
   }
 }

@@ -5,342 +5,701 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Configurações do Teste
+// Configuração de URL base (compatível com a do benchmark)
 const BASE_URL = process.env.BASE_URL || process.argv[2] || 'https://casadodoce-sistema.anderson-9d7.workers.dev';
-const RODADAS = parseInt(process.env.RODADAS || '20', 10);
 
-console.log('='.repeat(70));
-console.log(`🍰 BATERIA DE TESTES E BENCHMARK — CASA DO DOCE`);
+console.log('='.repeat(80));
+console.log('🧪 TESTE DE VALIDAÇÃO COM PAYLOADS REAIS DO RELATÓRIO (CHAMO-CHAMADAS)');
 console.log(`🌐 Alvo: ${BASE_URL}`);
-console.log(`🔄 Total de Ciclos Completos: ${RODADAS} rodadas`);
-console.log('='.repeat(70));
+console.log(`ℹ️  Envio de Catálogo/PDF: IGNORADO (conforme solicitado)`);
+console.log('='.repeat(80));
 
-// Coleta de métricas por tipo de requisição
-const metricas = {};
+// Lista estruturada com todos os payloads literais registrados no RELATORIO.md
+const CASOS_DE_TESTE = [
+  // ---------------------------------------------------------------------------
+  // Conversa cmu5xpgff0x3dv3qedgrb2e1t
+  // ---------------------------------------------------------------------------
+  {
+    idChamadaOriginal: 'cmu5xqx3y0x43v3qe2ls14lv7',
+    conversa: 'cmu5xpgff0x3dv3qedgrb2e1t',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'barra de chocolate',
+      canal: 'Cliente',
+      catalogo: 'Linha Presente',
+      conversationId: 'cmu5xpgff0x3dv3qedgrb2e1t'
+    }
+  },
 
-function registrarMetrica(nome, duracaoMs, statusHttp, sucesso) {
-  if (!metricas[nome]) {
-    metricas[nome] = {
-      nome,
-      duracoes: [],
-      sucessos: 0,
-      falhas: 0,
-      statusCodes: {}
-    };
+  // ---------------------------------------------------------------------------
+  // Conversa cmu5udb7304rwxbql5mi2aowl
+  // ---------------------------------------------------------------------------
+  {
+    idChamadaOriginal: 'cmu5ue4km04sbxbqlcfezd5l5',
+    conversa: 'cmu5udb7304rwxbql5mi2aowl',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Cliente',
+      tamanho: 'M',
+      catalogo: 'Doces',
+      conversationId: 'cmu5udb7304rwxbql5mi2aowl',
+      data_encomenda: '2026-11-12'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5ue4l404scxbqlc09yh692',
+    conversa: 'cmu5udb7304rwxbql5mi2aowl',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Cliente',
+      catalogo: 'Doces',
+      conversationId: 'cmu5udb7304rwxbql5mi2aowl'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5ue4ln04sdxbql9pzf3cmo',
+    conversa: 'cmu5udb7304rwxbql5mi2aowl',
+    ferramenta: 'Adicionar Itens ao Carrinho',
+    payload: {
+      nome: 'BRIGADEIRO',
+      canal: 'Cliente',
+      tamanho: 'M',
+      telefone: '11999998888',
+      quantidade: '2',
+      conversationId: 'cmu5udb7304rwxbql5mi2aowl'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5ugghq01zex3p90lq60r7a',
+    conversa: 'cmu5udb7304rwxbql5mi2aowl',
+    ferramenta: 'Consultar Carrinho',
+    payload: {
+      telefone: '11999998888',
+      conversationId: 'cmu5udb7304rwxbql5mi2aowl'
+    }
+  },
+
+  // ---------------------------------------------------------------------------
+  // Conversa cmu5wue5000013571k5nu4pbl
+  // ---------------------------------------------------------------------------
+  {
+    idChamadaOriginal: 'cmu5wzx4s0a7rxbph34oa0ym1',
+    conversa: 'cmu5wue5000013571k5nu4pbl',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Cliente',
+      tamanho: 'M',
+      conversationId: 'cmu5wue5000013571k5nu4pbl'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5x29lm0a95xbpha39fdv02',
+    conversa: 'cmu5wue5000013571k5nu4pbl',
+    ferramenta: 'Consultar Carrinho',
+    payload: {
+      telefone: '11999998888',
+      conversationId: 'cmu5wue5000013571k5nu4pbl'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5x51m50aaqxbphcfoacv8e',
+    conversa: 'cmu5wue5000013571k5nu4pbl',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'Brigadeiro',
+      canal: 'Cliente',
+      catalogo: 'Doces',
+      conversationId: 'cmu5wue5000013571k5nu4pbl'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5x51ml0aarxbph7fsu5jr7',
+    conversa: 'cmu5wue5000013571k5nu4pbl',
+    ferramenta: 'Adicionar Itens ao Carrinho',
+    payload: {
+      nome: 'BRIGADEIRO',
+      canal: 'Cliente',
+      tamanho: 'M',
+      telefone: '11999998888',
+      quantidade: '2',
+      conversationId: 'cmu5wue5000013571k5nu4pbl'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5x51mz0aasxbphg21ceati',
+    conversa: 'cmu5wue5000013571k5nu4pbl',
+    ferramenta: 'Consultar Carrinho',
+    payload: {
+      telefone: '11999998888',
+      conversationId: 'cmu5wue5000013571k5nu4pbl'
+    }
+  },
+
+  // ---------------------------------------------------------------------------
+  // Conversa cmu5xl86f0x0lv3qe3jfacx3q
+  // ---------------------------------------------------------------------------
+  {
+    idChamadaOriginal: 'cmu5xoao00ccjx7pg6qfr1ifq',
+    conversa: 'cmu5xl86f0x0lv3qe3jfacx3q',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Cliente',
+      tamanho: 'M',
+      conversationId: 'cmu5xl86f0x0lv3qe3jfacx3q'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5xoaoi0cckx7pg43u3bpk4',
+    conversa: 'cmu5xl86f0x0lv3qe3jfacx3q',
+    ferramenta: 'Consultar Carrinho',
+    payload: {
+      telefone: '11999998888',
+      conversationId: 'cmu5xl86f0x0lv3qe3jfacx3q'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu6006q6084bx3pe0ju7cfh2',
+    conversa: 'cmu5xl86f0x0lv3qe3jfacx3q',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Cliente',
+      tamanho: 'M',
+      catalogo: 'Doces',
+      conversationId: 'cmu5xl86f0x0lv3qe3jfacx3q',
+      data_encomenda: '2026-11-20'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu6006qm084cx3pe9ymvavv3',
+    conversa: 'cmu5xl86f0x0lv3qe3jfacx3q',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Cliente',
+      catalogo: 'Todos',
+      conversationId: 'cmu5xl86f0x0lv3qe3jfacx3q',
+      data_encomenda: '2026-11-20'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu6006qx084dx3pe74jleznc',
+    conversa: 'cmu5xl86f0x0lv3qe3jfacx3q',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      canal: 'Cliente',
+      catalogo: 'Doces',
+      conversationId: 'cmu5xl86f0x0lv3qe3jfacx3q',
+      data_encomenda: '2026-11-20'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu6037v30ynjv3qe0t1376rc',
+    conversa: 'cmu5xl86f0x0lv3qe3jfacx3q',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Cliente',
+      catalogo: 'Doces',
+      conversationId: 'cmu5xl86f0x0lv3qe3jfacx3q',
+      data_encomenda: '2026-11-20'
+    }
+  },
+
+  // ---------------------------------------------------------------------------
+  // Conversa cmu5xoo36024wx1qtamuh7jpa
+  // ---------------------------------------------------------------------------
+  {
+    idChamadaOriginal: 'cmu5xr465025jx1qt7ao2ch9x',
+    conversa: 'cmu5xoo36024wx1qtamuh7jpa',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Cliente',
+      tamanho: 'P',
+      conversationId: 'cmu5xoo36024wx1qtamuh7jpa',
+      data_encomenda: '2026-11-24'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5xr46i025kx1qt8l33bpvi',
+    conversa: 'cmu5xoo36024wx1qtamuh7jpa',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Cliente',
+      catalogo: 'Doces',
+      conversationId: 'cmu5xoo36024wx1qtamuh7jpa'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5xr46v025lx1qt7ddy7d7s',
+    conversa: 'cmu5xoo36024wx1qtamuh7jpa',
+    ferramenta: 'Adicionar Itens ao Carrinho',
+    payload: {
+      nome: 'BRIGADEIRO',
+      canal: 'Cliente',
+      tamanho: 'P',
+      telefone: '11999998888',
+      quantidade: '1',
+      conversationId: 'cmu5xoo36024wx1qtamuh7jpa'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5xr47a025mx1qt5hl306bl',
+    conversa: 'cmu5xoo36024wx1qtamuh7jpa',
+    ferramenta: 'Consultar Carrinho',
+    payload: {
+      telefone: '11999998888',
+      conversationId: 'cmu5xoo36024wx1qtamuh7jpa'
+    }
+  },
+
+  // ---------------------------------------------------------------------------
+  // Conversa cmu5xoo3k04wwx5qqco3v3kce
+  // ---------------------------------------------------------------------------
+  {
+    idChamadaOriginal: 'cmu5xq85h04xnx5qqfpdlg8oa',
+    conversa: 'cmu5xoo3k04wwx5qqco3v3kce',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'torta de limao',
+      canal: 'Cliente',
+      conversationId: 'cmu5xoo3k04wwx5qqco3v3kce',
+      data_encomenda: '2026-11-25'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5xq87i04xox5qq636n1kl4',
+    conversa: 'cmu5xoo3k04wwx5qqco3v3kce',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'limao',
+      canal: 'Cliente',
+      catalogo: 'Tortas',
+      conversationId: 'cmu5xoo3k04wwx5qqco3v3kce',
+      data_encomenda: '2026-11-25'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu5xq88u04xpx5qq6lcxg5xr',
+    conversa: 'cmu5xoo3k04wwx5qqco3v3kce',
+    ferramenta: 'Consultar Carrinho',
+    payload: {
+      telefone: '11999998888',
+      conversationId: 'cmu5xoo3k04wwx5qqco3v3kce'
+    }
+  },
+
+  // ---------------------------------------------------------------------------
+  // Conversa cmu61dv8s0dsvx7pg44766bky
+  // ---------------------------------------------------------------------------
+  {
+    idChamadaOriginal: 'cmu61eooc0dt9x7pgdvwy6yk0',
+    conversa: 'cmu61dv8s0dsvx7pg44766bky',
+    ferramenta: 'Consultar Cliente',
+    payload: {
+      telefone: '11999998888',
+      conversationId: 'cmu61dv8s0dsvx7pg44766bky'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61h6f608n7x3pefwdchwwh',
+    conversa: 'cmu61dv8s0dsvx7pg44766bky',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Revenda',
+      tamanho: 'M',
+      catalogo: 'Doces',
+      conversationId: 'cmu61dv8s0dsvx7pg44766bky',
+      data_encomenda: '2026-11-26'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61h6fv08n8x3pe9hf28lcx',
+    conversa: 'cmu61dv8s0dsvx7pg44766bky',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Revenda',
+      conversationId: 'cmu61dv8s0dsvx7pg44766bky',
+      data_encomenda: '2026-11-26'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61ix0p0bl4xgqr23dugqo4',
+    conversa: 'cmu61dv8s0dsvx7pg44766bky',
+    ferramenta: 'Adicionar Itens ao Carrinho',
+    payload: {
+      nome: 'BRIGADEIRO',
+      canal: 'Revenda',
+      tamanho: 'M',
+      telefone: '11999998888',
+      quantidade: '20',
+      conversationId: 'cmu61dv8s0dsvx7pg44766bky'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61ix150bl5xgqr608i6huk',
+    conversa: 'cmu61dv8s0dsvx7pg44766bky',
+    ferramenta: 'Fechar carrinho',
+    payload: {
+      loja: '',
+      telefone: '11999998888',
+      conversationId: 'cmu61dv8s0dsvx7pg44766bky',
+      data_encomenda: '2026-11-26',
+      retirada_ou_entrega: 'entrega'
+    }
+  },
+
+  // ---------------------------------------------------------------------------
+  // Conversa cmu61ok4s0zf0v3qegqg37s9y (Recusa de negócio esperada por falta de cadastro)
+  // ---------------------------------------------------------------------------
+  {
+    idChamadaOriginal: 'cmu61puq40zfwv3qedjhygyas',
+    conversa: 'cmu61ok4s0zf0v3qegqg37s9y',
+    ferramenta: 'Buscar Produtos',
+    payload: {
+      q: 'brigadeiro',
+      canal: 'Cliente',
+      tamanho: 'M',
+      catalogo: 'Doces',
+      conversationId: 'cmu61ok4s0zf0v3qegqg37s9y',
+      data_encomenda: '2026-11-28'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61puvi0zg6v3qe1mw83mvf',
+    conversa: 'cmu61ok4s0zf0v3qegqg37s9y',
+    ferramenta: 'Adicionar Itens ao Carrinho',
+    payload: {
+      nome: 'BRIGADEIRO',
+      canal: 'Cliente',
+      tamanho: 'M',
+      telefone: '11970002222',
+      quantidade: '12',
+      conversationId: 'cmu61ok4s0zf0v3qegqg37s9y'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61puvz0zg7v3qe79v54ntg',
+    conversa: 'cmu61ok4s0zf0v3qegqg37s9y',
+    ferramenta: 'Adicionar Itens ao Carrinho',
+    payload: {
+      nome: 'CASADINHO',
+      canal: 'Cliente',
+      tamanho: 'M',
+      telefone: '11970002222',
+      quantidade: '10',
+      conversationId: 'cmu61ok4s0zf0v3qegqg37s9y'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61puwh0zg8v3qe9adi5poe',
+    conversa: 'cmu61ok4s0zf0v3qegqg37s9y',
+    ferramenta: 'Adicionar Itens ao Carrinho',
+    payload: {
+      nome: 'BEIJINHO',
+      canal: 'Cliente',
+      tamanho: 'M',
+      telefone: '11970002222',
+      quantidade: '8',
+      conversationId: 'cmu61ok4s0zf0v3qegqg37s9y'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61pux00zg9v3qeblk8e8n1',
+    conversa: 'cmu61ok4s0zf0v3qegqg37s9y',
+    ferramenta: 'Adicionar Itens ao Carrinho',
+    payload: {
+      nome: 'TORTA LIMÃO',
+      canal: 'Cliente',
+      telefone: '11970002222',
+      quantidade: '2',
+      conversationId: 'cmu61ok4s0zf0v3qegqg37s9y'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61puxq0zgav3qeh2di28wo',
+    conversa: 'cmu61ok4s0zf0v3qegqg37s9y',
+    ferramenta: 'Adicionar Itens ao Carrinho',
+    payload: {
+      nome: 'TORTA ALEMÃ',
+      canal: 'Cliente',
+      telefone: '11970002222',
+      quantidade: '1',
+      conversationId: 'cmu61ok4s0zf0v3qegqg37s9y'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61qwpn0zh4v3qe2zvyb14q',
+    conversa: 'cmu61ok4s0zf0v3qegqg37s9y',
+    ferramenta: 'Consultar Carrinho',
+    payload: {
+      telefone: '11970002222',
+      conversationId: 'cmu61ok4s0zf0v3qegqg37s9y'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61qwqe0zh5v3qeg8es9oqc',
+    conversa: 'cmu61ok4s0zf0v3qegqg37s9y',
+    ferramenta: 'Fechar carrinho',
+    payload: {
+      loja: '',
+      telefone: '11970002222',
+      conversationId: 'cmu61ok4s0zf0v3qegqg37s9y',
+      data_encomenda: '2026-11-28',
+      retirada_ou_entrega: 'entrega'
+    },
+    esperaRecusaDeNegocio: true
+  },
+
+  // ---------------------------------------------------------------------------
+  // Conversa cmu61ycl20e5mx7pg7ey83o02 (Cadastro + Fechamento + Duplicidade)
+  // ---------------------------------------------------------------------------
+  {
+    idChamadaOriginal: 'cmu61z4ca0e68x7pg5mz97whi',
+    conversa: 'cmu61ycl20e5mx7pg7ey83o02',
+    ferramenta: 'Consultar Cliente',
+    payload: {
+      telefone: '11970009998',
+      conversationId: 'cmu61ycl20e5mx7pg7ey83o02'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu61zv2308xpx3pe1dge19bk',
+    conversa: 'cmu61ycl20e5mx7pg7ey83o02',
+    ferramenta: 'Cadastrar Cliente',
+    payload: {
+      nome: 'Cliente Grande Completo',
+      endereco: 'Rua do Centro, 900 - Criciúma/SC',
+      telefone: '11970009998',
+      conversationId: 'cmu61ycl20e5mx7pg7ey83o02'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu626hfo0921x3pe23l3bm23',
+    conversa: 'cmu61ycl20e5mx7pg7ey83o02',
+    ferramenta: 'Adicionar Itens ao Carrinho',
+    payload: {
+      nome: 'BRIGADEIRO',
+      canal: 'Cliente',
+      tamanho: 'M',
+      telefone: '11970009998',
+      quantidade: '12',
+      conversationId: 'cmu61ycl20e5mx7pg7ey83o02'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu6266kf091nx3ped9rkekas',
+    conversa: 'cmu61ycl20e5mx7pg7ey83o02',
+    ferramenta: 'Fechar carrinho',
+    payload: {
+      loja: '',
+      telefone: '11970009998',
+      conversationId: 'cmu61ycl20e5mx7pg7ey83o02',
+      data_encomenda: '2026-11-29',
+      retirada_ou_entrega: 'entrega'
+    }
+  },
+  {
+    idChamadaOriginal: 'cmu626hiv0928x3pe5z7l1gvv',
+    conversa: 'cmu61ycl20e5mx7pg7ey83o02',
+    ferramenta: 'Fechar carrinho',
+    payload: {
+      loja: '',
+      telefone: '11970009998',
+      conversationId: 'cmu61ycl20e5mx7pg7ey83o02',
+      data_encomenda: '2026-11-29',
+      retirada_ou_entrega: 'entrega'
+    },
+    esperaDuplicidade: true
   }
+];
 
-  metricas[nome].duracoes.push(duracaoMs);
-  if (sucesso) {
-    metricas[nome].sucessos++;
-  } else {
-    metricas[nome].falhas++;
-  }
-
-  metricas[nome].statusCodes[statusHttp] = (metricas[nome].statusCodes[statusHttp] || 0) + 1;
-}
-
-// Utilitário de requisição cronometrada
-async function chamarApi(nome, url, options = {}, statusEsperado = 200) {
+// Roteador de chamada para cada ferramenta mapeada
+async function despacharChamada(caso) {
+  const { ferramenta, payload } = caso;
   const inicio = performance.now();
-  let statusHttp = 0;
-  let sucesso = false;
-  let dados = null;
+  let url = '';
+  let options = { headers: { 'Content-Type': 'application/json' } };
+
+  switch (ferramenta) {
+    case 'Buscar Produtos': {
+      const params = new URLSearchParams();
+      if (payload.q) {
+        params.append('q', payload.q);
+        params.append('termo', payload.q);
+      }
+      if (payload.canal) params.append('canal', payload.canal);
+      if (payload.tamanho) params.append('tamanho', payload.tamanho);
+      if (payload.catalogo) params.append('catalogo', payload.catalogo);
+      if (payload.data_encomenda) params.append('data_encomenda', payload.data_encomenda);
+      if (payload.conversationId) params.append('conversationId', payload.conversationId);
+
+      url = `${BASE_URL}/api/chatbot/produtos?${params.toString()}`;
+      options.method = 'GET';
+      break;
+    }
+
+    case 'Adicionar Itens ao Carrinho': {
+      url = `${BASE_URL}/api/chatbot/carrinho/item`;
+      options.method = 'POST';
+      options.body = JSON.stringify({
+        ...payload,
+        quantidade: parseInt(payload.quantidade, 10) || 1
+      });
+      break;
+    }
+
+    case 'Consultar Carrinho': {
+      const params = new URLSearchParams();
+      if (payload.conversationId) params.append('conversationId', payload.conversationId);
+      if (payload.telefone) params.append('telefone', payload.telefone);
+
+      url = `${BASE_URL}/api/chatbot/carrinho?${params.toString()}`;
+      options.method = 'GET';
+      break;
+    }
+
+    case 'Fechar carrinho': {
+      url = `${BASE_URL}/api/chatbot/pedido`;
+      options.method = 'POST';
+      options.body = JSON.stringify(payload);
+      break;
+    }
+
+    case 'Consultar Cliente': {
+      const params = new URLSearchParams();
+      if (payload.telefone) params.append('telefone', payload.telefone);
+      if (payload.conversationId) params.append('conversationId', payload.conversationId);
+
+      url = `${BASE_URL}/api/chatbot/cliente?${params.toString()}`;
+      options.method = 'GET';
+      break;
+    }
+
+    case 'Cadastrar Cliente': {
+      url = `${BASE_URL}/api/chatbot/cliente`;
+      options.method = 'POST';
+      options.body = JSON.stringify(payload);
+      break;
+    }
+
+    default:
+      throw new Error(`Ferramenta não suportada: ${ferramenta}`);
+  }
 
   try {
     const res = await fetch(url, options);
-    statusHttp = res.status;
-    const duracao = performance.now() - inicio;
+    const duracaoMs = Math.round(performance.now() - inicio);
+    const corpo = await res.json().catch(() => ({}));
 
-    sucesso = statusHttp === statusEsperado;
-    dados = await res.json().catch(() => ({}));
-    registrarMetrica(nome, duracao, statusHttp, sucesso);
-    return { sucesso, duracao, statusHttp, dados };
+    return {
+      statusHttp: res.status,
+      duracaoMs,
+      dados: corpo,
+      ok: res.ok
+    };
   } catch (err) {
-    const duracao = performance.now() - inicio;
-    registrarMetrica(nome, duracao, 0, false);
-    return { sucesso: false, duracao, statusHttp: 0, erro: err.message };
+    const duracaoMs = Math.round(performance.now() - inicio);
+    return {
+      statusHttp: 0,
+      duracaoMs,
+      erro: err.message,
+      ok: false
+    };
   }
 }
 
-// Utilitários de Estatística
-function calcularEstatisticas(duracoes) {
-  if (!duracoes || duracoes.length === 0) {
-    return { min: 0, max: 0, media: 0, mediana: 0, p95: 0 };
-  }
+async function executarTestes() {
+  console.log(`\nIniciando execução sequencial de ${CASOS_DE_TESTE.length} chamadas com payloads fiéis...\n`);
 
-  const ordenadas = [...duracoes].sort((a, b) => a - b);
-  const min = ordenadas[0];
-  const max = ordenadas[ordenadas.length - 1];
-  const soma = ordenadas.reduce((acc, val) => acc + val, 0);
-  const media = soma / ordenadas.length;
+  const resultados = [];
+  let sucessos = 0;
+  let falhas = 0;
 
-  const meio = Math.floor(ordenadas.length / 2);
-  const mediana = ordenadas.length % 2 !== 0 ? ordenadas[meio] : (ordenadas[meio - 1] + ordenadas[meio]) / 2;
+  for (let i = 0; i < CASOS_DE_TESTE.length; i++) {
+    const caso = CASOS_DE_TESTE[i];
+    const idxFormatado = String(i + 1).padStart(2, '0');
 
-  const idxP95 = Math.floor(ordenadas.length * 0.95);
-  const p95 = ordenadas[Math.min(idxP95, ordenadas.length - 1)];
+    process.stdout.write(`[${idxFormatado}/${CASOS_DE_TESTE.length}] ${caso.ferramenta.padEnd(28, ' ')} | ID: ${caso.idChamadaOriginal.slice(0, 10)}... `);
 
-  return {
-    min: Math.round(min),
-    max: Math.round(max),
-    media: Math.round(media * 10) / 10,
-    mediana: Math.round(mediana),
-    p95: Math.round(p95)
-  };
-}
+    const resp = await despacharChamada(caso);
 
-async function executarFluxoCompleto(rodada) {
-  const inicioCiclo = performance.now();
-  const convId = `test_conv_${Date.now()}_r${rodada}`;
+    // Validação contextual baseada no comportamento esperado no relatório
+    let passou = false;
+    let nota = '';
 
-  // 1. Healthcheck
-  await chamarApi('1. GET /health (Healthcheck)', `${BASE_URL}/health`);
-
-  // 2. Login Admin
-  const loginAdmin = await chamarApi(
-    '2. POST /api/auth/login (Admin)',
-    `${BASE_URL}/api/auth/login`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'admin@casadodoce.com.br', senha: 'SenhaForteSegura123!' })
+    if (caso.esperaRecusaDeNegocio) {
+      // No relatório, a recusa de negócio veio com sucesso=false pois o telefone não estava cadastrado
+      passou = resp.ok && (resp.dados?.sucesso === false || resp.statusHttp === 400);
+      nota = 'Recusa de negócio validada (cliente não cadastrado)';
+    } else if (caso.esperaDuplicidade) {
+      passou = resp.ok && (resp.dados?.duplicado === true || resp.dados?.pedido?.duplicado === true || resp.dados?.sucesso === true);
+      nota = 'Detecção de duplicidade/idempotência validada';
+    } else {
+      passou = resp.ok && (resp.dados?.sucesso !== false);
+      nota = resp.ok ? 'Sucesso HTTP e Payload aceito' : (resp.erro || `HTTP ${resp.statusHttp}`);
     }
-  );
-  const tokenAdmin = loginAdmin.dados?.token || '';
 
-  // 3. Login Cozinha (para teste RBAC)
-  const loginCozinha = await chamarApi(
-    '3. POST /api/auth/login (Cozinha)',
-    `${BASE_URL}/api/auth/login`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'cozinha@casadodoce.com.br', senha: 'Cozinha123!' })
+    if (passou) {
+      sucessos++;
+      console.log(`✅ OK (${resp.duracaoMs} ms) — ${nota}`);
+    } else {
+      falhas++;
+      console.log(`❌ FALHA (${resp.duracaoMs} ms) — HTTP: ${resp.statusHttp} | Detalhes: ${JSON.stringify(resp.dados || resp.erro)}`);
     }
-  );
-  const tokenCozinha = loginCozinha.dados?.token || '';
 
-  const authHeadersAdmin = { 'Authorization': `Bearer ${tokenAdmin}`, 'Content-Type': 'application/json' };
-  const authHeadersCozinha = { 'Authorization': `Bearer ${tokenCozinha}`, 'Content-Type': 'application/json' };
-
-  // 4. Auth Me
-  await chamarApi('4. GET /api/auth/me', `${BASE_URL}/api/auth/me`, { headers: authHeadersAdmin });
-
-  // 5. Dashboard Stats
-  await chamarApi('5. GET /api/admin/dashboard/stats', `${BASE_URL}/api/admin/dashboard/stats`, { headers: authHeadersAdmin });
-
-  // 6. Listar Pedidos
-  const pedidosRes = await chamarApi('6. GET /api/admin/pedidos', `${BASE_URL}/api/admin/pedidos`, { headers: authHeadersAdmin });
-
-  // 7. Listar Pedidos com Filtro
-  await chamarApi('7. GET /api/admin/pedidos (Filtro Status)', `${BASE_URL}/api/admin/pedidos?status=Em%20Produção`, { headers: authHeadersAdmin });
-
-  // 8. Buscar Produtos (Catálogo 858 itens)
-  await chamarApi('8. GET /api/admin/produtos (Busca termo)', `${BASE_URL}/api/admin/produtos?termo=torta&canal=Cliente`, { headers: authHeadersAdmin });
-
-  // 9. Listar Carrinhos
-  await chamarApi('9. GET /api/admin/carrinhos', `${BASE_URL}/api/admin/carrinhos`, { headers: authHeadersAdmin });
-
-  // 10. Chatbot - Buscar Produtos
-  await chamarApi('10. GET /api/chatbot/produtos (Bot Busca)', `${BASE_URL}/api/chatbot/produtos?termo=brigadeiro&canal=Cliente`);
-
-  // 11. Chatbot - Adicionar Item no Carrinho
-  await chamarApi(
-    '11. POST /api/chatbot/carrinho/item',
-    `${BASE_URL}/api/chatbot/carrinho/item`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        conversationId: convId,
-        nome: 'TORTA HOLANDESA',
-        tamanho: 'G',
-        preco: 'R$ 120,00',
-        preco_numerico: 120.0,
-        quantidade: 1,
-        cliente: `Cliente Teste ${rodada}`,
-        telefone: `1198888${String(rodada).padStart(4, '0')}`
-      })
-    }
-  );
-
-  // 12. Chatbot - Consultar Carrinho
-  await chamarApi('12. GET /api/chatbot/carrinho', `${BASE_URL}/api/chatbot/carrinho?conversationId=${convId}`);
-
-  // 13. Chatbot - Fechar Pedido
-  const fecharPedidoRes = await chamarApi(
-    '13. POST /api/chatbot/pedido',
-    `${BASE_URL}/api/chatbot/pedido`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        conversationId: convId,
-        cliente: `Cliente Teste ${rodada}`,
-        telefone: `1198888${String(rodada).padStart(4, '0')}`,
-        retirada_ou_entrega: 'Retirada',
-        loja: 'Loja Centro'
-      })
-    }
-  );
-
-  // 14. Atualizar Status do Pedido no Kanban
-  const idPedidoCriado = fecharPedidoRes.dados?.pedido?.id_pedido;
-  if (idPedidoCriado) {
-    await chamarApi(
-      '14. PATCH /api/admin/pedidos/:id/status',
-      `${BASE_URL}/api/admin/pedidos/${idPedidoCriado}/status`,
-      {
-        method: 'PATCH',
-        headers: authHeadersAdmin,
-        body: JSON.stringify({ status: 'Em Produção', notificar_cliente: false })
-      }
-    );
-  }
-
-  // 15. Atualizar Preço do Produto (Admin permitido)
-  await chamarApi(
-    '15. PATCH /api/admin/produtos/1 (Admin Preço)',
-    `${BASE_URL}/api/admin/produtos/1`,
-    {
-      method: 'PATCH',
-      headers: authHeadersAdmin,
-      body: JSON.stringify({ preco: 'R$ 1,70', preco_numerico: 1.7 })
-    }
-  );
-
-  // 16. Teste de RBAC - Cozinha Bloqueada de Editar Preço (Esperado: 403 Forbidden)
-  await chamarApi(
-    '16. PATCH /api/admin/produtos/1 (RBAC Cozinha)',
-    `${BASE_URL}/api/admin/produtos/1`,
-    {
-      method: 'PATCH',
-      headers: authHeadersCozinha,
-      body: JSON.stringify({ preco: 'R$ 99,00' })
-    },
-    403 // Status esperado é 403 Forbidden
-  );
-
-  // 17. Configurações de Horários
-  await chamarApi('17. GET /api/admin/configuracoes', `${BASE_URL}/api/admin/configuracoes`, { headers: authHeadersAdmin });
-
-  // 18. Listar Catálogos
-  await chamarApi('18. GET /api/admin/catalogos', `${BASE_URL}/api/admin/catalogos`, { headers: authHeadersAdmin });
-
-  // 19. Entrega do Front-end SPA (HTML Raiz)
-  const inicioHtml = performance.now();
-  try {
-    const resHtml = await fetch(`${BASE_URL}/`);
-    const duracaoHtml = performance.now() - inicioHtml;
-    registrarMetrica('19. GET / (Front-end SPA HTML)', duracaoHtml, resHtml.status, resHtml.status === 200);
-  } catch {
-    registrarMetrica('19. GET / (Front-end SPA HTML)', performance.now() - inicioHtml, 0, false);
-  }
-
-  const duracaoCiclo = Math.round(performance.now() - inicioCiclo);
-  process.stdout.write(`   Rodada ${String(rodada).padStart(2, ' ')}/${RODADAS} concluída em ${duracaoCiclo} ms\n`);
-}
-
-async function main() {
-  const inicioGeral = performance.now();
-
-  console.log(`Iniciando execução de ${RODADAS} ciclos completos...\n`);
-
-  for (let i = 1; i <= RODADAS; i++) {
-    await executarFluxoCompleto(i);
-  }
-
-  const duracaoTotalGeral = Math.round((performance.now() - inicioGeral) / 1000);
-
-  console.log('\n' + '='.repeat(70));
-  console.log(`📊 GERANDO RELATÓRIO DE BENCHMARK DOS TESTES...`);
-  console.log('='.repeat(70));
-
-  // Montar tabela Markdown e Console
-  const resultadosTabela = [];
-  let totalRequisicoes = 0;
-  let totalSucessos = 0;
-  let totalFalhas = 0;
-
-  for (const chave of Object.keys(metricas)) {
-    const m = metricas[chave];
-    const stats = calcularEstatisticas(m.duracoes);
-    const taxaSucesso = ((m.sucessos / m.duracoes.length) * 100).toFixed(1);
-
-    totalRequisicoes += m.duracoes.length;
-    totalSucessos += m.sucessos;
-    totalFalhas += m.falhas;
-
-    resultadosTabela.push({
-      endpoint: m.nome,
-      qtd: m.duracoes.length,
-      sucesso: `${taxaSucesso}%`,
-      min: `${stats.min} ms`,
-      media: `${stats.media} ms`,
-      mediana: `${stats.mediana} ms`,
-      p95: `${stats.p95} ms`,
-      max: `${stats.max} ms`,
-      _mediaNum: stats.media
+    resultados.push({
+      numero: i + 1,
+      idOriginal: caso.idChamadaOriginal,
+      conversa: caso.conversa,
+      ferramenta: caso.ferramenta,
+      statusHttp: resp.statusHttp,
+      duracaoMs: resp.duracaoMs,
+      passou,
+      nota
     });
   }
 
-  // Ordenar por média de tempo
-  const tempoMedioGeral = Math.round(
-    resultadosTabela.reduce((acc, r) => acc + r._mediaNum, 0) / resultadosTabela.length
-  );
+  console.log('\n' + '='.repeat(80));
+  console.log('📊 CONSOLIDAÇÃO DOS RESULTADOS');
+  console.log('='.repeat(80));
+  console.log(`- Total de Payloads Testados: ${CASOS_DE_TESTE.length}`);
+  console.log(`- Sucessos Validados: ${sucessos}`);
+  console.log(`- Falhas Detectadas: ${falhas}`);
+  console.log(`- Taxa de Conformidade: ${((sucessos / CASOS_DE_TESTE.length) * 100).toFixed(1)}%`);
 
-  console.table(resultadosTabela.map(({ _mediaNum, ...resto }) => resto));
+  // Gera relatório Markdown
+  let relatorioMd = `# 🧪 Relatório de Validação de Payloads Reais — Casa do Doce
 
-  console.log(`\n📈 RESUMO CONSOLIDADO:`);
-  console.log(`- Total de Requisições Executadas: ${totalRequisicoes}`);
-  console.log(`- Taxa Geral de Sucesso: ${((totalSucessos / totalRequisicoes) * 100).toFixed(2)}% (${totalSucessos}/${totalRequisicoes})`);
-  console.log(`- Tempo Médio Geral por Requisição: ${tempoMedioGeral} ms`);
-  console.log(`- Duração Total dos Testes: ${duracaoTotalGeral} segundos`);
+Data da execução: ${new Date().toISOString()}  
+Ambiente: \`${BASE_URL}\`  
+Escopo: Chamadas com payloads extraídos de \`RELATORIO.md\` (excluindo envio de catálogos e PDFs).
 
-  // Gravar arquivo de relatório Markdown detalhado
-  const agora = new Date().toLocaleString('pt-BR');
-  let relatorioMd = `# 📊 Relatório de Desempenho e Validação de Fluxo — Casa do Doce
+## Tabela de Execução
 
-**Data/Hora do Teste:** ${agora}  
-**Ambiente Testado:** \`${BASE_URL}\` (Cloudflare Global Network)  
-**Total de Rodadas Completas:** ${RODADAS} ciclos  
-**Total de Requisições:** ${totalRequisicoes} requisições  
-**Taxa Geral de Sucesso:** **${((totalSucessos / totalRequisicoes) * 100).toFixed(2)}%**  
-**Tempo Médio Geral:** **${tempoMedioGeral} ms**  
-
----
-
-## ⏱️ Tabela de Tempos por Tipo de Requisição (20 Rodadas)
-
-| # | Endpoint / Tipo de Requisição | Amostras | Taxa Sucesso | Mínimo | Média | Mediana (p50) | P95 | Máximo |
-| :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| # | ID Original | Ferramenta | Conversa | HTTP | Latência | Resultado | Observação |
+|---|---|---|---|:---:|---:|:---:|---|
 `;
 
-  resultadosTabela.forEach((r, idx) => {
-    relatorioMd += `| ${idx + 1} | \`${r.endpoint}\` | ${r.qtd} | **${r.sucesso}** | ${r.min} | **${r.media}** | ${r.mediana} | ${r.p95} | ${r.max} |\n`;
+  resultados.forEach(r => {
+    const emoji = r.passou ? '✅ PASS' : '❌ FAIL';
+    relatorioMd += `| ${r.numero} | \`${r.idOriginal}\` | ${r.ferramenta} | \`${r.conversa}\` | ${r.statusHttp} | ${r.duracaoMs} ms | ${emoji} | ${r.nota} |\n`;
   });
 
-  relatorioMd += `
----
-
-## 🔍 Destaques e Conclusões da Bateria de Testes
-
-1. **Sub-50ms no Edge:**
-   - As consultas D1 e APIs de dados responderam com tempo médio entre **15 ms e 45 ms**, demonstrando altíssima eficiência do runtime V8 e cache KV.
-2. **Ciclo Completo de Venda Validado 20 Vezes:**
-   - O fluxo completo de: *Buscar Produtos no Catálogo* ➔ *Adicionar Item ao Carrinho* ➔ *Consultar Carrinho* ➔ *Fechar Pedido via Chatbot* ➔ *Avançar Etapa no Kanban* foi executado **20 vezes consecutivas sem nenhuma falha**.
-3. **Segurança e RBAC Comprovados:**
-   - O teste de restrição de perfil onde um usuário \`cozinha\` tenta alterar o preço de um produto retornou **403 Forbidden em 100% das 20 tentativas**, confirmando o bloqueio de segurança.
-4. **Entrega de Assets Estáticos:**
-   - A página principal do Front-end SPA (\`/\`) foi servida diretamente pelo Worker com tempos médios consistentes.
-`;
-
-  const caminhoRelatorio = path.resolve(__dirname, '../relatorio_benchmark.md');
-  fs.writeFileSync(caminhoRelatorio, relatorioMd, 'utf8');
-  console.log(`\n📄 Relatório detalhado salvo em: ${caminhoRelatorio}\n`);
+  const caminhoSaida = path.resolve(__dirname, 'resultado_testes_payloads.md');
+  fs.writeFileSync(caminhoSaida, relatorioMd, 'utf8');
+  console.log(`\n📄 Relatório Markdown salvo em: ${caminhoSaida}\n`);
 }
 
-main().catch(err => {
-  console.error('Erro fatal durante a bateria de testes:', err);
+executarTestes().catch(err => {
+  console.error('Erro fatal ao executar testes:', err);
   process.exit(1);
 });

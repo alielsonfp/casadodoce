@@ -14,15 +14,21 @@ import {
   atualizarStatusPedido,
   atualizarUltimoLogin,
   atualizarUsuario,
+  buscarClientePorId,
+  buscarClientePorNome,
+  buscarClientePorTelefone,
   buscarPedidoPorId,
+  buscarPrecoProduto,
   buscarProdutoPorId,
   buscarProdutos,
   buscarUsuarioPorEmail,
   buscarUsuarioPorId,
   criarPedido,
   criarUsuario,
+  excluirCliente,
   listarCarrinhos,
   listarCatalogosDB,
+  listarClientes,
   listarConfiguracoes,
   listarPedidos,
   listarUsuarios,
@@ -31,7 +37,8 @@ import {
   registrarLogAuditoria,
   removerCarrinho,
   salvarCarrinho,
-  salvarConfiguracao
+  salvarConfiguracao,
+  salvarOuAtualizarCliente
 } from './db.js';
 import {
   calcularStatusAtendimento,
@@ -638,6 +645,148 @@ app.patch('/api/admin/usuarios/:id', authMiddleware, rbacMiddleware(['admin']), 
 });
 
 // =========================================================================
+// 9.1. SINCRONIZAÇÃO ASSÍNCRONA COM CHATVOLT CRM
+// =========================================================================
+async function sincronizarChatvoltCliente(
+  apiKey: string | undefined,
+  conversationId: string | undefined,
+  cliente: { nome: string; telefone: string; endereco?: string }
+): Promise<void> {
+  if (!apiKey || !conversationId || !conversationId.startsWith('cmu')) return;
+
+  const urlBase = 'https://api.chatvolt.ai';
+  const headers = {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${apiKey}`
+  };
+
+  try {
+    // 1. Gravar variáveis no Chatvolt
+    const vars = [
+      { varName: 'cliente_nome', varValue: cliente.nome },
+      { varName: 'cliente_telefone', varValue: cliente.telefone },
+      { varName: 'cliente_endereco', varValue: cliente.endereco || '' }
+    ];
+
+    await Promise.all(vars.map(v =>
+      fetch(`${urlBase}/variables`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ conversationId, ...v })
+      }).catch(err => console.error('Erro ao salvar variável Chatvolt:', err))
+    ));
+
+    // 2. Mover conversa no CRM para etapa "Cliente Cadastrado"
+    await fetch(`${urlBase}/crm/step/move`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        conversationId,
+        destStepId: 'cmt1oux6g0338bzi7vknnfv00'
+      })
+    }).catch(err => console.error('Erro ao mover etapa CRM:', err));
+  } catch (err) {
+    console.error('Falha na sincronização em background com Chatvolt:', err);
+  }
+}
+
+// =========================================================================
+// 9.2. GESTÃO DE CLIENTES (PAINEL ADMINISTRATIVO & ATENDIMENTO)
+// =========================================================================
+app.get('/api/admin/clientes', authMiddleware, async (c) => {
+  const termo = c.req.query('termo') || '';
+  const limite = parseInt(c.req.query('limite') || '50', 10);
+  const offset = parseInt(c.req.query('offset') || '0', 10);
+
+  const { total, clientes } = await listarClientes(c.env.DB, { termo, limite, offset });
+  return c.json({ sucesso: true, total, clientes });
+});
+
+app.get('/api/admin/clientes/:id', authMiddleware, async (c) => {
+  const id = parseInt(c.req.param('id'), 10);
+  if (!id) return c.json({ sucesso: false, erro: 'ID inválido.' }, 400);
+
+  const cliente = await buscarClientePorId(c.env.DB, id);
+  if (!cliente) return c.json({ sucesso: false, erro: 'Cliente não encontrado.' }, 404);
+
+  // Buscar pedidos relacionados ao cliente pelo sufixo do telefone
+  const pedidos = await listarPedidos(c.env.DB, { termo: cliente.telefone_sufixo8 });
+
+  return c.json({ sucesso: true, cliente, pedidos });
+});
+
+app.post('/api/admin/clientes', authMiddleware, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const nome = body.nome || '';
+  const telefone = body.telefone || '';
+  const endereco = body.endereco || '';
+
+  if (!nome || !telefone) {
+    return c.json({ sucesso: false, erro: 'Nome e telefone são obrigatórios.' }, 400);
+  }
+
+  const { cliente, criado, atualizado } = await salvarOuAtualizarCliente(c.env.DB, { nome, telefone, endereco });
+  const user = c.get('user');
+  await registrarLogAuditoria(
+    c.env.DB,
+    user.id,
+    criado ? 'CRIAR_CLIENTE' : 'ATUALIZAR_CLIENTE',
+    'clientes',
+    String(cliente.id),
+    `Cliente ${cliente.nome} (${cliente.telefone}) ${criado ? 'cadastrado' : 'atualizado'}`
+  );
+
+  return c.json({ sucesso: true, cliente, criado, atualizado });
+});
+
+app.put('/api/admin/clientes/:id', authMiddleware, async (c) => {
+  const id = parseInt(c.req.param('id'), 10);
+  if (!id) return c.json({ sucesso: false, erro: 'ID inválido.' }, 400);
+
+  const body = await c.req.json().catch(() => ({}));
+  const nome = body.nome || '';
+  const telefone = body.telefone || '';
+  const endereco = body.endereco || '';
+
+  if (!nome || !telefone) {
+    return c.json({ sucesso: false, erro: 'Nome e telefone são obrigatórios.' }, 400);
+  }
+
+  const { cliente } = await salvarOuAtualizarCliente(c.env.DB, { id, nome, telefone, endereco });
+  const user = c.get('user');
+  await registrarLogAuditoria(
+    c.env.DB,
+    user.id,
+    'EDITAR_CLIENTE',
+    'clientes',
+    String(cliente.id),
+    `Cliente ${cliente.nome} atualizado via painel admin`
+  );
+
+  return c.json({ sucesso: true, cliente });
+});
+
+app.delete('/api/admin/clientes/:id', authMiddleware, rbacMiddleware(['admin']), async (c) => {
+  const id = parseInt(c.req.param('id'), 10);
+  if (!id) return c.json({ sucesso: false, erro: 'ID inválido.' }, 400);
+
+  const removido = await excluirCliente(c.env.DB, id);
+  if (!removido) return c.json({ sucesso: false, erro: 'Cliente não encontrado.' }, 404);
+
+  const user = c.get('user');
+  await registrarLogAuditoria(
+    c.env.DB,
+    user.id,
+    'EXCLUIR_CLIENTE',
+    'clientes',
+    String(id),
+    `Cliente ID ${id} excluído`
+  );
+
+  return c.json({ sucesso: true, mensagem: 'Cliente removido com sucesso.' });
+});
+
+// =========================================================================
 // 10. MÉTRICAS E DASHBOARD STATS
 // =========================================================================
 app.get('/api/admin/dashboard/stats', authMiddleware, async (c) => {
@@ -688,7 +837,7 @@ app.get('/api/admin/dashboard/stats', authMiddleware, async (c) => {
 // =========================================================================
 
 // Busca de produtos para o Chatbot
-app.all('/api/chatbot/produtos', async (c) => {
+const handleChatbotProdutos = async (c: any) => {
   let params: any = {};
   if (c.req.method === 'POST') {
     params = await c.req.json().catch(() => ({}));
@@ -700,12 +849,14 @@ app.all('/api/chatbot/produtos', async (c) => {
   const canal = params.canal || 'Cliente';
   const catalogo = params.catalogo || '';
   const classe = params.classe || '';
+  const tamanho = params.tamanho || '';
 
   const { total, produtos } = await buscarProdutos(c.env.DB, {
     termo,
     canal,
     catalogo,
     classe,
+    tamanho,
     ativo: 1,
     limite: 20
   });
@@ -716,12 +867,29 @@ app.all('/api/chatbot/produtos', async (c) => {
     sucesso: true,
     total,
     produtos,
+    paginacao: {
+      total_itens: total,
+      total_paginas: Math.ceil(total / 20) || 1,
+      pagina_atual: 1,
+      itens_por_pagina: 20,
+      tem_proxima_pagina: total > 20,
+      tem_pagina_anterior: false
+    },
+    filtros_aplicados: {
+      canal: canal.toLowerCase(),
+      catalogo: catalogo ? catalogo.toLowerCase() : 'todos',
+      tamanho: tamanho ? tamanho.toLowerCase() : undefined,
+      busca_global: termo
+    },
     recomendacao_sazonal: recomendacao
   });
-});
+};
+
+app.all('/api/chatbot/produtos', handleChatbotProdutos);
+app.all('/api/chatbot/buscar-produtos', handleChatbotProdutos);
 
 // Consulta e gestão de Carrinho para o Chatbot
-app.all('/api/chatbot/carrinho', async (c) => {
+const handleChatbotCarrinho = async (c: any) => {
   let params: any = {};
   if (c.req.method === 'POST') {
     params = await c.req.json().catch(() => ({}));
@@ -742,18 +910,24 @@ app.all('/api/chatbot/carrinho', async (c) => {
     chave,
     carrinho: carrinho ? {
       ...carrinho,
-      itens: JSON.parse(carrinho.itens_json || '[]')
+      itens: JSON.parse(carrinho.itens_json || '[]'),
+      itens_count: JSON.parse(carrinho.itens_json || '[]').length
     } : {
       chave,
       itens: [],
       total_parcial: 0.0,
+      itens_count: 0,
       status: 'aberto'
     },
     atendimento
   });
-});
+};
 
-app.post('/api/chatbot/carrinho/item', async (c) => {
+app.all('/api/chatbot/carrinho', handleChatbotCarrinho);
+app.all('/api/chatbot/consultar-carrinho', handleChatbotCarrinho);
+
+// Adicionar Item no Carrinho
+const handleChatbotAdicionarItem = async (c: any) => {
   const body = await c.req.json().catch(() => ({}));
   const chave = body.conversationId || body.conversation_id || body.telefone || body.chave || '';
 
@@ -763,13 +937,23 @@ app.post('/api/chatbot/carrinho/item', async (c) => {
 
   const nome = body.nome || body.produto || '';
   const tamanho = body.tamanho || '';
-  const preco = body.preco || '';
-  const precoNumerico = parsePreco(body.preco_numerico || preco);
+  const canal = body.canal || 'Cliente';
+  let preco = body.preco || '';
+  let precoNumerico = parsePreco(body.preco_numerico || preco);
   const quantidade = parseInt(body.quantidade || '1', 10);
-  const modo = body.modo_atualizacao || 'somar'; // 'somar' ou 'substituir'
+  const modo = body.modo_atualizacao || 'somar';
 
   if (!nome) {
     return c.json({ sucesso: false, erro: 'Nome do produto é obrigatório.' }, 400);
+  }
+
+  // Se o preço não foi passado, buscar automaticamente no banco D1
+  if (precoNumerico === 0) {
+    const prodDb = await buscarPrecoProduto(c.env.DB, nome, canal, tamanho);
+    if (prodDb) {
+      preco = prodDb.preco;
+      precoNumerico = prodDb.preco_numerico;
+    }
   }
 
   // Obter carrinho existente
@@ -806,13 +990,25 @@ app.post('/api/chatbot/carrinho/item', async (c) => {
   // Recalcular total
   const totalParcial = itens.reduce((sum, item) => sum + (item.subtotal || 0), 0);
 
+  // Buscar cliente na base se não informado
+  let clienteNome = body.cliente || carrinhoAtual?.cliente || '';
+  let clienteEndereco = body.endereco || carrinhoAtual?.endereco || '';
+  const telConsulta = body.telefone || carrinhoAtual?.telefone || chave;
+  if ((!clienteNome || !clienteEndereco) && telConsulta) {
+    const cliDb = await buscarClientePorTelefone(c.env.DB, telConsulta);
+    if (cliDb) {
+      if (!clienteNome) clienteNome = cliDb.nome;
+      if (!clienteEndereco) clienteEndereco = cliDb.endereco;
+    }
+  }
+
   // Salvar no D1
   await salvarCarrinho(c.env.DB, {
     chave,
     conversation_id: body.conversationId || body.conversation_id || chave,
-    telefone: body.telefone || '',
-    cliente: body.cliente || carrinhoAtual?.cliente || '',
-    endereco: body.endereco || carrinhoAtual?.endereco || '',
+    telefone: body.telefone || carrinhoAtual?.telefone || '',
+    cliente: clienteNome,
+    endereco: clienteEndereco,
     itens_json: JSON.stringify(itens),
     total_parcial: totalParcial,
     data_encomenda: body.data_encomenda || carrinhoAtual?.data_encomenda,
@@ -823,18 +1019,65 @@ app.post('/api/chatbot/carrinho/item', async (c) => {
 
   return c.json({
     sucesso: true,
-    mensagem: `Item "${nome}" adicionado com sucesso ao carrinho!`,
+    mensagem: 'Item adicionado/atualizado no carrinho com sucesso!',
     carrinho: {
       chave,
       itens,
-      total_parcial: totalParcial
+      total_parcial: totalParcial,
+      itens_count: itens.length,
+      data_encomenda: body.data_encomenda || carrinhoAtual?.data_encomenda || '',
+      retirada_ou_entrega: body.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega || '',
+      loja: body.loja || carrinhoAtual?.loja || ''
     },
     atendimento: calcularStatusAtendimento()
   });
-});
+};
+
+app.post('/api/chatbot/carrinho/item', handleChatbotAdicionarItem);
+app.all('/api/chatbot/adicionar-item', handleChatbotAdicionarItem);
+app.all('/api/chatbot/adicionar-carrinho', handleChatbotAdicionarItem);
+
+// Definir Dados da Encomenda
+const handleChatbotEncomenda = async (c: any) => {
+  let params: any = {};
+  if (c.req.method === 'POST') {
+    params = await c.req.json().catch(() => ({}));
+  } else {
+    params = c.req.query();
+  }
+
+  const chave = params.conversationId || params.conversation_id || params.telefone || params.chave || '';
+  if (!chave) {
+    return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
+  }
+
+  const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
+  await salvarCarrinho(c.env.DB, {
+    chave,
+    conversation_id: params.conversationId || params.conversation_id || chave,
+    telefone: params.telefone || carrinhoAtual?.telefone || '',
+    cliente: params.cliente || carrinhoAtual?.cliente || '',
+    endereco: params.endereco || carrinhoAtual?.endereco || '',
+    itens_json: carrinhoAtual?.itens_json || '[]',
+    total_parcial: carrinhoAtual?.total_parcial || 0,
+    data_encomenda: params.data_encomenda || carrinhoAtual?.data_encomenda,
+    retirada_ou_entrega: params.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega,
+    loja: params.loja || carrinhoAtual?.loja,
+    status: 'aberto'
+  });
+
+  return c.json({
+    sucesso: true,
+    mensagem: 'Dados da encomenda definidos com sucesso!',
+    carrinho: await obterCarrinho(c.env.DB, chave)
+  });
+};
+
+app.all('/api/chatbot/encomenda', handleChatbotEncomenda);
+app.all('/api/chatbot/definir-dados-encomenda', handleChatbotEncomenda);
 
 // Fechamento de Pedido
-app.post('/api/chatbot/pedido', async (c) => {
+const handleChatbotPedido = async (c: any) => {
   const body = await c.req.json().catch(() => ({}));
   const chave = body.conversationId || body.conversation_id || body.telefone || '';
 
@@ -842,6 +1085,31 @@ app.post('/api/chatbot/pedido', async (c) => {
     return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
   }
 
+  const telefone = body.telefone || '';
+
+  // 1. Checagem de DUPLICIDADE / IDEMPOTÊNCIA (pedidos nos últimos 5 minutos)
+  const pedidoDuplicado = await c.env.DB.prepare(`
+    SELECT * FROM pedidos 
+    WHERE (conversation_id = ? OR (telefone = ? AND telefone != ''))
+      AND datetime(data_hora) >= datetime('now', '-5 minutes')
+    ORDER BY data_hora DESC LIMIT 1
+  `).bind(chave, telefone).first<Pedido>();
+
+  if (pedidoDuplicado) {
+    return c.json({
+      sucesso: true,
+      mensagem: 'Este pedido já havia sido fechado há poucos minutos (repetição detectada) — devolvendo o pedido já existente.',
+      duplicado: true,
+      pedido: {
+        ...pedidoDuplicado,
+        duplicado: true,
+        mensagem: 'Este pedido já havia sido fechado há poucos minutos (repetição detectada) — devolvendo o pedido já existente.'
+      },
+      atendimento: calcularStatusAtendimento()
+    });
+  }
+
+  // 2. Obter carrinho e itens
   const carrinho = await obterCarrinho(c.env.DB, chave);
   let itens: any[] = [];
   if (carrinho && carrinho.itens_json) {
@@ -852,7 +1120,31 @@ app.post('/api/chatbot/pedido', async (c) => {
     return c.json({ sucesso: false, erro: 'Não é possível fechar um pedido com carrinho vazio.' }, 400);
   }
 
-  // Gerar descrição dos itens
+  // 3. Resolução de Cliente e Endereço
+  let clienteNome = body.cliente || carrinho?.cliente || '';
+  let clienteEndereco = body.endereco || carrinho?.endereco || '';
+  const telFinal = telefone || carrinho?.telefone || '';
+
+  if ((!clienteNome || !clienteEndereco) && telFinal) {
+    const cliDb = await buscarClientePorTelefone(c.env.DB, telFinal);
+    if (cliDb) {
+      if (!clienteNome) clienteNome = cliDb.nome;
+      if (!clienteEndereco) clienteEndereco = cliDb.endereco;
+    }
+  }
+
+  const retiradaOuEntrega = body.retirada_ou_entrega || carrinho?.retirada_ou_entrega || 'Retirada';
+
+  // 4. Validação de Entrega (Recusa de Negócio conforme log real)
+  if (retiradaOuEntrega.toLowerCase() === 'entrega' && (!clienteNome || !clienteEndereco)) {
+    return c.json({
+      sucesso: false,
+      mensagem: `Não é possível fechar o pedido: faltam nome e/ou endereço do cliente (chave: ${chave}). Telefone recebido nesta chamada (${telFinal || chave}), mas não foi encontrado na planilha de Clientes — confira se é o mesmo número cadastrado lá, e se os cabeçalhos das colunas contêm "nome"/"telefone"/"endereço". Alternativa: informe "cliente" e "endereco" nesta mesma chamada de fechar_pedido.`,
+      erro: `Não é possível fechar o pedido: faltam nome e/ou endereço do cliente (chave: ${chave}). Telefone recebido nesta chamada (${telFinal || chave}), mas não foi encontrado na planilha de Clientes — confira se é o mesmo número cadastrado lá, e se os cabeçalhos das colunas contêm "nome"/"telefone"/"endereço". Alternativa: informe "cliente" e "endereco" nesta mesma chamada de fechar_pedido.`
+    });
+  }
+
+  // 5. Gerar descrição dos itens
   const itensLista = body.itens_lista || itens.map(i =>
     `${i.quantidade}x ${i.nome}${i.tamanho ? ` (${i.tamanho})` : ''} - ${formatarMoeda(i.subtotal)}`
   ).join('\n');
@@ -863,16 +1155,16 @@ app.post('/api/chatbot/pedido', async (c) => {
   const novoPedido: Pedido = {
     id_pedido: idPedido,
     conversation_id: chave,
-    telefone: body.telefone || carrinho?.telefone || '',
-    cliente: body.cliente || carrinho?.cliente || 'Cliente WhatsApp',
-    endereco: body.endereco || carrinho?.endereco || '',
+    telefone: telFinal,
+    cliente: clienteNome || 'Cliente WhatsApp',
+    endereco: clienteEndereco,
     itens_lista: itensLista,
     total_final: totalFinal,
     data_hora: obterDataSaoPaulo().toISOString(),
     status: 'Aguardando Pagamento',
     data_encomenda: body.data_encomenda || carrinho?.data_encomenda || null,
-    retirada_ou_entrega: body.retirada_ou_entrega || carrinho?.retirada_ou_entrega || 'Retirada',
-    loja: body.loja || carrinho?.loja || 'Loja Centro',
+    retirada_ou_entrega: retiradaOuEntrega,
+    loja: body.loja || carrinho?.loja || '',
     observacoes: body.observacoes || '',
     criado_por: 'Chatbot'
   };
@@ -895,11 +1187,88 @@ app.post('/api/chatbot/pedido', async (c) => {
 
   return c.json({
     sucesso: true,
-    mensagem: 'Pedido finalizado com sucesso!',
+    mensagem: 'Pedido finalizado e registrado com sucesso!',
     pedido: novoPedido,
     atendimento: calcularStatusAtendimento()
   });
-});
+};
+
+app.post('/api/chatbot/pedido', handleChatbotPedido);
+app.all('/api/chatbot/fechar-carrinho', handleChatbotPedido);
+app.all('/api/chatbot/fechar-pedido', handleChatbotPedido);
+
+// =========================================================================
+// 12. ENDPOINTS DE CLIENTES PARA O CHATBOT (APPS SCRIPT / CHATVOLT COMPAT)
+// =========================================================================
+const handleChatbotCliente = async (c: any) => {
+  let params: any = {};
+  if (c.req.method === 'POST') {
+    params = await c.req.json().catch(() => ({}));
+  } else {
+    params = c.req.query();
+  }
+
+  const action = (params.action || '').toLowerCase();
+  const telefone = params.telefone || params.phone || '';
+  const nome = params.nome || params.name || '';
+  const endereco = params.endereco || params.address || '';
+  const conversationId = params.conversationId || params.conversation_id || '';
+
+  // Cadastro / Atualização
+  if (action.includes('cadastr') || action.includes('criar') || action.includes('salvar') || (c.req.method === 'POST' && nome && telefone)) {
+    if (!nome || !telefone) {
+      return c.json({ sucesso: false, erro: 'Nome e telefone são obrigatórios para cadastro.' }, 400);
+    }
+
+    const res = await salvarOuAtualizarCliente(c.env.DB, { nome, telefone, endereco });
+
+    if (conversationId && c.executionCtx) {
+      c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
+    }
+
+    return c.json({
+      sucesso: true,
+      criado: res.criado,
+      atualizado: res.atualizado,
+      mensagem: res.criado ? 'Cliente cadastrado com sucesso!' : 'Cliente já era cadastrado — dados atualizados com sucesso!',
+      cliente: res.cliente,
+      etapa_crm: 'cmt1oux6g0338bzi7vknnfv00'
+    });
+  }
+
+  // Consulta por Telefone ou Nome
+  let cliente: any = null;
+  let encontrados: any[] = [];
+
+  if (telefone) {
+    cliente = await buscarClientePorTelefone(c.env.DB, telefone);
+    if (cliente) encontrados = [cliente];
+  } else if (nome) {
+    encontrados = await buscarClientePorNome(c.env.DB, nome);
+    if (encontrados.length > 0) cliente = encontrados[0];
+  }
+
+  const existe = !!cliente;
+  if (existe && conversationId && c.executionCtx) {
+    c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.CHATVOLT_API_KEY, conversationId, cliente));
+  }
+
+  return c.json({
+    sucesso: true,
+    existe,
+    mensagem: existe
+      ? `Cliente já cadastrado (${encontrados.length} registro(s) encontrado(s)).`
+      : 'Cliente não encontrado na base.',
+    total_encontrados: encontrados.length,
+    cliente: cliente || null,
+    encontrados,
+    etapa_crm: existe ? 'cmt1oux6g0338bzi7vknnfv00' : null
+  });
+};
+
+app.all('/api/chatbot/cliente', handleChatbotCliente);
+app.all('/api/chatbot/consultar-cliente', handleChatbotCliente);
+app.all('/api/chatbot/cadastrar-cliente', handleChatbotCliente);
 
 // Envio de Catálogo para Chatvolt
 app.all('/api/chatbot/enviar-catalogo', async (c) => {
