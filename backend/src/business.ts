@@ -24,6 +24,14 @@ export function parsePreco(str: string | number): number {
   return isNaN(num) ? 0.0 : num;
 }
 
+export function parseQuantidade(val: any, padrao: number = 1): number {
+  if (val === null || val === undefined || val === '') return padrao;
+  if (typeof val === 'number') return isNaN(val) ? padrao : val;
+  const limpo = String(val).replace(',', '.').trim();
+  const num = parseFloat(limpo);
+  return isNaN(num) ? padrao : num;
+}
+
 export function obterDataSaoPaulo(): Date {
   const agora = new Date();
   const utc = agora.getTime() + (agora.getTimezoneOffset() * 60000);

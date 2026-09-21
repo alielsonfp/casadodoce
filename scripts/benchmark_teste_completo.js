@@ -552,7 +552,7 @@ async function despacharChamada(caso) {
       options.method = 'POST';
       options.body = JSON.stringify({
         ...payload,
-        quantidade: parseInt(payload.quantidade, 10) || 1
+        quantidade: parseFloat(String(payload.quantidade).replace(',', '.')) || 1
       });
       break;
     }

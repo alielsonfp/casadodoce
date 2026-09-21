@@ -49,7 +49,8 @@ import {
   normalizeText,
   obterDataSaoPaulo,
   obterRecomendacaoSazonal,
-  parsePreco
+  parsePreco,
+  parseQuantidade
 } from './business.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
 import { dispararEnvioChatvolt, salvarVariavelChatvolt } from './chatvolt.js';
@@ -942,7 +943,7 @@ const handleChatbotAdicionarItem = async (c: any) => {
   const canal = body.canal || 'Cliente';
   let preco = body.preco || '';
   let precoNumerico = parsePreco(body.preco_numerico || preco);
-  const quantidade = parseInt(body.quantidade || '1', 10);
+  const quantidade = parseQuantidade(body.quantidade, 1);
   const modo = body.modo_atualizacao || 'somar';
 
   if (!nome) {
@@ -1055,7 +1056,7 @@ const handleChatbotRemoverItem = async (c: any) => {
 
   const nome = params.nome || params.produto || '';
   const tamanho = params.tamanho || '';
-  const quantidadeRemover = parseInt(params.quantidade || '0', 10);
+  const quantidadeRemover = parseQuantidade(params.quantidade, 0);
 
   if (!nome) {
     return c.json({ sucesso: false, erro: 'Nome do produto a remover é obrigatório.' }, 400);
@@ -1624,7 +1625,7 @@ app.all('/', async (c) => {
     }
     const nome = payload.nome || payload.produto || '';
     const tamanho = payload.tamanho || '';
-    const quantidadeRemover = parseInt(payload.quantidade || '0', 10);
+    const quantidadeRemover = parseQuantidade(payload.quantidade, 0);
 
     if (!nome) {
       return c.json({ sucesso: false, erro: 'Nome do produto a remover é obrigatório.' }, 400);

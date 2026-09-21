@@ -253,6 +253,7 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
 #### `POST /api/chatbot/carrinho/item`
 Adiciona ou incrementa um item no carrinho da conversa. **Se o bot não informar o preço, o Worker pesquisa automaticamente o valor oficial no catálogo D1**. Também associa o nome e endereço do cliente caso o telefone já exista na base.
 * **Aliases aceitos**: `/api/chatbot/adicionar-item`, `/api/chatbot/adicionar-carrinho`.
+* **Suporte a Quantidades Decimais**: O campo `quantidade` aceita tanto inteiros quanto decimais (ex: `0.5`, `"0.5"`, `"0,5"`), essencial para itens vendidos por peso (`kg`), como Empadões e Tortas.
 
 ##### 💻 cURL:
 ```bash

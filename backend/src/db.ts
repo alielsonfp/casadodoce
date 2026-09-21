@@ -152,7 +152,8 @@ function gerarVariantesToken(token: string): string[] {
     }
 
     // 4. Acento final: palavras que terminam em a, e, o (ex: alema -> alem_, cafe -> caf_, bento -> bent_, maracuja -> maracuj_)
-    if (t.length >= 4 && (t.endsWith('a') || t.endsWith('e') || t.endsWith('o'))) {
+    // Importante: palavras terminadas em 'ao' já são tratadas na Regra 1 (_o); não devem virar 'empada_' ou 'camara_'
+    if (t.length >= 4 && !t.endsWith('ao') && (t.endsWith('a') || t.endsWith('e') || t.endsWith('o'))) {
       variantes.add(t.slice(0, -1) + '_');
     }
 
@@ -233,14 +234,36 @@ export async function buscarProdutos(
         whereClauses.push(`(${orClauses.join(' OR ')})`);
       }
 
-      // Relevância: priorizar itens cujo nome contém a busca ou palavras-chave
+      // Relevância: priorizar itens cujo nome contém a busca ou palavras-chave com acentos/variantes
       const primeiroToken = palavras[0];
+      const variantesPrimeiro = gerarVariantesToken(primeiroToken);
+      const orPrimeiro = variantesPrimeiro.map(() => 'LOWER(nome) LIKE ?').join(' OR ');
+
+      let condicaoComposta = orPrimeiro;
+      let paramsComposta = variantesPrimeiro.map(v => `%${v}%`);
+
+      if (palavras.length > 1) {
+        const condicoesPalavras = palavras.map(p => {
+          const vars = gerarVariantesToken(p);
+          return `(${vars.map(() => 'LOWER(nome) LIKE ?').join(' OR ')})`;
+        }).join(' AND ');
+
+        const paramsPalavras: string[] = [];
+        for (const p of palavras) {
+          const vars = gerarVariantesToken(p);
+          paramsPalavras.push(...vars.map(v => `%${v}%`));
+        }
+
+        condicaoComposta = `${condicoesPalavras} OR (${orPrimeiro})`;
+        paramsComposta = [...paramsPalavras, ...variantesPrimeiro.map(v => `%${v}%`)];
+      }
+
       orderByRelevance = `
         ORDER BY 
           (CASE 
             WHEN LOWER(nome) = ? THEN 0
             WHEN LOWER(nome) LIKE ? THEN 1
-            WHEN LOWER(nome) LIKE ? THEN 2
+            WHEN (${condicaoComposta}) THEN 2
             WHEN LOWER(recheio) LIKE ? THEN 3
             ELSE 4 
           END) ASC,
@@ -249,7 +272,7 @@ export async function buscarProdutos(
       orderParams.push(
         termoTratado.toLowerCase(),
         `%${termoTratado.toLowerCase()}%`,
-        `%${primeiroToken.toLowerCase()}%`,
+        ...paramsComposta,
         `%${termoTratado.toLowerCase()}%`
       );
     }
@@ -627,8 +650,31 @@ export async function buscarPrecoProduto(
     }
   }
 
-  const sql = `SELECT preco, preco_numerico FROM produtos WHERE ${whereClauses.join(' AND ')} ORDER BY id ASC LIMIT 1`;
-  const prod = await db.prepare(sql).bind(...params).first<{ preco: string; preco_numerico: number }>();
+  let orderBy = 'ORDER BY id ASC LIMIT 1';
+  let orderParams: any[] = [];
+  if (palavras.length > 0) {
+    const varsPrimeiro = gerarVariantesToken(palavras[0]);
+    const orVars = varsPrimeiro.map(() => 'LOWER(nome) LIKE ?').join(' OR ');
+    orderBy = `
+      ORDER BY 
+        (CASE 
+          WHEN LOWER(nome) = ? THEN 0
+          WHEN LOWER(nome) LIKE ? THEN 1
+          WHEN (${orVars}) THEN 2
+          ELSE 3
+        END) ASC,
+        id ASC 
+      LIMIT 1
+    `;
+    orderParams.push(
+      nome.toLowerCase(),
+      `%${termoTratado.toLowerCase()}%`,
+      ...varsPrimeiro.map(v => `%${v}%`)
+    );
+  }
+
+  const sql = `SELECT preco, preco_numerico FROM produtos WHERE ${whereClauses.join(' AND ')} ${orderBy}`;
+  const prod = await db.prepare(sql).bind(...params, ...orderParams).first<{ preco: string; preco_numerico: number }>();
   return prod || null;
 }
 
