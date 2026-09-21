@@ -16,13 +16,13 @@ export const CATALOGOS_CANONICOS: Record<string, CatalogoDef> = {
     chave: 'doces_cliente',
     titulo: 'Catálogo de Doces',
     canal: 'Cliente',
-    nome_arquivo: 'Catalogo_Doces_Cliente.pdf',
-    google_drive_id: '1LnYYB9Wb0syEcur2UKNcS6WJDR1gf7ig',
-    r2_object_key: 'catalogos/Catalogo_Doces_Cliente.pdf',
-    drive_url: 'https://drive.google.com/uc?export=download&id=1LnYYB9Wb0syEcur2UKNcS6WJDR1gf7ig',
-    drive_view_url: 'https://drive.google.com/file/d/1LnYYB9Wb0syEcur2UKNcS6WJDR1gf7ig/view?usp=drivesdk',
-    tamanho: '41.01 MB',
-    size_bytes: 42998115
+    nome_arquivo: 'Catalogo_Doces_Cliente_compressed.pdf',
+    google_drive_id: '1pRanRe70yblr7u2ATlW304tnru8GOeoV',
+    r2_object_key: 'catalogos/Catalogo_Doces_Cliente_compressed.pdf',
+    drive_url: 'https://drive.google.com/uc?export=download&id=1pRanRe70yblr7u2ATlW304tnru8GOeoV',
+    drive_view_url: 'https://drive.google.com/file/d/1pRanRe70yblr7u2ATlW304tnru8GOeoV/view?usp=drivesdk',
+    tamanho: '1.56 MB',
+    size_bytes: 1632975
   },
   'bolos_cliente': {
     chave: 'bolos_cliente',
@@ -64,13 +64,13 @@ export const CATALOGOS_CANONICOS: Record<string, CatalogoDef> = {
     chave: 'cestas_cliente',
     titulo: 'Catálogo de Cestas',
     canal: 'Cliente',
-    nome_arquivo: 'Catalogo_Cestas_Cliente.pdf',
-    google_drive_id: '1PmGsSMAGSQyu9w90lhp67wk5PUuUw-NF',
-    r2_object_key: 'catalogos/Catalogo_Cestas_Cliente.pdf',
-    drive_url: 'https://drive.google.com/uc?export=download&id=1PmGsSMAGSQyu9w90lhp67wk5PUuUw-NF',
-    drive_view_url: 'https://drive.google.com/file/d/1PmGsSMAGSQyu9w90lhp67wk5PUuUw-NF/view?usp=drivesdk',
-    tamanho: '42.48 MB',
-    size_bytes: 44544476
+    nome_arquivo: 'Catalogo_Cestas_Cliente_compressed.pdf',
+    google_drive_id: '1K75mmUtaOTzXiPtgl5Poo2x7ZiRZLcib',
+    r2_object_key: 'catalogos/Catalogo_Cestas_Cliente_compressed.pdf',
+    drive_url: 'https://drive.google.com/uc?export=download&id=1K75mmUtaOTzXiPtgl5Poo2x7ZiRZLcib',
+    drive_view_url: 'https://drive.google.com/file/d/1K75mmUtaOTzXiPtgl5Poo2x7ZiRZLcib/view?usp=drivesdk',
+    tamanho: '2.29 MB',
+    size_bytes: 2406003
   },
   'linha_presente_cliente': {
     chave: 'linha_presente_cliente',
@@ -88,13 +88,13 @@ export const CATALOGOS_CANONICOS: Record<string, CatalogoDef> = {
     chave: 'doces_revenda',
     titulo: 'Catálogo de Doces (Revenda)',
     canal: 'Revenda',
-    nome_arquivo: 'Catalogo_Doces_Revenda.pdf',
-    google_drive_id: '10u-IaX3vblkM1r-pQpQzAKYy5LuHW2m6',
-    r2_object_key: 'catalogos/Catalogo_Doces_Revenda.pdf',
-    drive_url: 'https://drive.google.com/uc?export=download&id=10u-IaX3vblkM1r-pQpQzAKYy5LuHW2m6',
-    drive_view_url: 'https://drive.google.com/file/d/10u-IaX3vblkM1r-pQpQzAKYy5LuHW2m6/view?usp=drivesdk',
-    tamanho: '44.58 MB',
-    size_bytes: 46740684
+    nome_arquivo: 'Catalogo_Doces_Revenda_compressed.pdf',
+    google_drive_id: '1gSgSRtgoGVNxNMaFUhquZsAeH67H2Xa8',
+    r2_object_key: 'catalogos/Catalogo_Doces_Revenda_compressed.pdf',
+    drive_url: 'https://drive.google.com/uc?export=download&id=1gSgSRtgoGVNxNMaFUhquZsAeH67H2Xa8',
+    drive_view_url: 'https://drive.google.com/file/d/1gSgSRtgoGVNxNMaFUhquZsAeH67H2Xa8/view?usp=drivesdk',
+    tamanho: '1.65 MB',
+    size_bytes: 1726863
   },
   'bolos_revenda': {
     chave: 'bolos_revenda',
@@ -124,25 +124,25 @@ export const CATALOGOS_CANONICOS: Record<string, CatalogoDef> = {
     chave: 'salgados_revenda',
     titulo: 'Catálogo de Salgados (Revenda)',
     canal: 'Revenda',
-    nome_arquivo: 'Catalogo_Salgados_Revenda.pdf',
-    google_drive_id: '1Y6ZyJfvrlCUtllcU5pxVVscl-VBJ1Dsx',
-    r2_object_key: 'catalogos/Catalogo_Salgados_Revenda.pdf',
-    drive_url: 'https://drive.google.com/uc?export=download&id=1Y6ZyJfvrlCUtllcU5pxVVscl-VBJ1Dsx',
-    drive_view_url: 'https://drive.google.com/file/d/1Y6ZyJfvrlCUtllcU5pxVVscl-VBJ1Dsx/view?usp=drivesdk',
-    tamanho: '38.60 MB',
-    size_bytes: 40473607
+    nome_arquivo: 'Catalogo_Salgados_Revenda_compressed.pdf',
+    google_drive_id: '1Gz6MoqBlfTWGYiEfiLc43yQlVDAfMuN_',
+    r2_object_key: 'catalogos/Catalogo_Salgados_Revenda_compressed.pdf',
+    drive_url: 'https://drive.google.com/uc?export=download&id=1Gz6MoqBlfTWGYiEfiLc43yQlVDAfMuN_',
+    drive_view_url: 'https://drive.google.com/file/d/1Gz6MoqBlfTWGYiEfiLc43yQlVDAfMuN_/view?usp=drivesdk',
+    tamanho: '1.40 MB',
+    size_bytes: 1465625
   },
   'cestas_revenda': {
     chave: 'cestas_revenda',
     titulo: 'Catálogo de Cestas (Revenda)',
     canal: 'Revenda',
-    nome_arquivo: 'Catalogo_Cestas_Revenda.pdf',
-    google_drive_id: '1tsa2MTWT2wzoX6HTY3R48pnneR_bOiEa',
-    r2_object_key: 'catalogos/Catalogo_Cestas_Revenda.pdf',
-    drive_url: 'https://drive.google.com/uc?export=download&id=1tsa2MTWT2wzoX6HTY3R48pnneR_bOiEa',
-    drive_view_url: 'https://drive.google.com/file/d/1tsa2MTWT2wzoX6HTY3R48pnneR_bOiEa/view?usp=drivesdk',
-    tamanho: '42.48 MB',
-    size_bytes: 44544370
+    nome_arquivo: 'Catalogo_Cestas_Revenda_compressed.pdf',
+    google_drive_id: '1fhjk8d1pgIR2JcU9gnVHm4Ll4HC19flp',
+    r2_object_key: 'catalogos/Catalogo_Cestas_Revenda_compressed.pdf',
+    drive_url: 'https://drive.google.com/uc?export=download&id=1fhjk8d1pgIR2JcU9gnVHm4Ll4HC19flp',
+    drive_view_url: 'https://drive.google.com/file/d/1fhjk8d1pgIR2JcU9gnVHm4Ll4HC19flp/view?usp=drivesdk',
+    tamanho: '2.30 MB',
+    size_bytes: 2409342
   }
 };
 

@@ -1512,7 +1512,9 @@ app.all('/', async (c) => {
     const canal = payload.canal || 'Cliente';
 
     let catDb = await buscarCatalogoFlexivelDB(c.env.DB, catalogoChave, canal);
-    let catDef = CATALOGOS_CANONICOS[catalogoChave.toLowerCase()] || (catDb ? null : CATALOGOS_CANONICOS['tortas_cliente']);
+    let catDef = CATALOGOS_CANONICOS[catalogoChave.toLowerCase()] || 
+                 CATALOGOS_CANONICOS[`${catalogoChave.toLowerCase()}_${canal.toLowerCase()}`] || 
+                 (catDb ? null : (canal.toLowerCase() === 'revenda' ? CATALOGOS_CANONICOS['tortas_revenda'] : CATALOGOS_CANONICOS['tortas_cliente']));
 
     const tituloFinal = catDb?.titulo || catDef?.titulo || 'Catálogo Casa do Doce';
     const nomeArquivo = catDb?.nome_arquivo || catDef?.nome_arquivo || 'Catalogo_CasaDoDoce.pdf';
