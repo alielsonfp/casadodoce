@@ -24,6 +24,7 @@ database_id = "8987ecb5-d727-4add-b40c-dbbdc537e591"
 [[kv_namespaces]]
 binding = "KV_CACHE"
 id = "50c6f01ab8504814b0c641517c2c3a64"
+preview_id = "50c6f01ab8504814b0c641517c2c3a64"
 
 [vars]
 CHATVOLT_API_KEY = "fcf3431d-6217-4299-8897-e6b9d40874d6"

@@ -416,7 +416,7 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
   const horarioEntrega = body.horario_entrega || '';
   const observacoes = body.observacoes || '';
   const aprovacaoExcecao = Boolean(body.aprovacao_excecao);
-  const motivoExcecao = (body.motivo_excecao || '').trim();
+  const motivoExcecao = (body.motivo_excecao || body.justificativa_excecao || '').trim();
 
   // Validação de horário de funcionamento e antecedência
   let validacao: { valido: boolean; mensagem?: string } = { valido: true };
