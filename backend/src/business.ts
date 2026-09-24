@@ -32,6 +32,45 @@ export function parseQuantidade(val: any, padrao: number = 1): number {
   return isNaN(num) ? padrao : num;
 }
 
+// Lê a quantidade de um item do carrinho preservando decimais (produtos
+// vendidos por kg, tipo 0.5 kg). parseInt("0.5") retornava 0 antes - por
+// isso essa função existe separada, usando parseFloat e aceitando vírgula
+// também. Diferencia "não informado" (usa 1 como padrão) de "informado
+// mas inválido" (zero, negativo, texto que não é número) - esse segundo
+// caso não vira 1 escondido, ele fica marcado como inválido pra quem
+// chamar decidir bloquear.
+export function parseQuantidadeItem(valorBruto: any): { valor: number; valida: boolean; informada: boolean } {
+  if (valorBruto === undefined || valorBruto === null || valorBruto === '') {
+    return { valor: 1, valida: true, informada: false };
+  }
+  const normalizado = String(valorBruto).trim().replace(',', '.');
+  const num = parseFloat(normalizado);
+  if (isNaN(num) || num <= 0) {
+    return { valor: 0, valida: false, informada: true };
+  }
+  return { valor: num, valida: true, informada: true };
+}
+
+// --- regras de horário e fechamento: constantes compartilhadas ---
+export const HORARIO_LOJA = {
+  segunda_a_sexta: { abertura: '07:00', fechamento: '18:00' },
+  sabado: { abertura: '08:00', fechamento: '12:00' },
+  domingo: null
+};
+
+export const FERIADOS_LOJA = [
+  '2026-01-01',
+  '2026-04-03',
+  '2026-04-21',
+  '2026-05-01',
+  '2026-06-04',
+  '2026-09-07',
+  '2026-10-12',
+  '2026-11-02',
+  '2026-11-15',
+  '2026-12-25'
+];
+
 export function obterDataSaoPaulo(): Date {
   const agora = new Date();
   const utc = agora.getTime() + (agora.getTimezoneOffset() * 60000);
@@ -63,11 +102,7 @@ export function calcularStatusAtendimento(configHorarios?: any, feriadosLista?: 
   const dataIso = `${ano}-${mes}-${dia}`;
 
   // Verificar feriado
-  const feriados = feriadosLista || [
-    '2026-01-01', '2026-04-03', '2026-04-21', '2026-05-01',
-    '2026-06-04', '2026-09-07', '2026-10-12', '2026-11-02',
-    '2026-11-15', '2026-12-25'
-  ];
+  const feriados = feriadosLista || FERIADOS_LOJA;
 
   const ehFeriado = feriados.includes(dataIso);
 
@@ -126,6 +161,100 @@ export function calcularStatusAtendimento(configHorarios?: any, feriadosLista?: 
     proxima_abertura: proximaAbertura
   };
 }
+
+// --- regra de horário/fechamento: valida a data e o horário do pedido ---
+// Executar SEMPRE antes de gravar um pedido. Ela é a autoridade: o agente
+// não deve calcular nada disso sozinho, só repassar o que ela retornar.
+export interface ValidacaoHorarioResultado {
+  valido: boolean;
+  codigo?: string;
+  atendimento_humano?: boolean;
+  mensagem?: string;
+}
+
+export function validarDataHorarioPedido({
+  data_encomenda,
+  retirada_ou_entrega,
+  periodo_entrega,
+  horario_entrega
+}: {
+  data_encomenda?: string | null;
+  retirada_ou_entrega?: string | null;
+  periodo_entrega?: string | null;
+  horario_entrega?: string | null;
+}): ValidacaoHorarioResultado {
+  const agora = obterDataSaoPaulo();
+  const anoHoje = agora.getFullYear();
+  const mesHoje = String(agora.getMonth() + 1).padStart(2, '0');
+  const diaHoje = String(agora.getDate()).padStart(2, '0');
+  const hojeIso = `${anoHoje}-${mesHoje}-${diaHoje}`;
+
+  if (!data_encomenda) {
+    return {
+      valido: false,
+      codigo: 'ATENDIMENTO_HUMANO_NECESSARIO',
+      atendimento_humano: true,
+      mensagem: 'Não foi possível identificar a data do pedido. É necessário verificar com um atendente.'
+    };
+  }
+
+  const dataStr = String(data_encomenda).slice(0, 10);
+  const partesData = dataStr.split('-');
+  if (partesData.length !== 3 || partesData.some((p) => isNaN(Number(p)))) {
+    return {
+      valido: false,
+      codigo: 'ATENDIMENTO_HUMANO_NECESSARIO',
+      atendimento_humano: true,
+      mensagem: 'Data do pedido em formato inválido (esperado AAAA-MM-DD). É necessário verificar com um atendente.'
+    };
+  }
+  const [anoP, mesP, diaP] = partesData.map(Number);
+  const diaSemana = new Date(anoP, mesP - 1, diaP).getDay();
+
+  // dia em que a loja não funciona: domingo (HORARIO_LOJA.domingo = null) ou feriado
+  const ehDomingo = diaSemana === 0;
+  const ehFeriado = FERIADOS_LOJA.includes(dataStr);
+  if (ehDomingo || ehFeriado) {
+    return {
+      valido: false,
+      codigo: 'DATA_LOJA_FECHADA',
+      mensagem: 'A loja não funciona nessa data (domingo ou feriado). Por favor, escolha outra data para retirada/entrega.'
+    };
+  }
+
+  const tipoEntrega = (retirada_ou_entrega || '').toLowerCase();
+  const ehEntrega = tipoEntrega === 'entrega';
+  const periodo = (periodo_entrega || '').toLowerCase();
+
+  if (ehEntrega) {
+    const horarioValido = /^([01]\d|2[0-3]):[0-5]\d$/.test(horario_entrega || '');
+    if ((periodo !== 'manha' && periodo !== 'tarde') || !horarioValido) {
+      return {
+        valido: false,
+        codigo: 'HORARIO_ENTREGA_NECESSARIO',
+        mensagem: 'Para entrega, é necessário informar o período (manhã ou tarde) e o horário de entrega (HH:mm).'
+      };
+    }
+  }
+
+  // limite de horário só vale para pedido de ENTREGA feito para HOJE
+  const ehHoje = dataStr === hojeIso;
+  if (ehHoje && ehEntrega) {
+    const tempoMinutosAgora = agora.getHours() * 60 + agora.getMinutes();
+    const limiteMinutos = periodo === 'manha' ? 8 * 60 : 11 * 60;
+    if (tempoMinutosAgora >= limiteMinutos) {
+      return {
+        valido: false,
+        codigo: 'PEDIDO_MESMO_DIA_FORA_LIMITE',
+        atendimento_humano: true,
+        mensagem: 'O horário limite para esse pedido já passou. É necessário verificar a possibilidade com um atendente.'
+      };
+    }
+  }
+
+  return { valido: true };
+}
+
 
 // Algoritmo de Páscoa e Datas Comemorativas Sazonais
 function calcularDomingoPascoa(ano: number): Date {

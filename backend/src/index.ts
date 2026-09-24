@@ -14,9 +14,11 @@ import {
   atualizarStatusPedido,
   atualizarUltimoLogin,
   atualizarUsuario,
+  buscarClientePorDocumento,
   buscarClientePorId,
   buscarClientePorNome,
   buscarClientePorTelefone,
+  buscarEnderecoPorCep,
   buscarPedidoPorId,
   buscarPrecoProduto,
   buscarProdutoPorId,
@@ -40,7 +42,10 @@ import {
   removerCarrinho,
   salvarCarrinho,
   salvarConfiguracao,
-  salvarOuAtualizarCliente
+  salvarOuAtualizarCliente,
+  validarCNPJ,
+  validarCPF,
+  validarEmail
 } from './db.js';
 import {
   calcularStatusAtendimento,
@@ -50,7 +55,9 @@ import {
   obterDataSaoPaulo,
   obterRecomendacaoSazonal,
   parsePreco,
-  parseQuantidade
+  parseQuantidade,
+  parseQuantidadeItem,
+  validarDataHorarioPedido
 } from './business.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
 import { dispararEnvioChatvolt, salvarVariavelChatvolt } from './chatvolt.js';
@@ -938,24 +945,48 @@ const handleChatbotAdicionarItem = async (c: any) => {
     return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
   }
 
-  const nome = body.nome || body.produto || '';
+  let nome = body.nome || body.produto || '';
   const tamanho = body.tamanho || '';
   const canal = body.canal || 'Cliente';
   let preco = body.preco || '';
   let precoNumerico = parsePreco(body.preco_numerico || preco);
-  const quantidade = parseQuantidade(body.quantidade, 1);
+  let produtoId = body.produto_id ? parseInt(body.produto_id, 10) : null;
   const modo = body.modo_atualizacao || 'somar';
 
-  if (!nome) {
-    return c.json({ sucesso: false, erro: 'Nome do produto é obrigatório.' }, 400);
+  const infoQuantidade = parseQuantidadeItem(body.quantidade);
+  if (!infoQuantidade.valida) {
+    return c.json({
+      sucesso: false,
+      codigo: 'QUANTIDADE_INVALIDA',
+      erro: 'Quantidade inválida. Informe um valor maior que zero (ex: 1, 0.5, 2.5).'
+    }, 400);
+  }
+  const quantidade = infoQuantidade.valor;
+
+  if (!nome && !produtoId) {
+    return c.json({ sucesso: false, erro: 'Nome ou produto_id do produto é obrigatório.' }, 400);
   }
 
-  // Se o preço não foi passado, buscar automaticamente no banco D1
-  if (precoNumerico === 0) {
+  // produto_id manda: busca exata por ID, sem depender de busca aproximada
+  // por nome (essa é a recomendação pra evitar pegar o produto errado)
+  if (produtoId) {
+    const prodPorId = await buscarProdutoPorId(c.env.DB, produtoId);
+    if (!prodPorId) {
+      return c.json({
+        sucesso: false,
+        codigo: 'PRODUTO_NAO_ENCONTRADO',
+        erro: `Produto com id ${produtoId} não encontrado no catálogo.`
+      }, 404);
+    }
+    nome = nome || prodPorId.nome;
+    preco = prodPorId.preco;
+    precoNumerico = prodPorId.preco_numerico;
+  } else if (precoNumerico === 0) {
     const prodDb = await buscarPrecoProduto(c.env.DB, nome, canal, tamanho);
     if (prodDb) {
       preco = prodDb.preco;
       precoNumerico = prodDb.preco_numerico;
+      produtoId = prodDb.id || null;
     }
   }
 
@@ -978,9 +1009,11 @@ const handleChatbotAdicionarItem = async (c: any) => {
     } else {
       itens[itemIndex].quantidade += quantidade;
     }
+    if (produtoId) itens[itemIndex].produto_id = produtoId;
     itens[itemIndex].subtotal = itens[itemIndex].quantidade * (itens[itemIndex].preco_numerico || precoNumerico);
   } else {
     itens.push({
+      produto_id: produtoId || null,
       nome,
       tamanho,
       preco,
@@ -1269,6 +1302,17 @@ const handleChatbotPedido = async (c: any) => {
     return c.json({ sucesso: false, erro: 'Não é possível fechar um pedido com carrinho vazio.' }, 400);
   }
 
+  // trava pedida no relato do bug: nunca fechar pedido com item zerado
+  const itemInvalido = itens.find((i: any) => !(i.quantidade > 0) || !(i.subtotal > 0));
+  if (itemInvalido) {
+    return c.json({
+      sucesso: false,
+      codigo: 'ITEM_CARRINHO_INVALIDO',
+      erro: `O item "${itemInvalido.nome}" está com quantidade ou valor zerado/inválido no carrinho. Remova e adicione esse item novamente antes de fechar o pedido.`,
+      item_invalido: itemInvalido
+    }, 400);
+  }
+
   // 3. Resolução de Cliente e Endereço
   let clienteNome = body.cliente || carrinho?.cliente || '';
   let clienteEndereco = body.endereco || carrinho?.endereco || '';
@@ -1293,8 +1337,28 @@ const handleChatbotPedido = async (c: any) => {
     });
   }
 
+  const dataEncomenda = body.data_encomenda || carrinho?.data_encomenda || null;
+  const periodoEntrega = body.periodo_entrega || '';
+  const horarioEntrega = body.horario_entrega || '';
+
+  // regra de horário/fechamento: a API é a autoridade, roda antes de gravar
+  const validacaoHorario = validarDataHorarioPedido({
+    data_encomenda: dataEncomenda,
+    retirada_ou_entrega: retiradaOuEntrega,
+    periodo_entrega: periodoEntrega,
+    horario_entrega: horarioEntrega
+  });
+  if (!validacaoHorario.valido) {
+    return c.json({
+      sucesso: false,
+      codigo: validacaoHorario.codigo,
+      atendimento_humano: !!validacaoHorario.atendimento_humano,
+      mensagem: validacaoHorario.mensagem
+    });
+  }
+
   // 5. Gerar descrição dos itens
-  const itensLista = body.itens_lista || itens.map(i =>
+  const itensLista = body.itens_lista || itens.map((i: any) =>
     `${i.quantidade}x ${i.nome}${i.tamanho ? ` (${i.tamanho})` : ''} - ${formatarMoeda(i.subtotal)}`
   ).join('\n');
 
@@ -1311,8 +1375,10 @@ const handleChatbotPedido = async (c: any) => {
     total_final: totalFinal,
     data_hora: obterDataSaoPaulo().toISOString(),
     status: 'Aguardando Pagamento',
-    data_encomenda: body.data_encomenda || carrinho?.data_encomenda || null,
+    data_encomenda: dataEncomenda,
     retirada_ou_entrega: retiradaOuEntrega,
+    periodo_entrega: periodoEntrega,
+    horario_entrega: horarioEntrega,
     loja: body.loja || carrinho?.loja || '',
     observacoes: body.observacoes || '',
     criado_por: 'Chatbot'
@@ -1334,11 +1400,16 @@ const handleChatbotPedido = async (c: any) => {
     await salvarVariavelChatvolt(chave, 'total_pedido', formatarMoeda(totalFinal), c.env.CHATVOLT_API_KEY);
   }
 
+  const atendimentoAtual: any = calcularStatusAtendimento();
+  if (!atendimentoAtual.aberto_agora) {
+    atendimentoAtual.aviso = 'Pedido registrado. A confirmação definitiva será feita no próximo dia útil.';
+  }
+
   return c.json({
     sucesso: true,
     mensagem: 'Pedido finalizado e registrado com sucesso!',
     pedido: novoPedido,
-    atendimento: calcularStatusAtendimento()
+    atendimento: atendimentoAtual
   });
 };
 
@@ -1360,11 +1431,112 @@ const handleChatbotCliente = async (c: any) => {
   const action = (params.action || '').toLowerCase();
   const telefone = params.telefone || params.phone || '';
   const nome = params.nome || params.name || '';
-  const endereco = params.endereco || params.address || '';
   const conversationId = params.conversationId || params.conversation_id || '';
+  const temCamposNovos = !!(params.tipo_pessoa || params.cep || params.cpf || params.cnpj);
+  const ehCadastro = action.includes('cadastr') || action.includes('criar') || action.includes('salvar') || (c.req.method === 'POST' && nome && telefone);
 
-  // Cadastro / Atualização
-  if (action.includes('cadastr') || action.includes('criar') || action.includes('salvar') || (c.req.method === 'POST' && nome && telefone)) {
+  if (ehCadastro && temCamposNovos) {
+    if (!telefone) {
+      return c.json({ sucesso: false, erro: 'Telefone é obrigatório.' }, 400);
+    }
+
+    // consulta o CEP por dentro (função direta, não é ferramenta nova pro agente)
+    const resultadoCep = await buscarEnderecoPorCep(params.cep);
+    if (!resultadoCep.ok) {
+      // CEP não localizado OU API fora do ar = para tudo aqui, não valida
+      // mais nada, não cadastra, vai direto pra atendimento humano
+      return c.json({
+        sucesso: false,
+        codigo: resultadoCep.motivo,
+        mensagem: resultadoCep.motivo === 'CEP_API_INDISPONIVEL'
+          ? 'Não foi possível consultar o CEP no momento. Atendimento humano necessário.'
+          : 'Não foi possível localizar o CEP. Atendimento humano necessário.'
+      }, 200);
+    }
+    const endereco = resultadoCep.endereco;
+
+    const tipoPessoa = (params.tipo_pessoa || '').toUpperCase();
+    const erros: string[] = [];
+    if (!nome) erros.push('Nome é obrigatório.');
+    if (!conversationId) erros.push('conversationId é obrigatório.');
+    if (tipoPessoa !== 'PF' && tipoPessoa !== 'PJ') {
+      erros.push('tipo_pessoa deve ser PF ou PJ.');
+    }
+    if (tipoPessoa === 'PF') {
+      const cpf = params.cpf || params.documento || '';
+      if (!cpf) erros.push('CPF é obrigatório para pessoa física.');
+      else if (!validarCPF(cpf)) erros.push('CPF inválido.');
+      if (!params.data_nascimento) erros.push('Data de nascimento é obrigatória para pessoa física.');
+    } else if (tipoPessoa === 'PJ') {
+      const cnpj = params.cnpj || params.documento || '';
+      if (!cnpj) erros.push('CNPJ é obrigatório para pessoa jurídica.');
+      else if (!validarCNPJ(cnpj)) erros.push('CNPJ inválido.');
+    }
+    if (!params.email) erros.push('E-mail é obrigatório.');
+    else if (!validarEmail(params.email)) erros.push('E-mail inválido.');
+    if (!params.numero) erros.push('Número do endereço é obrigatório.');
+
+    if (erros.length > 0) {
+      return c.json({ sucesso: false, erro: erros.join(' '), erros }, 400);
+    }
+
+    const cpfLimpo = (params.cpf || '').replace(/\D/g, '');
+    const cnpjLimpo = (params.cnpj || '').replace(/\D/g, '');
+    const documentoLimpo = (params.documento || '').replace(/\D/g, '') || cpfLimpo || cnpjLimpo;
+
+    if (documentoLimpo) {
+      const porDocumento = await buscarClientePorDocumento(c.env.DB, documentoLimpo);
+      const porTelefone = await buscarClientePorTelefone(c.env.DB, telefone);
+      if (porDocumento && porTelefone && porDocumento.id !== porTelefone.id) {
+        return c.json({
+          sucesso: false,
+          codigo: 'CONFLITO_CLIENTE',
+          erro: 'Este CPF/CNPJ já está cadastrado com outro telefone. Encaminhando para atendimento humano.'
+        }, 409);
+      }
+    }
+
+    const res = await salvarOuAtualizarCliente(c.env.DB, {
+      nome,
+      telefone,
+      tipo_pessoa: tipoPessoa,
+      razao_social: params.razao_social || '',
+      nome_fantasia: params.nome_fantasia || '',
+      documento: documentoLimpo,
+      cpf: cpfLimpo,
+      cnpj: cnpjLimpo,
+      data_nascimento: params.data_nascimento || '',
+      email: params.email || '',
+      cep: endereco.cep,
+      logradouro: endereco.logradouro,
+      numero: params.numero || '',
+      complemento: params.complemento || '',
+      bairro: endereco.bairro,
+      cidade: endereco.cidade,
+      estado: endereco.estado,
+      uf: endereco.uf,
+      edificio: params.edificio || '',
+      apartamento: params.apartamento || '',
+      bloco: params.bloco || ''
+    });
+
+    if (conversationId && c.executionCtx) {
+      c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
+    }
+
+    return c.json({
+      sucesso: true,
+      criado: res.criado,
+      atualizado: res.atualizado,
+      mensagem: res.criado ? 'Cliente cadastrado com sucesso!' : 'Cliente já era cadastrado — dados atualizados com sucesso!',
+      cliente: res.cliente,
+      etapa_crm: 'cmt1oux6g0338bzi7vknnfv00'
+    });
+  }
+
+  // Cadastro / Atualização Simples (Legado)
+  if (ehCadastro) {
+    const endereco = params.endereco || params.address || '';
     if (!nome || !telefone) {
       return c.json({ sucesso: false, erro: 'Nome e telefone são obrigatórios para cadastro.' }, 400);
     }
@@ -1418,6 +1590,21 @@ const handleChatbotCliente = async (c: any) => {
 app.all('/api/chatbot/cliente', handleChatbotCliente);
 app.all('/api/chatbot/consultar-cliente', handleChatbotCliente);
 app.all('/api/chatbot/cadastrar-cliente', handleChatbotCliente);
+
+app.get('/api/chatbot/cep', async (c) => {
+  const cepParam = c.req.query('cep') || '';
+  const resultado = await buscarEnderecoPorCep(cepParam);
+  if (!resultado.ok) {
+    return c.json({
+      sucesso: false,
+      codigo: resultado.motivo,
+      mensagem: resultado.motivo === 'CEP_API_INDISPONIVEL'
+        ? 'Não foi possível consultar o CEP no momento. Atendimento humano necessário.'
+        : 'Não foi possível localizar o CEP. Atendimento humano necessário.'
+    }, 200);
+  }
+  return c.json({ sucesso: true, ...resultado.endereco });
+});
 
 // Envio de Catálogo para Chatvolt
 app.all('/api/chatbot/enviar-catalogo', async (c) => {

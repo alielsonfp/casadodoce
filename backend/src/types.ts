@@ -51,6 +51,7 @@ export interface Produto {
 }
 
 export interface ItemCarrinho {
+  produto_id?: number | null;
   nome: string;
   tamanho?: string;
   preco: string;
@@ -96,9 +97,43 @@ export interface Pedido {
   status: OrderStatus;
   data_encomenda?: string;
   retirada_ou_entrega?: string;
+  periodo_entrega?: string;
+  horario_entrega?: string;
   loja?: string;
   observacoes?: string;
   criado_por?: string;
+}
+
+export interface Cliente {
+  id: number;
+  nome: string;
+  telefone: string;
+  telefone_clean?: string;
+  telefone_sufixo8?: string;
+  endereco?: string;
+  tipo_pessoa?: string;
+  razao_social?: string;
+  nome_fantasia?: string;
+  documento?: string;
+  cpf?: string;
+  cnpj?: string;
+  data_nascimento?: string;
+  email?: string;
+  cep?: string;
+  logradouro?: string;
+  numero?: string;
+  complemento?: string;
+  bairro?: string;
+  cidade?: string;
+  estado?: string;
+  uf?: string;
+  edificio?: string;
+  apartamento?: string;
+  bloco?: string;
+  criado_em?: string;
+  atualizado_em?: string;
+  total_pedidos?: number;
+  tipo_match?: string;
 }
 
 export interface CatalogoPDF {
@@ -110,3 +145,4 @@ export interface CatalogoPDF {
   tamanho_bytes?: number;
   atualizado_em?: string;
 }
+

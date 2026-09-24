@@ -1,4 +1,4 @@
-import { Carrinho, ItemCarrinho, OrderStatus, Pedido, Produto, Usuario } from './types.js';
+import { Carrinho, ItemCarrinho, OrderStatus, Pedido, Produto, Usuario, Cliente } from './types.js';
 import { normalizeText, parsePreco } from './business.js';
 
 // Utilitário para sanitização de strings
@@ -113,10 +113,14 @@ function singularizarToken(token: string): string {
   return token;
 }
 
-/**
- * Gera variantes cirúrgicas para busca em SQLite sem explodir em falsos positivos.
- * Evita substituir todas as vogais por wildcard '_' (o que causava falso positivo como 'camarao' -> 'maracuja').
- */
+const ACENTOS_POR_VOGAL: Record<string, string[]> = {
+  a: ['ã', 'á', 'à', 'â'],
+  e: ['é', 'ê'],
+  i: ['í'],
+  o: ['ó', 'ô', 'õ'],
+  u: ['ú']
+};
+
 function gerarVariantesToken(token: string): string[] {
   const variantes = new Set<string>();
   const base = token.toLowerCase();
@@ -125,43 +129,45 @@ function gerarVariantesToken(token: string): string[] {
   const sing = singularizarToken(base);
   variantes.add(sing);
 
-  // Equivalências numéricas pontuais
   if (base === '4' || sing === '4') variantes.add('quatro');
   if (base === 'quatro' || sing === 'quatro') variantes.add('4');
   if (base === '2' || sing === '2') variantes.add('dois');
   if (base === 'dois' || sing === 'dois') variantes.add('2');
 
   for (const t of [base, sing]) {
-    // 1. Terminação 'ao' -> '_o' (ex: limao -> lim_o, camarao -> camar_o, requeijao -> requeij_o, empadao -> empad_o)
+    // "ao" -> "ão" (ex: irmao -> irmão). Substituição literal de
+    // caracteres, não usa "_" (coringa do SQL LIKE que casa com qualquer
+    // caractere) - por isso é segura contra falso positivo.
     if (t.endsWith('ao') && t.length > 2) {
-      variantes.add(t.slice(0, -2) + '_o');
+      variantes.add(t.slice(0, -2) + 'ão');
     }
-
-    // 2. Cedilha: 'c' seguido de a/o/u -> '_a', '_o', '_u' (ex: pacoca -> pa_oca, acucar -> a_ucar)
+    // cedilha: troca "c" antes de a/o/u pelo "ç" de verdade (ex: acucar
+    // -> açucar), também substituição literal, sem coringa.
     if (t.includes('c')) {
-      const comCedilha = t.replace(/c(?=[aou])/g, '_');
+      const comCedilha = t.replace(/c(?=[aou])/g, 'ç');
       if (comCedilha !== t) {
         variantes.add(comCedilha);
       }
     }
-
-    // 3. Casos de palavras curtas ou com múltiplos acentos
+    // acento na última letra (ex: alema -> alemã/alemá/alemà/alemâ,
+    // cafe -> café): cobre o caso mais comum de a palavra perder o acento
+    // na normalização. Também literal, sem coringa - por isso não tem o
+    // problema de "torta" virar "tort_" e casar com "tortelete".
+    const ultima = t.charAt(t.length - 1);
+    const alternativasAcento = ACENTOS_POR_VOGAL[ultima];
+    if (alternativasAcento) {
+      for (const alt of alternativasAcento) {
+        variantes.add(t.slice(0, -1) + alt);
+      }
+    }
+    // casos com acento fora da última letra, que a regra acima não cobre
     if (t === 'maca') {
-      variantes.add('ma_a');
-      variantes.add('ma__');
+      variantes.add('maça');
+      variantes.add('maçã');
     }
-
-    // 4. Acento final: palavras que terminam em a, e, o (ex: alema -> alem_, cafe -> caf_, bento -> bent_, maracuja -> maracuj_)
-    // Importante: palavras terminadas em 'ao' já são tratadas na Regra 1 (_o); não devem virar 'empada_' ou 'camara_'
-    if (t.length >= 4 && !t.endsWith('ao') && (t.endsWith('a') || t.endsWith('e') || t.endsWith('o'))) {
-      variantes.add(t.slice(0, -1) + '_');
-    }
-
-    // 5. Acento específico no meio de palavras conhecidas
-    if (t === 'siria') variantes.add('s_ria');
-    if (t === 'prestigio') variantes.add('prest_gio');
-    if (t === 'delicia') variantes.add('del_cia');
-    if (t === 'andre') variantes.add('andr_');
+    if (t === 'siria') variantes.add('síria');
+    if (t === 'prestigio') variantes.add('prestígio');
+    if (t === 'delicia') variantes.add('delícia');
   }
 
   return Array.from(variantes);
@@ -474,8 +480,8 @@ export async function criarPedido(db: D1Database, pedido: Pedido): Promise<void>
     INSERT INTO pedidos (
       id_pedido, conversation_id, telefone, cliente, endereco, itens_lista,
       total_final, data_hora, status, data_encomenda, retirada_ou_entrega,
-      loja, observacoes, criado_por
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), ?, ?, ?, ?, ?, ?)
+      periodo_entrega, horario_entrega, loja, observacoes, criado_por
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), ?, ?, ?, ?, ?, ?, ?, ?)
   `;
   await db.prepare(sql).bind(
     pedido.id_pedido,
@@ -488,6 +494,8 @@ export async function criarPedido(db: D1Database, pedido: Pedido): Promise<void>
     pedido.status || 'Aguardando Pagamento',
     pedido.data_encomenda || null,
     pedido.retirada_ou_entrega || 'Retirada',
+    pedido.periodo_entrega || '',
+    pedido.horario_entrega || '',
     pedido.loja || 'Loja Centro',
     pedido.observacoes || '',
     pedido.criado_por || 'Chatbot'
@@ -619,8 +627,9 @@ export async function buscarPrecoProduto(
   nome: string,
   canal: string = 'Cliente',
   tamanho?: string
-): Promise<{ preco: string; preco_numerico: number } | null> {
+): Promise<{ id: number; preco: string; preco_numerico: number } | null> {
   const termoTratado = sanitizarTermoBusca(nome);
+  const nomeNormalizado = normalizeText(nome);
   const palavras = termoTratado
     .split(/\s+/)
     .map(p => p.trim())
@@ -650,47 +659,34 @@ export async function buscarPrecoProduto(
     }
   }
 
-  let orderBy = 'ORDER BY id ASC LIMIT 1';
-  let orderParams: any[] = [];
-  if (palavras.length > 0) {
-    const varsPrimeiro = gerarVariantesToken(palavras[0]);
-    const orVars = varsPrimeiro.map(() => 'LOWER(nome) LIKE ?').join(' OR ');
-    orderBy = `
-      ORDER BY 
-        (CASE 
-          WHEN LOWER(nome) = ? THEN 0
-          WHEN LOWER(nome) LIKE ? THEN 1
-          WHEN (${orVars}) THEN 2
-          ELSE 3
-        END) ASC,
-        id ASC 
-      LIMIT 1
-    `;
-    orderParams.push(
-      nome.toLowerCase(),
-      `%${termoTratado.toLowerCase()}%`,
-      ...varsPrimeiro.map(v => `%${v}%`)
-    );
-  }
+  // busca uma lista de candidatos (não só o primeiro por ID) e escolhe em
+  // JS o que tem o nome mais parecido de verdade com o que foi pedido -
+  // isso evita pegar um produto qualquer só porque bateu por algum token
+  const sql = `SELECT id, nome, preco, preco_numerico FROM produtos WHERE ${whereClauses.join(' AND ')} LIMIT 20`;
+  const { results } = await db.prepare(sql).bind(...params).all<any>();
+  const candidatos = results || [];
+  if (candidatos.length === 0) return null;
 
-  const sql = `SELECT preco, preco_numerico FROM produtos WHERE ${whereClauses.join(' AND ')} ${orderBy}`;
-  const prod = await db.prepare(sql).bind(...params, ...orderParams).first<{ preco: string; preco_numerico: number }>();
-  return prod || null;
+  const pontuarCandidato = (produto: any) => {
+    const nomeProdutoNorm = normalizeText(produto.nome || '');
+    if (nomeProdutoNorm === nomeNormalizado) return 0;
+    if (nomeProdutoNorm.startsWith(nomeNormalizado)) return 1;
+    if (nomeProdutoNorm.includes(nomeNormalizado)) return 2;
+    return 3;
+  };
+
+  candidatos.sort((a, b) => {
+    const diff = pontuarCandidato(a) - pontuarCandidato(b);
+    return diff !== 0 ? diff : a.id - b.id;
+  });
+
+  const melhor = candidatos[0];
+  return { id: melhor.id, preco: melhor.preco, preco_numerico: melhor.preco_numerico };
 }
 
 // 9. GESTÃO COMPLETA DE CLIENTES
-export interface Cliente {
-  id: number;
-  nome: string;
-  telefone: string;
-  telefone_clean: string;
-  telefone_sufixo8: string;
-  endereco: string;
-  criado_em?: string;
-  atualizado_em?: string;
-  total_pedidos?: number;
-  tipo_match?: string;
-}
+export type { Cliente };
+
 
 export function limparTelefone(tel: string): string {
   let limpo = (tel || '').replace(/\D/g, '');
@@ -787,6 +783,129 @@ export async function listarClientes(
   return { total, clientes: results || [] };
 }
 
+// --- cadastro com CEP: constantes e funções auxiliares ---
+export const UF_PARA_ESTADO: Record<string, string> = {
+  AC: 'Acre', AL: 'Alagoas', AP: 'Amapá', AM: 'Amazonas', BA: 'Bahia',
+  CE: 'Ceará', DF: 'Distrito Federal', ES: 'Espírito Santo', GO: 'Goiás',
+  MA: 'Maranhão', MT: 'Mato Grosso', MS: 'Mato Grosso do Sul', MG: 'Minas Gerais',
+  PA: 'Pará', PB: 'Paraíba', PR: 'Paraná', PE: 'Pernambuco', PI: 'Piauí',
+  RJ: 'Rio de Janeiro', RN: 'Rio Grande do Norte', RS: 'Rio Grande do Sul',
+  RO: 'Rondônia', RR: 'Roraima', SC: 'Santa Catarina', SP: 'São Paulo',
+  SE: 'Sergipe', TO: 'Tocantins'
+};
+
+export function validarCPF(cpfRaw: string): boolean {
+  const cpf = (cpfRaw || '').replace(/\D/g, '');
+  if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf)) return false;
+  let soma = 0;
+  for (let i = 0; i < 9; i++) soma += parseInt(cpf[i]) * (10 - i);
+  let resto = (soma * 10) % 11;
+  if (resto === 10 || resto === 11) resto = 0;
+  if (resto !== parseInt(cpf[9])) return false;
+  soma = 0;
+  for (let i = 0; i < 10; i++) soma += parseInt(cpf[i]) * (11 - i);
+  resto = (soma * 10) % 11;
+  if (resto === 10 || resto === 11) resto = 0;
+  if (resto !== parseInt(cpf[10])) return false;
+  return true;
+}
+
+export function validarCNPJ(cnpjRaw: string): boolean {
+  const cnpj = (cnpjRaw || '').replace(/\D/g, '');
+  if (cnpj.length !== 14 || /^(\d)\1{13}$/.test(cnpj)) return false;
+  let tamanho = cnpj.length - 2;
+  let numeros = cnpj.substring(0, tamanho);
+  const digitos = cnpj.substring(tamanho);
+  let soma = 0;
+  let pos = tamanho - 7;
+  for (let i = tamanho; i >= 1; i--) {
+    soma += parseInt(numeros.charAt(tamanho - i)) * pos--;
+    if (pos < 2) pos = 9;
+  }
+  let resultado = soma % 11 < 2 ? 0 : 11 - (soma % 11);
+  if (resultado !== parseInt(digitos.charAt(0))) return false;
+  tamanho++;
+  numeros = cnpj.substring(0, tamanho);
+  soma = 0;
+  pos = tamanho - 7;
+  for (let i = tamanho; i >= 1; i--) {
+    soma += parseInt(numeros.charAt(tamanho - i)) * pos--;
+    if (pos < 2) pos = 9;
+  }
+  resultado = soma % 11 < 2 ? 0 : 11 - (soma % 11);
+  if (resultado !== parseInt(digitos.charAt(1))) return false;
+  return true;
+}
+
+export function validarEmail(emailRaw: string): boolean {
+  const email = (emailRaw || '').trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+export function montarEnderecoCompleto(d: any): string {
+  const partes: string[] = [];
+  let linha1 = d.logradouro || '';
+  if (d.numero) linha1 += (linha1 ? ', ' : '') + d.numero;
+  if (linha1) partes.push(linha1);
+  if (d.complemento) partes.push(d.complemento);
+  if (d.edificio) partes.push(`Edifício ${d.edificio}`);
+  if (d.apartamento) partes.push(`Apto ${d.apartamento}`);
+  if (d.bloco) partes.push(`Bloco ${d.bloco}`);
+  if (d.bairro) partes.push(d.bairro);
+  const cidadeUf = [d.cidade, d.uf].filter(Boolean).join('/');
+  if (cidadeUf) partes.push(cidadeUf);
+  if (d.cep) partes.push(`CEP ${d.cep}`);
+  return partes.join(' - ');
+}
+
+export async function buscarEnderecoPorCep(cepRaw: string): Promise<
+  | { ok: true; endereco: { cep: string; logradouro: string; bairro: string; cidade: string; uf: string; estado: string } }
+  | { ok: false; motivo: 'CEP_NAO_ENCONTRADO' | 'CEP_API_INDISPONIVEL' }
+> {
+  const cep = (cepRaw || '').replace(/\D/g, '');
+  if (cep.length !== 8) {
+    return { ok: false, motivo: 'CEP_NAO_ENCONTRADO' };
+  }
+  let resp: Response;
+  try {
+    resp = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
+  } catch {
+    return { ok: false, motivo: 'CEP_API_INDISPONIVEL' };
+  }
+  if (!resp.ok) {
+    return { ok: false, motivo: 'CEP_API_INDISPONIVEL' };
+  }
+  let data: any;
+  try {
+    data = await resp.json();
+  } catch {
+    return { ok: false, motivo: 'CEP_API_INDISPONIVEL' };
+  }
+  if (!data || data.erro) {
+    return { ok: false, motivo: 'CEP_NAO_ENCONTRADO' };
+  }
+  const uf = data.uf || '';
+  return {
+    ok: true,
+    endereco: {
+      cep,
+      logradouro: data.logradouro || '',
+      bairro: data.bairro || '',
+      cidade: data.localidade || '',
+      uf,
+      estado: UF_PARA_ESTADO[uf] || uf
+    }
+  };
+}
+// --- fim das funções auxiliares novas ---
+
+export async function buscarClientePorDocumento(db: D1Database, documentoLimpo: string): Promise<Cliente | null> {
+  if (!documentoLimpo) return null;
+  return await db.prepare(`
+    SELECT * FROM clientes WHERE cpf = ? OR cnpj = ? OR documento = ? LIMIT 1
+  `).bind(documentoLimpo, documentoLimpo, documentoLimpo).first<Cliente>();
+}
+
 export async function buscarClientePorId(db: D1Database, id: number): Promise<Cliente | null> {
   return await db.prepare('SELECT * FROM clientes WHERE id = ? LIMIT 1').bind(id).first<Cliente>();
 }
@@ -798,11 +917,34 @@ export async function salvarOuAtualizarCliente(
     nome: string;
     telefone: string;
     endereco?: string;
+    tipo_pessoa?: string;
+    razao_social?: string;
+    nome_fantasia?: string;
+    documento?: string;
+    cpf?: string;
+    cnpj?: string;
+    data_nascimento?: string;
+    email?: string;
+    cep?: string;
+    logradouro?: string;
+    numero?: string;
+    complemento?: string;
+    bairro?: string;
+    cidade?: string;
+    estado?: string;
+    uf?: string;
+    edificio?: string;
+    apartamento?: string;
+    bloco?: string;
   }
 ): Promise<{ cliente: Cliente; criado: boolean; atualizado: boolean }> {
   const telLimpo = limparTelefone(dados.telefone);
   const sufixo8 = extrairSufixo8(dados.telefone);
-  const endereco = dados.endereco || '';
+  const cpfLimpo = (dados.cpf || '').replace(/\D/g, '');
+  const cnpjLimpo = (dados.cnpj || '').replace(/\D/g, '');
+  const documentoLimpo = (dados.documento || '').replace(/\D/g, '') || cpfLimpo || cnpjLimpo;
+  const cepLimpo = (dados.cep || '').replace(/\D/g, '');
+  const enderecoFinal = dados.endereco && dados.endereco.trim() ? dados.endereco.trim() : montarEnderecoCompleto({ ...dados, cep: cepLimpo });
 
   let existente: Cliente | null = null;
   if (dados.id) {
@@ -811,13 +953,58 @@ export async function salvarOuAtualizarCliente(
   if (!existente && sufixo8) {
     existente = await buscarClientePorTelefone(db, dados.telefone);
   }
+  if (!existente && documentoLimpo) {
+    existente = await buscarClientePorDocumento(db, documentoLimpo);
+  }
+
+  const manter = (novo: any, atual: any) => {
+    const n = novo === undefined || novo === null ? '' : String(novo).trim();
+    return n !== '' ? n : (atual || '');
+  };
 
   if (existente) {
+    const campos = {
+      nome: manter(dados.nome, existente.nome),
+      telefone: dados.telefone ? dados.telefone.trim() : existente.telefone,
+      telefone_clean: telLimpo || existente.telefone_clean,
+      telefone_sufixo8: sufixo8 || existente.telefone_sufixo8,
+      endereco: manter(enderecoFinal, existente.endereco),
+      tipo_pessoa: manter(dados.tipo_pessoa, existente.tipo_pessoa),
+      razao_social: manter(dados.razao_social, existente.razao_social),
+      nome_fantasia: manter(dados.nome_fantasia, existente.nome_fantasia),
+      documento: manter(documentoLimpo, existente.documento),
+      cpf: manter(cpfLimpo, existente.cpf),
+      cnpj: manter(cnpjLimpo, existente.cnpj),
+      data_nascimento: manter(dados.data_nascimento, existente.data_nascimento),
+      email: manter(dados.email, existente.email),
+      cep: manter(cepLimpo, existente.cep),
+      logradouro: manter(dados.logradouro, existente.logradouro),
+      numero: manter(dados.numero, existente.numero),
+      complemento: manter(dados.complemento, existente.complemento),
+      bairro: manter(dados.bairro, existente.bairro),
+      cidade: manter(dados.cidade, existente.cidade),
+      estado: manter(dados.estado, existente.estado),
+      uf: manter(dados.uf, existente.uf),
+      edificio: manter(dados.edificio, existente.edificio),
+      apartamento: manter(dados.apartamento, existente.apartamento),
+      bloco: manter(dados.bloco, existente.bloco)
+    };
+
     await db.prepare(`
-      UPDATE clientes 
-      SET nome = ?, telefone = ?, telefone_clean = ?, telefone_sufixo8 = ?, endereco = ?, atualizado_em = datetime('now', 'localtime')
+      UPDATE clientes SET
+        nome = ?, telefone = ?, telefone_clean = ?, telefone_sufixo8 = ?, endereco = ?,
+        tipo_pessoa = ?, razao_social = ?, nome_fantasia = ?, documento = ?, cpf = ?, cnpj = ?,
+        data_nascimento = ?, email = ?, cep = ?, logradouro = ?, numero = ?, complemento = ?,
+        bairro = ?, cidade = ?, estado = ?, uf = ?, edificio = ?, apartamento = ?, bloco = ?,
+        atualizado_em = datetime('now', 'localtime')
       WHERE id = ?
-    `).bind(dados.nome.trim(), dados.telefone.trim(), telLimpo, sufixo8, endereco.trim(), existente.id).run();
+    `).bind(
+      campos.nome, campos.telefone, campos.telefone_clean, campos.telefone_sufixo8, campos.endereco,
+      campos.tipo_pessoa, campos.razao_social, campos.nome_fantasia, campos.documento, campos.cpf, campos.cnpj,
+      campos.data_nascimento, campos.email, campos.cep, campos.logradouro, campos.numero, campos.complemento,
+      campos.bairro, campos.cidade, campos.estado, campos.uf, campos.edificio, campos.apartamento, campos.bloco,
+      existente.id
+    ).run();
 
     const atualizado = await db.prepare('SELECT * FROM clientes WHERE id = ? LIMIT 1').bind(existente.id).first<Cliente>();
     return { cliente: atualizado!, criado: false, atualizado: true };
@@ -829,9 +1016,19 @@ export async function salvarOuAtualizarCliente(
     }
 
     await db.prepare(`
-      INSERT INTO clientes (id, nome, telefone, telefone_clean, telefone_sufixo8, endereco, criado_em, atualizado_em)
-      VALUES (?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
-    `).bind(novoId, dados.nome.trim(), dados.telefone.trim(), telLimpo, sufixo8, endereco.trim()).run();
+      INSERT INTO clientes (
+        id, nome, telefone, telefone_clean, telefone_sufixo8, endereco,
+        tipo_pessoa, razao_social, nome_fantasia, documento, cpf, cnpj,
+        data_nascimento, email, cep, logradouro, numero, complemento,
+        bairro, cidade, estado, uf, edificio, apartamento, bloco,
+        criado_em, atualizado_em
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'), datetime('now','localtime'))
+    `).bind(
+      novoId, dados.nome.trim(), dados.telefone.trim(), telLimpo, sufixo8, enderecoFinal,
+      dados.tipo_pessoa || '', dados.razao_social || '', dados.nome_fantasia || '', documentoLimpo, cpfLimpo, cnpjLimpo,
+      dados.data_nascimento || '', dados.email || '', cepLimpo, dados.logradouro || '', dados.numero || '', dados.complemento || '',
+      dados.bairro || '', dados.cidade || '', dados.estado || '', dados.uf || '', dados.edificio || '', dados.apartamento || '', dados.bloco || ''
+    ).run();
 
     const criado = await db.prepare('SELECT * FROM clientes WHERE id = ? LIMIT 1').bind(novoId).first<Cliente>();
     return { cliente: criado!, criado: true, atualizado: false };
@@ -842,4 +1039,5 @@ export async function excluirCliente(db: D1Database, id: number): Promise<boolea
   const res = await db.prepare('DELETE FROM clientes WHERE id = ?').bind(id).run();
   return (res.meta?.changes || 0) > 0;
 }
+
 
