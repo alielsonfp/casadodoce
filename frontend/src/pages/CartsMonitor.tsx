@@ -1,24 +1,41 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../services/api';
-import { Cart } from '../types';
+import { Cart, CartItem, Product } from '../types';
 import { StatusBadge } from '../components/StatusBadge';
 import {
+  AlertCircle,
+  AlertTriangle,
+  Calendar,
+  Check,
+  CheckCircle,
   Clock,
   ExternalLink,
+  MapPin,
   MessageSquare,
+  Minus,
   Phone,
+  Plus,
   RefreshCw,
+  Search,
   ShoppingBag,
   ShoppingCart,
+  Store,
   Trash2,
-  User
+  User,
+  X
 } from 'lucide-react';
 
 export const CartsMonitor: React.FC = () => {
   const queryClient = useQueryClient();
   const [statusFiltro, setStatusFiltro] = useState('todos');
+  const [buscaTexto, setBuscaTexto] = useState('');
 
+  // Estado do Modal de Fechamento Manual
+  const [carrinhoSelecionado, setCarrinhoSelecionado] = useState<Cart | null>(null);
+  const [modalFecharAberto, setModalFecharAberto] = useState(false);
+
+  // Queries
   const { data, isLoading, isFetching } = useQuery({
     queryKey: ['carrinhos', statusFiltro],
     queryFn: () => api.getCarts(statusFiltro),
@@ -33,6 +50,22 @@ export const CartsMonitor: React.FC = () => {
   });
 
   const carrinhos = data?.carrinhos || [];
+
+  // Filtragem local por texto (telefone, nome do cliente ou chave/conversationId)
+  const carrinhosFiltrados = carrinhos.filter(cart => {
+    if (!buscaTexto.trim()) return true;
+    const termo = buscaTexto.toLowerCase().trim();
+    const chave = (cart.chave || '').toLowerCase();
+    const cliente = (cart.cliente || '').toLowerCase();
+    const fone = (cart.telefone || '').replace(/\D/g, '');
+    const conversationId = (cart.conversation_id || '').toLowerCase();
+    return (
+      chave.includes(termo) ||
+      cliente.includes(termo) ||
+      fone.includes(termo) ||
+      conversationId.includes(termo)
+    );
+  });
 
   const handleRecoverWhatsApp = (carrinho: Cart) => {
     let fone = (carrinho.telefone || '').replace(/\D/g, '');
@@ -54,9 +87,14 @@ export const CartsMonitor: React.FC = () => {
     window.open(url, '_blank');
   };
 
+  const handleAbrirFecharPedido = (carrinho: Cart) => {
+    setCarrinhoSelecionado(carrinho);
+    setModalFecharAberto(true);
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header com Filtros e Contador */}
+      {/* Header com Filtros, Busca e Contador */}
       <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 shadow-md flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500/20 to-vinho/30 border border-amber-500/30 flex items-center justify-center text-amber-300">
@@ -65,17 +103,28 @@ export const CartsMonitor: React.FC = () => {
           <div>
             <h3 className="text-sm font-bold text-white">Monitor de Conversas e Carrinhos</h3>
             <p className="text-xs text-slate-400">
-              {carrinhos.length} {carrinhos.length === 1 ? 'conversa rastreada' : 'conversas rastreadas'} no Chatvolt
+              {carrinhosFiltrados.length} {carrinhosFiltrados.length === 1 ? 'conversa listada' : 'conversas listadas'} no Chatvolt
             </p>
           </div>
         </div>
 
-        {/* Filtros de Status */}
-        <div className="flex items-center gap-2">
+        {/* Busca e Filtros de Status */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={buscaTexto}
+              onChange={e => setBuscaTexto(e.target.value)}
+              placeholder="Buscar por telefone, nome ou ID..."
+              className="pl-9 pr-3 py-2 bg-slate-950 border border-slate-700/80 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400 w-56 sm:w-64 transition"
+            />
+          </div>
+
           <select
             value={statusFiltro}
             onChange={e => setStatusFiltro(e.target.value)}
-            className="px-3.5 py-2 bg-slate-950 border border-slate-700/80 rounded-xl text-xs text-white focus:outline-none focus:border-dourado"
+            className="px-3.5 py-2 bg-slate-950 border border-slate-700/80 rounded-xl text-xs text-white focus:outline-none focus:border-amber-400 cursor-pointer"
           >
             <option value="todos">Todos os Carrinhos</option>
             <option value="aberto">Em Aberto (Ativos)</option>
@@ -86,17 +135,19 @@ export const CartsMonitor: React.FC = () => {
       </div>
 
       {/* Grid de Carrinhos */}
-      {carrinhos.length === 0 ? (
+      {carrinhosFiltrados.length === 0 ? (
         <div className="p-12 text-center rounded-2xl bg-slate-900/40 border border-slate-800">
           <ShoppingBag className="w-12 h-12 mx-auto text-slate-600 mb-3" />
-          <h4 className="text-sm font-semibold text-slate-300">Nenhum carrinho registrado no momento</h4>
+          <h4 className="text-sm font-semibold text-slate-300">Nenhum carrinho encontrado</h4>
           <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-            Assim que clientes adicionarem itens pelo bot do WhatsApp/Chatvolt, as conversas serão listadas aqui em tempo real.
+            {buscaTexto
+              ? 'Nenhum resultado corresponde à sua pesquisa. Tente outro termo ou limpe o filtro.'
+              : 'Assim que clientes adicionarem itens pelo bot do WhatsApp/Chatvolt, as conversas serão listadas aqui em tempo real.'}
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {carrinhos.map(cart => {
+          {carrinhosFiltrados.map(cart => {
             let itensList: any[] = [];
             try {
               itensList = JSON.parse(cart.itens_json || '[]');
@@ -105,13 +156,13 @@ export const CartsMonitor: React.FC = () => {
             return (
               <div
                 key={cart.chave}
-                className="glass-panel rounded-2xl p-5 border border-slate-700/80 hover:border-amber-500/40 transition-all flex flex-col justify-between space-y-4 shadow-lg"
+                className="glass-panel rounded-2xl p-5 border border-slate-700/80 hover:border-amber-500/40 transition-all flex flex-col justify-between space-y-4 shadow-lg bg-slate-900/70"
               >
                 {/* Header do Card */}
                 <div>
                   <div className="flex items-start justify-between gap-2 mb-2">
                     <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-slate-300 font-bold text-xs">
+                      <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-amber-400 font-bold text-xs border border-slate-700">
                         {cart.cliente ? cart.cliente.charAt(0).toUpperCase() : 'C'}
                       </div>
                       <div>
@@ -127,18 +178,30 @@ export const CartsMonitor: React.FC = () => {
                   </div>
 
                   {/* Detalhes da Encomenda */}
-                  {(cart.retirada_ou_entrega || cart.loja) && (
-                    <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800/80 text-[11px] text-slate-400 mb-3">
-                      <span className="font-semibold text-slate-300">{cart.retirada_ou_entrega || 'Retirada'}</span>
-                      {cart.loja && ` • ${cart.loja}`}
-                      {cart.data_encomenda && ` • Para ${cart.data_encomenda}`}
+                  {(cart.retirada_ou_entrega || cart.loja || cart.data_encomenda) && (
+                    <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800/80 text-[11px] text-slate-400 mb-3 space-y-0.5">
+                      <div className="flex items-center gap-1.5 text-slate-300 font-medium">
+                        {cart.retirada_ou_entrega === 'Entrega' ? (
+                          <MapPin className="w-3.5 h-3.5 text-amber-400" />
+                        ) : (
+                          <Store className="w-3.5 h-3.5 text-amber-400" />
+                        )}
+                        <span>{cart.retirada_ou_entrega || 'Retirada'}</span>
+                        {cart.loja && <span>• {cart.loja}</span>}
+                      </div>
+                      {cart.data_encomenda && (
+                        <div className="flex items-center gap-1.5 text-slate-400 text-[10px]">
+                          <Calendar className="w-3 h-3 text-slate-500" />
+                          <span>Para: {cart.data_encomenda}</span>
+                        </div>
+                      )}
                     </div>
                   )}
 
                   {/* Itens do Carrinho */}
                   <div className="space-y-1.5 pt-1">
-                    <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                      Itens Adicionados:
+                    <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex justify-between items-center">
+                      <span>Itens ({itensList.length}):</span>
                     </div>
                     {itensList.length === 0 ? (
                       <div className="text-xs text-slate-500 italic">Carrinho vazio</div>
@@ -152,7 +215,7 @@ export const CartsMonitor: React.FC = () => {
                             <span className="text-slate-200 truncate mr-2">
                               {item.quantidade}x {item.nome} {item.tamanho ? `(${item.tamanho})` : ''}
                             </span>
-                            <span className="font-mono text-dourado-light whitespace-nowrap">
+                            <span className="font-mono text-amber-300 whitespace-nowrap">
                               R$ {(item.subtotal || 0).toFixed(2)}
                             </span>
                           </div>
@@ -174,26 +237,41 @@ export const CartsMonitor: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    {/* Botão de Recuperar no WhatsApp */}
+                  <div className="flex flex-col gap-2">
+                    {/* Botão de Fechamento Manual pelo Atendente */}
                     <button
-                      onClick={() => handleRecoverWhatsApp(cart)}
-                      disabled={!cart.telefone}
-                      className="flex-1 py-2 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-30"
+                      onClick={() => handleAbrirFecharPedido(cart)}
+                      className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-vinho to-amber-700 hover:from-vinho-light hover:to-amber-600 text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-md transition-all active:scale-[0.98]"
                     >
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      <span>Recuperar via WhatsApp</span>
-                      <ExternalLink className="w-3 h-3 opacity-70" />
+                      <CheckCircle className="w-4 h-4 text-amber-300" />
+                      <span>Analisar e Fechar Pedido</span>
                     </button>
 
-                    {/* Descartar Carrinho */}
-                    <button
-                      onClick={() => deleteCartMutation.mutate(cart.chave)}
-                      title="Remover carrinho"
-                      className="p-2 rounded-xl bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 border border-slate-700 hover:border-rose-500/30 transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {/* Botão de Recuperar no WhatsApp */}
+                      <button
+                        onClick={() => handleRecoverWhatsApp(cart)}
+                        disabled={!cart.telefone}
+                        className="flex-1 py-1.5 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 text-xs font-medium flex items-center justify-center gap-1.5 transition-all disabled:opacity-30"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Recuperar via WhatsApp</span>
+                        <ExternalLink className="w-3 h-3 opacity-70" />
+                      </button>
+
+                      {/* Descartar Carrinho */}
+                      <button
+                        onClick={() => {
+                          if (confirm(`Deseja remover este carrinho do monitor? (${cart.cliente || cart.chave})`)) {
+                            deleteCartMutation.mutate(cart.chave);
+                          }
+                        }}
+                        title="Remover carrinho"
+                        className="p-2 rounded-xl bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 border border-slate-700 hover:border-rose-500/30 transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -201,6 +279,613 @@ export const CartsMonitor: React.FC = () => {
           })}
         </div>
       )}
+
+      {/* Modal de Análise e Fechamento Manual */}
+      {modalFecharAberto && carrinhoSelecionado && (
+        <ModalFecharCarrinho
+          cart={carrinhoSelecionado}
+          onClose={() => {
+            setModalFecharAberto(false);
+            setCarrinhoSelecionado(null);
+          }}
+          onSuccess={() => {
+            queryClient.invalidateQueries({ queryKey: ['carrinhos'] });
+            queryClient.invalidateQueries({ queryKey: ['pedidos'] });
+            setModalFecharAberto(false);
+            setCarrinhoSelecionado(null);
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+// =========================================================================
+// SUBCOMPONENTE: MODAL DE ANÁLISE E FECHAMENTO MANUAL DE CARRINHO
+// =========================================================================
+interface ModalFecharCarrinhoProps {
+  cart: Cart;
+  onClose: () => void;
+  onSuccess: () => void;
+}
+
+const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose, onSuccess }) => {
+  // Itens em edição
+  const [itens, setItens] = useState<CartItem[]>(() => {
+    try {
+      return JSON.parse(cart.itens_json || '[]');
+    } catch {
+      return [];
+    }
+  });
+
+  // Dados logísticos
+  const [cliente, setCliente] = useState(cart.cliente || '');
+  const [telefone, setTelefone] = useState(cart.telefone || '');
+  const [retiradaOuEntrega, setRetiradaOuEntrega] = useState(cart.retirada_ou_entrega || 'Retirada');
+  const [loja, setLoja] = useState(cart.loja || 'Loja Centro');
+  const [endereco, setEndereco] = useState(cart.endereco || '');
+  const [cep, setCep] = useState('');
+  const [dataEncomenda, setDataEncomenda] = useState(cart.data_encomenda || '');
+  const [periodoEntrega, setPeriodoEntrega] = useState('Tarde');
+  const [horarioEntrega, setHorarioEntrega] = useState('');
+  const [observacoes, setObservacoes] = useState('');
+
+  // Exceção
+  const [aprovacaoExcecao, setAprovacaoExcecao] = useState(false);
+  const [motivoExcecao, setMotivoExcecao] = useState('');
+
+  // Busca e adição de novos produtos
+  const [buscaProduto, setBuscaProduto] = useState('');
+  const [produtosSugestoes, setProdutosSugestoes] = useState<Product[]>([]);
+  const [buscandoProdutos, setBuscandoProdutos] = useState(false);
+
+  // Estados de submissão
+  const [salvando, setSalvando] = useState(false);
+  const [erroMsg, setErroMsg] = useState('');
+  const [avisoHorario, setAvisoHorario] = useState('');
+
+  // Recálculo do Total
+  const totalFinal = itens.reduce((sum, item) => {
+    const qtd = Number(item.quantidade) || 0;
+    const preco = item.preco_numerico !== undefined ? item.preco_numerico : parseFloat(String(item.preco).replace(/[^\d.,]/g, '').replace(',', '.')) || 0;
+    return sum + (qtd * preco);
+  }, 0);
+
+  // Alteração de Quantidade (suporte a decimais/kg)
+  const handleAlterarQuantidade = (index: number, novaQtdStr: string) => {
+    const limpo = novaQtdStr.replace(',', '.');
+    const valor = parseFloat(limpo);
+    const novas = [...itens];
+    if (isNaN(valor) || valor <= 0) {
+      novas[index].quantidade = 0;
+      novas[index].subtotal = 0;
+    } else {
+      novas[index].quantidade = valor;
+      const preco = novas[index].preco_numerico || parseFloat(String(novas[index].preco).replace(/[^\d.,]/g, '').replace(',', '.')) || 0;
+      novas[index].subtotal = Math.round(valor * preco * 100) / 100;
+    }
+    setItens(novas);
+  };
+
+  const handleRemoverItem = (index: number) => {
+    setItens(itens.filter((_, idx) => idx !== index));
+  };
+
+  // Busca de produtos para adicionar ao carrinho
+  const handleBuscarProdutos = async (termo: string) => {
+    setBuscaProduto(termo);
+    if (termo.trim().length < 2) {
+      setProdutosSugestoes([]);
+      return;
+    }
+    setBuscandoProdutos(true);
+    try {
+      const res = await api.getProducts({ termo: termo.trim(), canal: 'Cliente', limite: 8 });
+      setProdutosSugestoes(res.produtos || []);
+    } catch {
+      setProdutosSugestoes([]);
+    } finally {
+      setBuscandoProdutos(false);
+    }
+  };
+
+  const handleAdicionarProduto = (prod: Product) => {
+    const novoItem: CartItem = {
+      produto_id: prod.id,
+      nome: prod.nome,
+      tamanho: prod.tamanho || '',
+      preco: prod.preco,
+      preco_numerico: prod.preco_numerico,
+      quantidade: 1,
+      subtotal: prod.preco_numerico || 0
+    };
+    setItens([...itens, novoItem]);
+    setBuscaProduto('');
+    setProdutosSugestoes([]);
+  };
+
+  // Busca de CEP para preenchimento de endereço
+  const handleConsultarCep = async () => {
+    if (!cep.trim()) return;
+    try {
+      const res = await api.lookupCep(cep);
+      if (res.ok && res.endereco) {
+        const e = res.endereco;
+        const enderecoAuto = `${e.logradouro}, - ${e.bairro}, ${e.cidade}/${e.uf} - CEP ${e.cep}`;
+        setEndereco(enderecoAuto);
+      } else {
+        alert(res.motivo || 'CEP não encontrado.');
+      }
+    } catch {
+      alert('Erro ao consultar CEP.');
+    }
+  };
+
+  // Submissão do Fechamento
+  const handleConfirmarFechamento = async () => {
+    setErroMsg('');
+    setAvisoHorario('');
+
+    const itensValidos = itens.filter(i => (Number(i.quantidade) || 0) > 0);
+    if (itensValidos.length === 0) {
+      setErroMsg('O pedido precisa ter pelo menos um item com quantidade válida.');
+      return;
+    }
+
+    if (aprovacaoExcecao && motivoExcecao.trim().length < 10) {
+      setErroMsg('A justificativa da aprovação de exceção é obrigatória e deve ter pelo menos 10 caracteres.');
+      return;
+    }
+
+    setSalvando(true);
+    try {
+      const payload = {
+        cliente,
+        telefone,
+        itens: itensValidos,
+        retirada_ou_entrega: retiradaOuEntrega,
+        loja: retiradaOuEntrega === 'Retirada' ? loja : '',
+        endereco: retiradaOuEntrega === 'Entrega' ? endereco : '',
+        data_encomenda: dataEncomenda,
+        periodo_entrega: periodoEntrega,
+        horario_entrega: horarioEntrega,
+        observacoes,
+        aprovacao_excecao: aprovacaoExcecao,
+        motivo_excecao: motivoExcecao
+      };
+
+      const res = await api.closeCartManually(cart.chave, payload);
+      alert(`✅ Pedido ${res.id_pedido} gerado com sucesso!`);
+      onSuccess();
+    } catch (err: any) {
+      const msg = err.message || 'Erro ao fechar pedido.';
+      setErroMsg(msg);
+      // Se for violação de horário, ativa a opção de exceção para o atendente
+      if (msg.toLowerCase().includes('horário') || msg.toLowerCase().includes('antecedência') || msg.toLowerCase().includes('domingo') || msg.toLowerCase().includes('fechada')) {
+        setAvisoHorario(msg);
+        setAprovacaoExcecao(true);
+      }
+    } finally {
+      setSalvando(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-200">
+        {/* Header */}
+        <div className="p-4 sm:p-5 border-b border-slate-800 bg-slate-950/80 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-vinho/30 border border-vinho/50 flex items-center justify-center text-amber-300">
+              <CheckCircle className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-white">Analisar e Fechar Pedido</h3>
+              <p className="text-xs text-slate-400">
+                Carrinho: <span className="font-mono text-amber-300">{cart.chave}</span>
+                {cart.conversation_id && ` • ID: ${cart.conversation_id}`}
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Corpo com Scroll */}
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-6 flex-1 text-xs sm:text-sm">
+          {/* Mensagens de Erro e Alerta */}
+          {erroMsg && (
+            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+              <div className="flex-1">
+                <span className="font-semibold">Atenção: </span>
+                {erroMsg}
+              </div>
+            </div>
+          )}
+
+          {avisoHorario && (
+            <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+              <div className="flex-1">
+                <span className="font-semibold">Regra de Horário / Antecedência: </span>
+                {avisoHorario}
+                <div className="mt-1 text-slate-300">
+                  Para prosseguir fora do horário padrão, preencha o motivo na seção de <b>Aprovação de Exceção</b> abaixo.
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Dados do Cliente */}
+          <div className="bg-slate-950/50 p-4 rounded-xl border border-slate-800 space-y-3">
+            <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+              <User className="w-4 h-4 text-amber-400" />
+              Dados do Cliente
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Nome do Cliente</label>
+                <input
+                  type="text"
+                  value={cliente}
+                  onChange={e => setCliente(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                  placeholder="Nome do cliente"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Telefone / WhatsApp</label>
+                <input
+                  type="text"
+                  value={telefone}
+                  onChange={e => setTelefone(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                  placeholder="(48) 99999-9999"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Revisão de Itens e Quantidades */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+                <ShoppingBag className="w-4 h-4 text-amber-400" />
+                Itens do Pedido (Edição de Quantidade / Decimais em kg)
+              </h4>
+              <span className="text-xs text-amber-400 font-semibold">
+                Total: R$ {totalFinal.toFixed(2)}
+              </span>
+            </div>
+
+            {/* Tabela de Itens */}
+            <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="py-2.5 px-3">Produto</th>
+                    <th className="py-2.5 px-3">Tamanho</th>
+                    <th className="py-2.5 px-3 w-28 text-center">Quantidade</th>
+                    <th className="py-2.5 px-3 text-right">Preço Unit.</th>
+                    <th className="py-2.5 px-3 text-right">Subtotal</th>
+                    <th className="py-2.5 px-2 text-center w-10">Remover</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {itens.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-500 italic">
+                        Nenhum item no carrinho. Adicione produtos abaixo.
+                      </td>
+                    </tr>
+                  ) : (
+                    itens.map((item, idx) => (
+                      <tr key={idx} className="hover:bg-slate-800/30">
+                        <td className="py-2 px-3 font-medium text-white">{item.nome}</td>
+                        <td className="py-2 px-3 text-slate-400">{item.tamanho || '-'}</td>
+                        <td className="py-2 px-3 text-center">
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0.1"
+                            value={item.quantidade}
+                            onChange={e => handleAlterarQuantidade(idx, e.target.value)}
+                            className="w-20 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-center text-white font-mono text-xs focus:outline-none focus:border-amber-400"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right text-slate-400 font-mono">
+                          R$ {(item.preco_numerico || 0).toFixed(2)}
+                        </td>
+                        <td className="py-2 px-3 text-right text-amber-300 font-mono font-semibold">
+                          R$ {(item.subtotal || 0).toFixed(2)}
+                        </td>
+                        <td className="py-2 px-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoverItem(idx)}
+                            className="p-1 rounded text-slate-400 hover:text-rose-400 transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Adicionar Produto do Catálogo */}
+            <div className="relative">
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Adicionar outro produto ao carrinho:
+              </label>
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={buscaProduto}
+                  onChange={e => handleBuscarProdutos(e.target.value)}
+                  placeholder="Pesquise por nome (ex: Torta Alemã, Ninho, Morango...)"
+                  className="w-full pl-9 pr-4 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+                />
+                {buscandoProdutos && (
+                  <RefreshCw className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 animate-spin" />
+                )}
+              </div>
+
+              {/* Sugestões do catálogo */}
+              {produtosSugestoes.length > 0 && (
+                <div className="absolute z-20 left-0 right-0 mt-1 bg-slate-950 border border-slate-700 rounded-xl shadow-xl overflow-hidden max-h-48 overflow-y-auto">
+                  {produtosSugestoes.map(p => (
+                    <div
+                      key={p.id}
+                      onClick={() => handleAdicionarProduto(p)}
+                      className="p-2.5 hover:bg-slate-800/80 cursor-pointer flex items-center justify-between border-b border-slate-800/50 last:border-none text-xs"
+                    >
+                      <div>
+                        <span className="font-semibold text-white">{p.nome}</span>
+                        {p.tamanho && <span className="text-slate-400 ml-1.5">({p.tamanho})</span>}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-amber-300">R$ {p.preco_numerico.toFixed(2)}</span>
+                        <span className="px-1.5 py-0.5 bg-amber-500/20 text-amber-300 text-[10px] rounded">
+                          Adicionar +
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Dados de Entrega / Retirada e Agendamento */}
+          <div className="bg-slate-950/50 p-4 rounded-xl border border-slate-800 space-y-4">
+            <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+              <MapPin className="w-4 h-4 text-amber-400" />
+              Logística e Agendamento da Entrega / Retirada
+            </h4>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Modalidade</label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRetiradaOuEntrega('Retirada')}
+                    className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium border flex items-center justify-center gap-1.5 transition ${
+                      retiradaOuEntrega === 'Retirada'
+                        ? 'bg-vinho/30 border-vinho text-white'
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Store className="w-3.5 h-3.5" />
+                    Retirada na Loja
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRetiradaOuEntrega('Entrega')}
+                    className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium border flex items-center justify-center gap-1.5 transition ${
+                      retiradaOuEntrega === 'Entrega'
+                        ? 'bg-vinho/30 border-vinho text-white'
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    Entrega em Domicílio
+                  </button>
+                </div>
+              </div>
+
+              {retiradaOuEntrega === 'Retirada' ? (
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Loja de Retirada</label>
+                  <select
+                    value={loja}
+                    onChange={e => setLoja(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                  >
+                    <option value="Loja Centro">Loja Centro (Criciúma)</option>
+                    <option value="Loja Próspera">Loja Próspera (Criciúma)</option>
+                    <option value="Loja Içara">Loja Içara</option>
+                  </select>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <div className="w-32">
+                      <label className="block text-[11px] text-slate-400 mb-1">CEP</label>
+                      <input
+                        type="text"
+                        value={cep}
+                        onChange={e => setCep(e.target.value)}
+                        placeholder="88800-000"
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div className="flex items-end">
+                      <button
+                        type="button"
+                        onClick={handleConsultarCep}
+                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 rounded-lg text-xs transition"
+                      >
+                        Buscar CEP
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Endereço Completo</label>
+                    <input
+                      type="text"
+                      value={endereco}
+                      onChange={e => setEndereco(e.target.value)}
+                      placeholder="Rua, número, bairro, cidade..."
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Data e Período */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-800/80">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1 flex items-center gap-1">
+                  <Calendar className="w-3 h-3 text-amber-400" />
+                  Data da Encomenda
+                </label>
+                <input
+                  type="date"
+                  value={dataEncomenda}
+                  onChange={e => setDataEncomenda(e.target.value)}
+                  className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1 flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-amber-400" />
+                  Período
+                </label>
+                <select
+                  value={periodoEntrega}
+                  onChange={e => setPeriodoEntrega(e.target.value)}
+                  className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                >
+                  <option value="Manhã">Manhã (08:00 - 12:00)</option>
+                  <option value="Tarde">Tarde (13:00 - 18:00)</option>
+                  <option value="Comercial">Horário Comercial</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Horário Específico (opcional)</label>
+                <input
+                  type="time"
+                  value={horarioEntrega}
+                  onChange={e => setHorarioEntrega(e.target.value)}
+                  className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Observações do Atendimento / Cozinha</label>
+              <textarea
+                value={observacoes}
+                onChange={e => setObservacoes(e.target.value)}
+                rows={2}
+                placeholder="Ex: Cliente prefere retirar às 11h. Sem embalagem para presente."
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+              />
+            </div>
+          </div>
+
+          {/* Seção de Aprovação de Exceção */}
+          <div className="bg-amber-950/20 border border-amber-500/30 p-4 rounded-xl space-y-3">
+            <div className="flex items-center justify-between">
+              <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold text-amber-200">
+                <input
+                  type="checkbox"
+                  checked={aprovacaoExcecao}
+                  onChange={e => setAprovacaoExcecao(e.target.checked)}
+                  className="w-4 h-4 rounded border-amber-500 text-amber-500 focus:ring-0"
+                />
+                <span>Fechar com aprovação de exceção (Permite contornar regras de horário / antecedência)</span>
+              </label>
+            </div>
+
+            {aprovacaoExcecao && (
+              <div className="space-y-1.5 pt-1">
+                <label className="block text-[11px] text-amber-300 font-medium">
+                  Justificativa / Motivo da Exceção * <span className="text-[10px] text-slate-400">(mínimo de 10 caracteres)</span>
+                </label>
+                <textarea
+                  value={motivoExcecao}
+                  onChange={e => setMotivoExcecao(e.target.value)}
+                  rows={2}
+                  placeholder="Ex: Autorizado pelo gerente Carlos devido a cliente ser parceiro corporativo e retirada já alinhada com a produção."
+                  className="w-full px-3 py-2 bg-slate-950 border border-amber-500/50 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                />
+                <span className="text-[10px] text-slate-400">
+                  {motivoExcecao.trim().length} / 10 caracteres mínimos
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer com Ações */}
+        <div className="p-4 sm:p-5 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={salvando}
+            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition"
+          >
+            Cancelar
+          </button>
+
+          <div className="flex items-center gap-3">
+            <div className="text-right">
+              <div className="text-[10px] text-slate-400">Total a Fechar:</div>
+              <div className="text-base font-bold text-amber-300 font-mono">
+                R$ {totalFinal.toFixed(2)}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleConfirmarFechamento}
+              disabled={salvando || itens.length === 0}
+              className={`px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg transition active:scale-95 text-white ${
+                aprovacaoExcecao
+                  ? 'bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-600 shadow-amber-600/30'
+                  : 'bg-gradient-to-r from-vinho to-vinho-light hover:from-vinho-light hover:to-vinho shadow-vinho/30'
+              } disabled:opacity-50`}
+            >
+              {salvando ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Fechando Pedido...</span>
+                </>
+              ) : (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>{aprovacaoExcecao ? 'Fechar com Aprovação' : 'Fechar Pedido'}</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

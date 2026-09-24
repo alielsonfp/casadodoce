@@ -35,14 +35,17 @@ export interface AuthJWTPayload {
 export interface Produto {
   id: number;
   nome: string;
+  nome_normalizado?: string;
   tamanho: string;
   massa: string;
   recheio: string;
+  recheio_normalizado?: string;
   cobertura: string;
   preco: string;
   preco_numerico: number;
   unidade: string;
   classe: string;
+  classe_normalizada?: string;
   catalogo: string;
   canal: 'Cliente' | 'Revenda';
   sob_consulta: number;

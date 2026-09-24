@@ -143,6 +143,16 @@ export const api = {
     });
   },
 
+  async closeCartManually(chave: string, dados: any): Promise<{ sucesso: boolean; id_pedido: string; pedido: Order }> {
+    return await request<{ sucesso: boolean; id_pedido: string; pedido: Order }>(
+      `/api/admin/carrinhos/${encodeURIComponent(chave)}/fechar`,
+      {
+        method: 'POST',
+        body: JSON.stringify(dados)
+      }
+    );
+  },
+
   // 5. Catálogo de Produtos (858 itens)
   async getProducts(params?: {
     termo?: string;
@@ -174,6 +184,12 @@ export const api = {
       body: JSON.stringify(updates)
     });
     return data.produto;
+  },
+
+  async reindexProducts(): Promise<{ sucesso: boolean; total: number; atualizados: number; mensagem?: string }> {
+    return await request<{ sucesso: boolean; total: number; atualizados: number; mensagem?: string }>('/api/admin/produtos/reindexar', {
+      method: 'POST'
+    });
   },
 
   // 6. Catálogos R2
@@ -256,14 +272,14 @@ export const api = {
     return await request<{ cliente: Customer; pedidos: Order[] }>(`/api/admin/clientes/${id}`);
   },
 
-  async createCustomer(cliente: { nome: string; telefone: string; endereco?: string }): Promise<{ cliente: Customer; criado: boolean }> {
+  async createCustomer(cliente: Partial<Customer>): Promise<{ cliente: Customer; criado: boolean }> {
     return await request<{ sucesso: boolean; cliente: Customer; criado: boolean }>('/api/admin/clientes', {
       method: 'POST',
       body: JSON.stringify(cliente)
     });
   },
 
-  async updateCustomer(id: number, cliente: { nome: string; telefone: string; endereco?: string }): Promise<{ cliente: Customer }> {
+  async updateCustomer(id: number, cliente: Partial<Customer>): Promise<{ cliente: Customer }> {
     return await request<{ sucesso: boolean; cliente: Customer }>(`/api/admin/clientes/${id}`, {
       method: 'PUT',
       body: JSON.stringify(cliente)
@@ -274,6 +290,31 @@ export const api = {
     await request(`/api/admin/clientes/${id}`, {
       method: 'DELETE'
     });
+  },
+
+  async lookupCep(cep: string): Promise<{ ok: boolean; endereco?: any; motivo?: string }> {
+    const limpo = (cep || '').replace(/\D/g, '');
+    if (limpo.length !== 8) return { ok: false, motivo: 'CEP deve ter 8 dígitos.' };
+    try {
+      const res = await fetch(`https://viacep.com.br/ws/${limpo}/json/`);
+      const data = await res.json();
+      if (!res.ok || data.erro) {
+        return { ok: false, motivo: 'CEP não encontrado no ViaCEP.' };
+      }
+      return {
+        ok: true,
+        endereco: {
+          cep: limpo,
+          logradouro: data.logradouro || '',
+          bairro: data.bairro || '',
+          cidade: data.localidade || '',
+          uf: data.uf || '',
+          estado: data.uf || ''
+        }
+      };
+    } catch {
+      return { ok: false, motivo: 'Falha na conexão com o serviço de CEP.' };
+    }
   }
 };
 

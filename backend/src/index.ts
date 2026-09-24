@@ -26,8 +26,10 @@ import {
   buscarUsuarioPorEmail,
   buscarUsuarioPorId,
   criarPedido,
+  criarProduto,
   criarUsuario,
   excluirCliente,
+  reindexarProdutos,
   listarCarrinhos,
   listarCatalogosDB,
   listarClientes,
@@ -338,6 +340,213 @@ app.delete('/api/admin/carrinhos/:chave', authMiddleware, async (c) => {
   return c.json({ sucesso: true, mensagem: `Carrinho ${chave} removido.` });
 });
 
+// Fechamento manual de pedido/carrinho pela equipe
+app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
+  const chave = c.req.param('chave') || '';
+  if (!chave) {
+    return c.json({ sucesso: false, erro: 'Chave do carrinho é obrigatória.' }, 400);
+  }
+
+  const carrinho = await obterCarrinho(c.env.DB, chave);
+  if (!carrinho) {
+    return c.json({ sucesso: false, erro: 'Carrinho não encontrado.' }, 404);
+  }
+
+  const conversationId = carrinho.conversation_id || chave;
+
+  // Garantia de idempotência: se o carrinho já foi convertido ou se já existe pedido para esta conversa
+  const pedidoExistente = await c.env.DB.prepare(
+    'SELECT * FROM pedidos WHERE conversation_id = ? OR id_pedido = ? LIMIT 1'
+  ).bind(conversationId, chave).first<Pedido>();
+
+  if (carrinho.status === 'convertido' && pedidoExistente) {
+    return c.json({
+      sucesso: true,
+      mensagem: 'Este carrinho já foi fechado e convertido anteriormente.',
+      pedido: pedidoExistente,
+      ja_convertido: true
+    });
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const user = c.get('user');
+
+  // Itens: usar os enviados no body ou os já salvos no carrinho
+  let itens: any[] = [];
+  if (Array.isArray(body.itens) && body.itens.length > 0) {
+    itens = body.itens;
+  } else if (carrinho.itens_json) {
+    try { itens = JSON.parse(carrinho.itens_json); } catch { itens = []; }
+  }
+
+  if (itens.length === 0) {
+    return c.json({ sucesso: false, erro: 'Não é possível fechar um carrinho sem itens.' }, 400);
+  }
+
+  // Recalcular subtotais e total_final com suporte a quantidades fracionadas (kg)
+  let totalFinal = 0;
+  const itensProcessados = itens.map((item: any) => {
+    const qtdParsed = parseQuantidadeItem(item.quantidade);
+    const qtd = qtdParsed.valida ? qtdParsed.valor : 1;
+    const precoNum = item.preco_numerico !== undefined && !isNaN(Number(item.preco_numerico))
+      ? Number(item.preco_numerico)
+      : parsePreco(item.preco);
+    const subtotal = Math.round(qtd * precoNum * 100) / 100;
+    totalFinal += subtotal;
+
+    return {
+      produto_id: item.produto_id || null,
+      nome: item.nome || 'Produto',
+      tamanho: item.tamanho || '',
+      preco: item.preco || formatarMoeda(precoNum),
+      preco_numerico: precoNum,
+      quantidade: qtd,
+      subtotal,
+      observacao: item.observacao || ''
+    };
+  });
+
+  totalFinal = Math.round(totalFinal * 100) / 100;
+
+  const retiradaOuEntrega = body.retirada_ou_entrega || carrinho.retirada_ou_entrega || 'Retirada';
+  const loja = body.loja || carrinho.loja || (retiradaOuEntrega === 'Retirada' ? 'Loja Centro' : '');
+  const endereco = body.endereco || carrinho.endereco || '';
+  const dataEncomenda = body.data_encomenda || carrinho.data_encomenda || '';
+  const periodoEntrega = body.periodo_entrega || '';
+  const horarioEntrega = body.horario_entrega || '';
+  const observacoes = body.observacoes || '';
+  const aprovacaoExcecao = Boolean(body.aprovacao_excecao);
+  const motivoExcecao = (body.motivo_excecao || '').trim();
+
+  // Validação de horário de funcionamento e antecedência
+  let validacao: { valido: boolean; mensagem?: string } = { valido: true };
+  if (dataEncomenda) {
+    validacao = validarDataHorarioPedido({
+      data_encomenda: dataEncomenda,
+      retirada_ou_entrega: retiradaOuEntrega,
+      periodo_entrega: periodoEntrega,
+      horario_entrega: horarioEntrega || (periodoEntrega === 'Manhã' ? '10:00' : '15:00')
+    });
+  }
+
+  if (!validacao.valido && !aprovacaoExcecao) {
+    return c.json({
+      sucesso: false,
+      erro: validacao.mensagem || 'Horário de entrega inválido conforme as regras da loja.',
+      pode_aprovar_excecao: true,
+      mensagem: `${validacao.mensagem || ''} Você pode fechar com aprovação de exceção justificando o motivo.`
+    }, 400);
+  }
+
+  if (aprovacaoExcecao && motivoExcecao.length < 10) {
+    return c.json({
+      sucesso: false,
+      erro: 'Para fechar com aprovação de exceção, é obrigatório preencher uma justificativa detalhada (mínimo de 10 caracteres).'
+    }, 400);
+  }
+
+  // Criar número único do pedido
+  const idPedido = gerarIdPedido();
+
+  // Montar lista legível de itens
+  const itensLista = itensProcessados.map(i => {
+    const tamStr = i.tamanho ? ` (${i.tamanho})` : '';
+    const obsStr = i.observacao ? ` [Obs: ${i.observacao}]` : '';
+    return `${i.quantidade}x ${i.nome}${tamStr} - R$ ${i.subtotal.toFixed(2)}${obsStr}`;
+  }).join('\n');
+
+  let obsFinal = observacoes;
+  if (aprovacaoExcecao) {
+    const notaExcecao = `[APROVAÇÃO DE EXCEÇÃO por ${user.nome} (${user.perfil}): ${motivoExcecao}]`;
+    obsFinal = obsFinal ? `${obsFinal}\n${notaExcecao}` : notaExcecao;
+  }
+
+  const clienteNome = body.cliente || carrinho.cliente || 'Cliente';
+  const telefone = body.telefone || carrinho.telefone || '';
+
+  // Criar o Pedido no banco
+  const novoPedido: Pedido = {
+    id_pedido: idPedido,
+    conversation_id: conversationId,
+    telefone,
+    cliente: clienteNome,
+    endereco,
+    itens_lista: itensLista,
+    total_final: totalFinal,
+    data_hora: new Date().toISOString(),
+    status: 'Aguardando Pagamento',
+    data_encomenda: dataEncomenda,
+    retirada_ou_entrega: retiradaOuEntrega,
+    periodo_entrega: periodoEntrega,
+    horario_entrega: horarioEntrega,
+    loja,
+    observacoes: obsFinal,
+    criado_por: `Operador: ${user.nome} (${user.id})`
+  };
+
+  await criarPedido(c.env.DB, novoPedido);
+
+  // Atualizar o status do carrinho para 'convertido'
+  await c.env.DB.prepare(`
+    UPDATE carrinhos 
+    SET status = 'convertido',
+        itens_json = ?,
+        total_parcial = ?,
+        ultima_atualizacao = datetime('now', 'localtime')
+    WHERE chave = ?
+  `).bind(JSON.stringify(itensProcessados), totalFinal, chave).run();
+
+  // Atualizar Chatvolt CRM para a etapa de venda fechada ('cmt1oux6g0338bzi7vknnfv00')
+  if (c.env.CHATVOLT_API_KEY && conversationId && conversationId.startsWith('cmu')) {
+    c.executionCtx.waitUntil((async () => {
+      try {
+        await fetch('https://api.chatvolt.ai/crm/step/move', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${c.env.CHATVOLT_API_KEY}`
+          },
+          body: JSON.stringify({
+            conversationId,
+            destStepId: 'cmt1oux6g0338bzi7vknnfv00'
+          })
+        });
+        await fetch('https://api.chatvolt.ai/variables', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${c.env.CHATVOLT_API_KEY}`
+          },
+          body: JSON.stringify({
+            conversationId,
+            varName: 'ultimo_pedido_id',
+            varValue: idPedido
+          })
+        });
+      } catch (e) {
+        console.error('Falha ao atualizar Chatvolt após fechar pedido:', e);
+      }
+    })());
+  }
+
+  // Registrar auditoria
+  await registrarLogAuditoria(
+    c.env.DB,
+    user.id,
+    aprovacaoExcecao ? 'FECHAR_CARRINHO_EXCECAO' : 'FECHAR_CARRINHO_MANUAL',
+    'pedidos',
+    idPedido,
+    `Pedido ${idPedido} fechado manualmente para carrinho ${chave}. Total: R$ ${totalFinal.toFixed(2)}.${aprovacaoExcecao ? ' Motivo de exceção: ' + motivoExcecao : ''}`
+  );
+
+  return c.json({
+    sucesso: true,
+    mensagem: 'Pedido fechado com sucesso!',
+    id_pedido: idPedido,
+    pedido: novoPedido
+  });
+});
+
 // =========================================================================
 // 6. GESTÃO DO CATÁLOGO DE PRODUTOS (858 ITENS)
 // =========================================================================
@@ -423,6 +632,52 @@ app.patch('/api/admin/produtos/:id', authMiddleware, rbacMiddleware(['admin']), 
     mensagem: `Produto "${produtoExistente.nome}" atualizado com sucesso!`,
     produto: atualizado
   });
+});
+
+// Reindexação manual e protegida de produtos existentes com normalização Unicode/NFD
+app.post('/api/admin/produtos/reindexar', authMiddleware, rbacMiddleware(['admin']), async (c) => {
+  try {
+    const res = await reindexarProdutos(c.env.DB);
+    const user = c.get('user');
+    await registrarLogAuditoria(
+      c.env.DB,
+      user.id,
+      'REINDEXAR_PRODUTOS',
+      'produtos',
+      null,
+      `Reindexação executada com sucesso: ${res.atualizados} de ${res.total} produtos normalizados`
+    );
+    return c.json({
+      sucesso: true,
+      mensagem: `Reindexação concluída: ${res.atualizados} produtos normalizados.`,
+      ...res
+    });
+  } catch (err: any) {
+    return c.json({ sucesso: false, erro: err.message || 'Falha ao reindexar produtos.' }, 500);
+  }
+});
+
+// Criar novo produto com preenchimento automático das colunas normalizadas
+app.post('/api/admin/produtos', authMiddleware, rbacMiddleware(['admin']), async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  if (!body.nome || !body.preco) {
+    return c.json({ sucesso: false, erro: 'Nome e preço são obrigatórios para cadastrar um produto.' }, 400);
+  }
+  try {
+    const novoProduto = await criarProduto(c.env.DB, body);
+    const user = c.get('user');
+    await registrarLogAuditoria(
+      c.env.DB,
+      user.id,
+      'CRIAR_PRODUTO',
+      'produtos',
+      String(novoProduto.id),
+      `Produto ${novoProduto.nome} criado via painel administrativo`
+    );
+    return c.json({ sucesso: true, produto: novoProduto }, 201);
+  } catch (err: any) {
+    return c.json({ sucesso: false, erro: err.message || 'Falha ao cadastrar produto.' }, 400);
+  }
 });
 
 // =========================================================================
@@ -727,26 +982,22 @@ app.get('/api/admin/clientes/:id', authMiddleware, async (c) => {
 
 app.post('/api/admin/clientes', authMiddleware, async (c) => {
   const body = await c.req.json().catch(() => ({}));
-  const nome = body.nome || '';
-  const telefone = body.telefone || '';
-  const endereco = body.endereco || '';
+  try {
+    const { cliente, criado, atualizado } = await salvarOuAtualizarCliente(c.env.DB, body);
+    const user = c.get('user');
+    await registrarLogAuditoria(
+      c.env.DB,
+      user.id,
+      criado ? 'CRIAR_CLIENTE' : 'ATUALIZAR_CLIENTE',
+      'clientes',
+      String(cliente.id),
+      `Cliente ${cliente.nome} (${cliente.telefone}) ${criado ? 'cadastrado' : 'atualizado'}`
+    );
 
-  if (!nome || !telefone) {
-    return c.json({ sucesso: false, erro: 'Nome e telefone são obrigatórios.' }, 400);
+    return c.json({ sucesso: true, cliente, criado, atualizado });
+  } catch (err: any) {
+    return c.json({ sucesso: false, erro: err.message || 'Erro ao cadastrar cliente.' }, 400);
   }
-
-  const { cliente, criado, atualizado } = await salvarOuAtualizarCliente(c.env.DB, { nome, telefone, endereco });
-  const user = c.get('user');
-  await registrarLogAuditoria(
-    c.env.DB,
-    user.id,
-    criado ? 'CRIAR_CLIENTE' : 'ATUALIZAR_CLIENTE',
-    'clientes',
-    String(cliente.id),
-    `Cliente ${cliente.nome} (${cliente.telefone}) ${criado ? 'cadastrado' : 'atualizado'}`
-  );
-
-  return c.json({ sucesso: true, cliente, criado, atualizado });
 });
 
 app.put('/api/admin/clientes/:id', authMiddleware, async (c) => {
@@ -754,26 +1005,22 @@ app.put('/api/admin/clientes/:id', authMiddleware, async (c) => {
   if (!id) return c.json({ sucesso: false, erro: 'ID inválido.' }, 400);
 
   const body = await c.req.json().catch(() => ({}));
-  const nome = body.nome || '';
-  const telefone = body.telefone || '';
-  const endereco = body.endereco || '';
+  try {
+    const { cliente, criado, atualizado } = await salvarOuAtualizarCliente(c.env.DB, { ...body, id });
+    const user = c.get('user');
+    await registrarLogAuditoria(
+      c.env.DB,
+      user.id,
+      'EDITAR_CLIENTE',
+      'clientes',
+      String(cliente.id),
+      `Cliente ${cliente.nome} atualizado via painel admin`
+    );
 
-  if (!nome || !telefone) {
-    return c.json({ sucesso: false, erro: 'Nome e telefone são obrigatórios.' }, 400);
+    return c.json({ sucesso: true, cliente, criado, atualizado });
+  } catch (err: any) {
+    return c.json({ sucesso: false, erro: err.message || 'Erro ao atualizar cliente.' }, 400);
   }
-
-  const { cliente } = await salvarOuAtualizarCliente(c.env.DB, { id, nome, telefone, endereco });
-  const user = c.get('user');
-  await registrarLogAuditoria(
-    c.env.DB,
-    user.id,
-    'EDITAR_CLIENTE',
-    'clientes',
-    String(cliente.id),
-    `Cliente ${cliente.nome} atualizado via painel admin`
-  );
-
-  return c.json({ sucesso: true, cliente });
 });
 
 app.delete('/api/admin/clientes/:id', authMiddleware, rbacMiddleware(['admin']), async (c) => {

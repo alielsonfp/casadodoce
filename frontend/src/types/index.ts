@@ -30,6 +30,8 @@ export interface Order {
   status: OrderStatus;
   data_encomenda?: string;
   retirada_ou_entrega?: string;
+  periodo_entrega?: string;
+  horario_entrega?: string;
   loja?: string;
   observacoes?: string;
   criado_por?: string;
@@ -38,14 +40,17 @@ export interface Order {
 export interface Product {
   id: number;
   nome: string;
+  nome_normalizado?: string;
   tamanho: string;
   massa: string;
   recheio: string;
+  recheio_normalizado?: string;
   cobertura: string;
   preco: string;
   preco_numerico: number;
   unidade: string;
   classe: string;
+  classe_normalizada?: string;
   catalogo: string;
   canal: 'Cliente' | 'Revenda';
   sob_consulta: number;
@@ -54,6 +59,7 @@ export interface Product {
 }
 
 export interface CartItem {
+  produto_id?: number | null;
   nome: string;
   tamanho?: string;
   preco: string;
@@ -107,9 +113,28 @@ export interface Customer {
   id: number;
   nome: string;
   telefone: string;
-  telefone_clean: string;
-  telefone_sufixo8: string;
-  endereco: string;
+  telefone_clean?: string;
+  telefone_sufixo8?: string;
+  endereco?: string;
+  tipo_pessoa?: 'PF' | 'PJ' | string;
+  razao_social?: string;
+  nome_fantasia?: string;
+  documento?: string;
+  cpf?: string;
+  cnpj?: string;
+  data_nascimento?: string;
+  email?: string;
+  cep?: string;
+  logradouro?: string;
+  numero?: string;
+  complemento?: string;
+  bairro?: string;
+  cidade?: string;
+  estado?: string;
+  uf?: string;
+  edificio?: string;
+  apartamento?: string;
+  bloco?: string;
   criado_em?: string;
   atualizado_em?: string;
   total_pedidos?: number;

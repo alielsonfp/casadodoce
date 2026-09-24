@@ -220,66 +220,70 @@ export async function buscarProdutos(
 
   if (filtros.termo) {
     const termoTratado = sanitizarTermoBusca(filtros.termo);
+    const termoNorm = normalizeText(filtros.termo);
     const palavras = termoTratado
       .split(/\s+/)
       .map(p => p.trim())
       .filter(p => p.length > 0 && !STOP_WORDS.has(p));
 
     if (palavras.length === 0) {
-      const limpo = normalizeText(filtros.termo);
-      whereClauses.push('(LOWER(nome) LIKE ? OR LOWER(classe) LIKE ? OR LOWER(recheio) LIKE ?)');
-      params.push(`%${limpo}%`, `%${limpo}%`, `%${limpo}%`);
+      whereClauses.push('(nome_normalizado LIKE ? OR LOWER(nome) LIKE ? OR classe_normalizada LIKE ? OR recheio_normalizado LIKE ?)');
+      params.push(`%${termoNorm}%`, `%${termoNorm}%`, `%${termoNorm}%`, `%${termoNorm}%`);
+
+      orderByRelevance = `
+        ORDER BY 
+          (CASE 
+            WHEN nome_normalizado = ? THEN 0
+            WHEN nome_normalizado LIKE ? || '%' THEN 1
+            WHEN nome_normalizado LIKE '%' || ? || '%' THEN 2
+            WHEN recheio_normalizado LIKE '%' || ? || '%' THEN 3
+            ELSE 4 
+          END) ASC,
+          catalogo ASC, classe ASC, nome ASC, tamanho ASC
+      `;
+      orderParams.push(termoNorm, termoNorm, termoNorm, termoNorm);
     } else {
       for (const palavra of palavras) {
         const variantes = gerarVariantesToken(palavra);
         const orClauses: string[] = [];
         for (const v of variantes) {
-          orClauses.push('LOWER(nome) LIKE ? OR LOWER(recheio) LIKE ? OR LOWER(classe) LIKE ?');
-          params.push(`%${v}%`, `%${v}%`, `%${v}%`);
+          orClauses.push('nome_normalizado LIKE ? OR LOWER(nome) LIKE ? OR recheio_normalizado LIKE ? OR classe_normalizada LIKE ?');
+          params.push(`%${v}%`, `%${v}%`, `%${v}%`, `%${v}%`);
         }
         whereClauses.push(`(${orClauses.join(' OR ')})`);
       }
 
-      // Relevância: priorizar itens cujo nome contém a busca ou palavras-chave com acentos/variantes
-      const primeiroToken = palavras[0];
-      const variantesPrimeiro = gerarVariantesToken(primeiroToken);
-      const orPrimeiro = variantesPrimeiro.map(() => 'LOWER(nome) LIKE ?').join(' OR ');
+      // Relevância: priorizar exato > prefixo > frase contida > todas as palavras > recheio
+      const condicoesPalavras = palavras.map(p => {
+        const vars = gerarVariantesToken(p);
+        return `(${vars.map(() => '(nome_normalizado LIKE ? OR LOWER(nome) LIKE ?)').join(' OR ')})`;
+      }).join(' AND ');
 
-      let condicaoComposta = orPrimeiro;
-      let paramsComposta = variantesPrimeiro.map(v => `%${v}%`);
-
-      if (palavras.length > 1) {
-        const condicoesPalavras = palavras.map(p => {
-          const vars = gerarVariantesToken(p);
-          return `(${vars.map(() => 'LOWER(nome) LIKE ?').join(' OR ')})`;
-        }).join(' AND ');
-
-        const paramsPalavras: string[] = [];
-        for (const p of palavras) {
-          const vars = gerarVariantesToken(p);
-          paramsPalavras.push(...vars.map(v => `%${v}%`));
-        }
-
-        condicaoComposta = `${condicoesPalavras} OR (${orPrimeiro})`;
-        paramsComposta = [...paramsPalavras, ...variantesPrimeiro.map(v => `%${v}%`)];
+      const paramsPalavras: string[] = [];
+      for (const p of palavras) {
+        const vars = gerarVariantesToken(p);
+        paramsPalavras.push(...vars.flatMap(v => [`%${v}%`, `%${v}%`]));
       }
 
       orderByRelevance = `
         ORDER BY 
           (CASE 
-            WHEN LOWER(nome) = ? THEN 0
-            WHEN LOWER(nome) LIKE ? THEN 1
-            WHEN (${condicaoComposta}) THEN 2
-            WHEN LOWER(recheio) LIKE ? THEN 3
-            ELSE 4 
+            WHEN nome_normalizado = ? THEN 0
+            WHEN nome_normalizado LIKE ? || '%' THEN 1
+            WHEN nome_normalizado LIKE '%' || ? || '%' THEN 2
+            WHEN (${condicoesPalavras}) THEN 3
+            WHEN (recheio_normalizado LIKE '%' || ? || '%' OR classe_normalizada LIKE '%' || ? || '%') THEN 4
+            ELSE 5 
           END) ASC,
           catalogo ASC, classe ASC, nome ASC, tamanho ASC
       `;
       orderParams.push(
-        termoTratado.toLowerCase(),
-        `%${termoTratado.toLowerCase()}%`,
-        ...paramsComposta,
-        `%${termoTratado.toLowerCase()}%`
+        termoNorm,
+        termoNorm,
+        termoNorm,
+        ...paramsPalavras,
+        termoNorm,
+        termoNorm
       );
     }
   }
@@ -313,14 +317,115 @@ export async function buscarProdutoPorId(db: D1Database, id: number): Promise<Pr
     .first<Produto>();
 }
 
+export async function reindexarProdutos(db: D1Database): Promise<{ total: number; atualizados: number }> {
+  const { results } = await db.prepare('SELECT id, nome, classe, recheio FROM produtos').all<any>();
+  const produtos = results || [];
+  let atualizados = 0;
+
+  const BATCH_SIZE = 50;
+  for (let i = 0; i < produtos.length; i += BATCH_SIZE) {
+    const lote = produtos.slice(i, i + BATCH_SIZE);
+    const stmts = lote.map(p => {
+      const nomeNorm = normalizeText(p.nome || '');
+      const classeNorm = normalizeText(p.classe || '');
+      const recheioNorm = normalizeText(p.recheio || '');
+      return db.prepare(`
+        UPDATE produtos 
+        SET nome_normalizado = ?, classe_normalizada = ?, recheio_normalizado = ?
+        WHERE id = ?
+      `).bind(nomeNorm, classeNorm, recheioNorm, p.id);
+    });
+    await db.batch(stmts);
+    atualizados += lote.length;
+  }
+
+  return { total: produtos.length, atualizados };
+}
+
+export async function criarProduto(
+  db: D1Database,
+  produto: {
+    nome: string;
+    preco: string;
+    preco_numerico?: number;
+    tamanho?: string;
+    massa?: string;
+    recheio?: string;
+    cobertura?: string;
+    unidade?: string;
+    classe?: string;
+    catalogo?: string;
+    canal?: 'Cliente' | 'Revenda';
+    sob_consulta?: number;
+    ativo?: number;
+  }
+): Promise<Produto> {
+  const nomeNorm = normalizeText(produto.nome);
+  const classeNorm = normalizeText(produto.classe || '');
+  const recheioNorm = normalizeText(produto.recheio || '');
+  const precoNum = produto.preco_numerico !== undefined ? produto.preco_numerico : parsePreco(produto.preco);
+
+  const res = await db.prepare(`
+    INSERT INTO produtos (
+      nome, nome_normalizado, tamanho, massa, recheio, recheio_normalizado,
+      cobertura, preco, preco_numerico, unidade, classe, classe_normalizada,
+      catalogo, canal, sob_consulta, ativo, atualizado_em
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+  `).bind(
+    produto.nome.trim(),
+    nomeNorm,
+    produto.tamanho || null,
+    produto.massa || null,
+    produto.recheio || null,
+    recheioNorm,
+    produto.cobertura || null,
+    produto.preco.trim(),
+    precoNum,
+    produto.unidade || null,
+    produto.classe || null,
+    classeNorm,
+    produto.catalogo || null,
+    produto.canal || 'Cliente',
+    produto.sob_consulta || 0,
+    produto.ativo !== undefined ? produto.ativo : 1
+  ).run();
+
+  const id = res.meta?.last_row_id;
+  const criado = await buscarProdutoPorId(db, id as number);
+  return criado!;
+}
+
 export async function atualizarProduto(
   db: D1Database,
   id: number,
-  dados: { preco?: string; preco_numerico?: number; ativo?: number; sob_consulta?: number }
+  dados: {
+    nome?: string;
+    classe?: string;
+    recheio?: string;
+    preco?: string;
+    preco_numerico?: number;
+    ativo?: number;
+    sob_consulta?: number;
+    tamanho?: string;
+    canal?: 'Cliente' | 'Revenda';
+    catalogo?: string;
+  }
 ): Promise<Produto | null> {
   const sets: string[] = ["atualizado_em = datetime('now', 'localtime')"];
   const params: any[] = [];
 
+  if (dados.nome !== undefined) {
+    sets.push('nome = ?', 'nome_normalizado = ?');
+    params.push(dados.nome.trim(), normalizeText(dados.nome));
+  }
+  if (dados.classe !== undefined) {
+    sets.push('classe = ?', 'classe_normalizada = ?');
+    params.push(dados.classe.trim(), normalizeText(dados.classe));
+  }
+  if (dados.recheio !== undefined) {
+    sets.push('recheio = ?', 'recheio_normalizado = ?');
+    params.push(dados.recheio.trim(), normalizeText(dados.recheio));
+  }
   if (dados.preco !== undefined) {
     sets.push('preco = ?');
     params.push(dados.preco);
@@ -336,6 +441,18 @@ export async function atualizarProduto(
   if (dados.sob_consulta !== undefined) {
     sets.push('sob_consulta = ?');
     params.push(dados.sob_consulta);
+  }
+  if (dados.tamanho !== undefined) {
+    sets.push('tamanho = ?');
+    params.push(dados.tamanho);
+  }
+  if (dados.canal !== undefined) {
+    sets.push('canal = ?');
+    params.push(dados.canal);
+  }
+  if (dados.catalogo !== undefined) {
+    sets.push('catalogo = ?');
+    params.push(dados.catalogo);
   }
 
   params.push(id);
@@ -627,15 +744,15 @@ export async function buscarPrecoProduto(
   nome: string,
   canal: string = 'Cliente',
   tamanho?: string
-): Promise<{ id: number; preco: string; preco_numerico: number } | null> {
+): Promise<{ id: number; preco: string; preco_numerico: number; nome: string } | null> {
   const termoTratado = sanitizarTermoBusca(nome);
-  const nomeNormalizado = normalizeText(nome);
+  const termoNorm = normalizeText(nome);
   const palavras = termoTratado
     .split(/\s+/)
     .map(p => p.trim())
     .filter(p => p.length > 0 && !STOP_WORDS.has(p));
 
-  let whereClauses: string[] = ['LOWER(canal) = LOWER(?)'];
+  let whereClauses: string[] = ['LOWER(canal) = LOWER(?)', 'ativo = 1'];
   let params: any[] = [canal];
 
   if (tamanho) {
@@ -644,34 +761,64 @@ export async function buscarPrecoProduto(
   }
 
   if (palavras.length === 0) {
-    const limpo = normalizeText(nome);
-    whereClauses.push('(LOWER(nome) = LOWER(?) OR LOWER(nome) LIKE ?)');
-    params.push(nome, `%${limpo}%`);
+    whereClauses.push('(nome_normalizado = ? OR nome_normalizado LIKE ? OR LOWER(nome) LIKE ?)');
+    params.push(termoNorm, `%${termoNorm}%`, `%${termoNorm}%`);
   } else {
     for (const palavra of palavras) {
       const variantes = gerarVariantesToken(palavra);
       const orClauses: string[] = [];
       for (const v of variantes) {
-        orClauses.push('LOWER(nome) LIKE ?');
-        params.push(`%${v}%`);
+        orClauses.push('nome_normalizado LIKE ? OR LOWER(nome) LIKE ?');
+        params.push(`%${v}%`, `%${v}%`);
       }
       whereClauses.push(`(${orClauses.join(' OR ')})`);
     }
   }
 
-  // busca uma lista de candidatos (não só o primeiro por ID) e escolhe em
-  // JS o que tem o nome mais parecido de verdade com o que foi pedido -
-  // isso evita pegar um produto qualquer só porque bateu por algum token
-  const sql = `SELECT id, nome, preco, preco_numerico FROM produtos WHERE ${whereClauses.join(' AND ')} LIMIT 20`;
-  const { results } = await db.prepare(sql).bind(...params).all<any>();
-  const candidatos = results || [];
+  // Busca lista de candidatos e ordena por relevância
+  const sql = `
+    SELECT id, nome, nome_normalizado, preco, preco_numerico 
+    FROM produtos 
+    WHERE ${whereClauses.join(' AND ')} 
+    ORDER BY 
+      (CASE 
+        WHEN nome_normalizado = ? THEN 0
+        WHEN nome_normalizado LIKE ? || '%' THEN 1
+        WHEN nome_normalizado LIKE '%' || ? || '%' THEN 2
+        ELSE 3
+      END) ASC,
+      id ASC
+    LIMIT 20
+  `;
+  const { results } = await db.prepare(sql).bind(...params, termoNorm, termoNorm, termoNorm).all<any>();
+  let candidatos = results || [];
+
+  // Fallback caso palavras compostas não casem em conjunto
+  if (candidatos.length === 0 && termoNorm) {
+    const fallbackSql = `
+      SELECT id, nome, nome_normalizado, preco, preco_numerico 
+      FROM produtos 
+      WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND (nome_normalizado LIKE ? OR LOWER(nome) LIKE ?)
+      ${tamanho ? 'AND (tamanho IS NULL OR UPPER(tamanho) = UPPER(?))' : ''}
+      ORDER BY 
+        (CASE WHEN nome_normalizado LIKE ? || '%' THEN 0 ELSE 1 END) ASC,
+        id ASC
+      LIMIT 10
+    `;
+    const fallbackParams: any[] = [canal, `%${termoNorm}%`, `%${termoNorm}%`];
+    if (tamanho) fallbackParams.push(tamanho);
+    fallbackParams.push(termoNorm);
+    const { results: fbRes } = await db.prepare(fallbackSql).bind(...fallbackParams).all<any>();
+    candidatos = fbRes || [];
+  }
+
   if (candidatos.length === 0) return null;
 
   const pontuarCandidato = (produto: any) => {
-    const nomeProdutoNorm = normalizeText(produto.nome || '');
-    if (nomeProdutoNorm === nomeNormalizado) return 0;
-    if (nomeProdutoNorm.startsWith(nomeNormalizado)) return 1;
-    if (nomeProdutoNorm.includes(nomeNormalizado)) return 2;
+    const nomeProdutoNorm = produto.nome_normalizado || normalizeText(produto.nome || '');
+    if (nomeProdutoNorm === termoNorm) return 0;
+    if (nomeProdutoNorm.startsWith(termoNorm)) return 1;
+    if (nomeProdutoNorm.includes(termoNorm)) return 2;
     return 3;
   };
 
@@ -681,7 +828,7 @@ export async function buscarPrecoProduto(
   });
 
   const melhor = candidatos[0];
-  return { id: melhor.id, preco: melhor.preco, preco_numerico: melhor.preco_numerico };
+  return { id: melhor.id, preco: melhor.preco, preco_numerico: melhor.preco_numerico, nome: melhor.nome };
 }
 
 // 9. GESTÃO COMPLETA DE CLIENTES
@@ -749,13 +896,14 @@ export async function listarClientes(
     const termoLimpo = normalizeText(filtros.termo);
     const telLimpo = limparTelefone(filtros.termo);
     const sufixo8 = extrairSufixo8(filtros.termo);
+    const numLimpo = filtros.termo.replace(/\D/g, '');
 
     if (sufixo8.length >= 6) {
-      whereClauses.push('(telefone_sufixo8 LIKE ? OR telefone_clean LIKE ? OR LOWER(nome) LIKE ?)');
-      params.push(`%${sufixo8}%`, `%${telLimpo}%`, `%${termoLimpo}%`);
+      whereClauses.push('(telefone_sufixo8 LIKE ? OR telefone_clean LIKE ? OR LOWER(nome) LIKE ? OR cpf LIKE ? OR cnpj LIKE ?)');
+      params.push(`%${sufixo8}%`, `%${telLimpo}%`, `%${termoLimpo}%`, `%${numLimpo}%`, `%${numLimpo}%`);
     } else {
-      whereClauses.push('(LOWER(nome) LIKE ? OR LOWER(endereco) LIKE ?)');
-      params.push(`%${termoLimpo}%`, `%${termoLimpo}%`);
+      whereClauses.push('(LOWER(nome) LIKE ? OR LOWER(endereco) LIKE ? OR LOWER(cidade) LIKE ? OR LOWER(razao_social) LIKE ? OR LOWER(nome_fantasia) LIKE ? OR cpf LIKE ? OR cnpj LIKE ?)');
+      params.push(`%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${numLimpo}%`, `%${numLimpo}%`);
     }
   }
 
@@ -793,6 +941,47 @@ export const UF_PARA_ESTADO: Record<string, string> = {
   RO: 'Rondônia', RR: 'Roraima', SC: 'Santa Catarina', SP: 'São Paulo',
   SE: 'Sergipe', TO: 'Tocantins'
 };
+
+export function validarDataNascimento(dataRaw: string): { valida: boolean; erro?: string } {
+  if (!dataRaw) return { valida: false, erro: 'Data de nascimento é obrigatória para Pessoa Física.' };
+  
+  let y = 0, m = 0, d = 0;
+  const limpo = dataRaw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(limpo)) {
+    const partes = limpo.split('-').map(Number);
+    y = partes[0]; m = partes[1]; d = partes[2];
+  } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(limpo)) {
+    const partes = limpo.split('/').map(Number);
+    d = partes[0]; m = partes[1]; y = partes[2];
+  } else {
+    return { valida: false, erro: 'Data de nascimento em formato inválido. Use AAAA-MM-DD ou DD/MM/AAAA.' };
+  }
+
+  const data = new Date(y, m - 1, d);
+  if (isNaN(data.getTime()) || data.getFullYear() !== y || data.getMonth() !== m - 1 || data.getDate() !== d) {
+    return { valida: false, erro: 'Data de nascimento inexistente no calendário.' };
+  }
+
+  const hoje = new Date();
+  if (data > hoje) {
+    return { valida: false, erro: 'Data de nascimento não pode ser no futuro.' };
+  }
+
+  const idade = hoje.getFullYear() - y - (hoje < new Date(hoje.getFullYear(), m - 1, d) ? 1 : 0);
+  if (idade > 125) {
+    return { valida: false, erro: 'Idade informada inválida (superior a 125 anos).' };
+  }
+
+  return { valida: true };
+}
+
+export function validarTelefoneBR(telRaw: string): boolean {
+  const limpo = limparTelefone(telRaw);
+  if (limpo.length !== 10 && limpo.length !== 11) return false;
+  const ddd = parseInt(limpo.substring(0, 2), 10);
+  if (ddd < 11 || ddd > 99) return false;
+  return true;
+}
 
 export function validarCPF(cpfRaw: string): boolean {
   const cpf = (cpfRaw || '').replace(/\D/g, '');
@@ -938,12 +1127,64 @@ export async function salvarOuAtualizarCliente(
     bloco?: string;
   }
 ): Promise<{ cliente: Cliente; criado: boolean; atualizado: boolean }> {
+  // Ajuste de nome para PJ quando não fornecido explicitamente
+  let nomeFinal = (dados.nome || '').trim();
+  const razaoSocialFinal = (dados.razao_social || '').trim();
+  const nomeFantasiaFinal = (dados.nome_fantasia || '').trim();
+  if (!nomeFinal && (razaoSocialFinal || nomeFantasiaFinal)) {
+    nomeFinal = razaoSocialFinal || nomeFantasiaFinal;
+  }
+
+  if (!nomeFinal) {
+    throw new Error('Nome ou Razão Social é obrigatório.');
+  }
+
+  if (!dados.telefone || !dados.telefone.trim()) {
+    throw new Error('Telefone é obrigatório.');
+  }
+
+  if (!validarTelefoneBR(dados.telefone)) {
+    throw new Error('Telefone inválido. Informe um número com DDD válido (10 ou 11 dígitos).');
+  }
+
   const telLimpo = limparTelefone(dados.telefone);
   const sufixo8 = extrairSufixo8(dados.telefone);
   const cpfLimpo = (dados.cpf || '').replace(/\D/g, '');
   const cnpjLimpo = (dados.cnpj || '').replace(/\D/g, '');
   const documentoLimpo = (dados.documento || '').replace(/\D/g, '') || cpfLimpo || cnpjLimpo;
   const cepLimpo = (dados.cep || '').replace(/\D/g, '');
+  const tipoPessoa = (dados.tipo_pessoa || (cnpjLimpo ? 'PJ' : 'PF')).toUpperCase();
+
+  // Validação de PF
+  if (tipoPessoa === 'PF') {
+    if (cpfLimpo) {
+      if (!validarCPF(cpfLimpo)) {
+        throw new Error('CPF informado é inválido.');
+      }
+    }
+    // Data de nascimento obrigatória para PF
+    if (dados.data_nascimento) {
+      const valData = validarDataNascimento(dados.data_nascimento);
+      if (!valData.valida) {
+        throw new Error(valData.erro);
+      }
+    }
+  }
+
+  // Validação de PJ
+  if (tipoPessoa === 'PJ') {
+    if (cnpjLimpo) {
+      if (!validarCNPJ(cnpjLimpo)) {
+        throw new Error('CNPJ informado é inválido.');
+      }
+    }
+  }
+
+  // Validação de E-mail se informado
+  if (dados.email && dados.email.trim() && !validarEmail(dados.email)) {
+    throw new Error('E-mail informado é inválido.');
+  }
+
   const enderecoFinal = dados.endereco && dados.endereco.trim() ? dados.endereco.trim() : montarEnderecoCompleto({ ...dados, cep: cepLimpo });
 
   let existente: Cliente | null = null;
@@ -957,6 +1198,36 @@ export async function salvarOuAtualizarCliente(
     existente = await buscarClientePorDocumento(db, documentoLimpo);
   }
 
+  const currentId = existente ? existente.id : (dados.id || 0);
+
+  // Validação de duplicidade de CPF
+  if (cpfLimpo) {
+    const duplCpf = await db.prepare('SELECT id, nome FROM clientes WHERE cpf = ? AND id != ? LIMIT 1')
+      .bind(cpfLimpo, currentId).first<any>();
+    if (duplCpf) {
+      throw new Error(`CPF já cadastrado para o cliente #${duplCpf.id} (${duplCpf.nome}).`);
+    }
+  }
+
+  // Validação de duplicidade de CNPJ
+  if (cnpjLimpo) {
+    const duplCnpj = await db.prepare('SELECT id, nome, razao_social FROM clientes WHERE cnpj = ? AND id != ? LIMIT 1')
+      .bind(cnpjLimpo, currentId).first<any>();
+    if (duplCnpj) {
+      throw new Error(`CNPJ já cadastrado para o cliente #${duplCnpj.id} (${duplCnpj.razao_social || duplCnpj.nome}).`);
+    }
+  }
+
+  // Validação de obrigatoriedade de nascimento se PF novo ou existente sem data
+  if (tipoPessoa === 'PF') {
+    const nascimentoFinal = (dados.data_nascimento !== undefined && dados.data_nascimento !== null && String(dados.data_nascimento).trim() !== '')
+      ? String(dados.data_nascimento).trim()
+      : (existente?.data_nascimento || '');
+    if (!nascimentoFinal) {
+      throw new Error('Data de nascimento é obrigatória para Pessoa Física (PF).');
+    }
+  }
+
   const manter = (novo: any, atual: any) => {
     const n = novo === undefined || novo === null ? '' : String(novo).trim();
     return n !== '' ? n : (atual || '');
@@ -964,14 +1235,14 @@ export async function salvarOuAtualizarCliente(
 
   if (existente) {
     const campos = {
-      nome: manter(dados.nome, existente.nome),
+      nome: manter(nomeFinal, existente.nome),
       telefone: dados.telefone ? dados.telefone.trim() : existente.telefone,
       telefone_clean: telLimpo || existente.telefone_clean,
       telefone_sufixo8: sufixo8 || existente.telefone_sufixo8,
       endereco: manter(enderecoFinal, existente.endereco),
-      tipo_pessoa: manter(dados.tipo_pessoa, existente.tipo_pessoa),
-      razao_social: manter(dados.razao_social, existente.razao_social),
-      nome_fantasia: manter(dados.nome_fantasia, existente.nome_fantasia),
+      tipo_pessoa: tipoPessoa || existente.tipo_pessoa || 'PF',
+      razao_social: manter(razaoSocialFinal, existente.razao_social),
+      nome_fantasia: manter(nomeFantasiaFinal, existente.nome_fantasia),
       documento: manter(documentoLimpo, existente.documento),
       cpf: manter(cpfLimpo, existente.cpf),
       cnpj: manter(cnpjLimpo, existente.cnpj),
@@ -1024,8 +1295,8 @@ export async function salvarOuAtualizarCliente(
         criado_em, atualizado_em
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'), datetime('now','localtime'))
     `).bind(
-      novoId, dados.nome.trim(), dados.telefone.trim(), telLimpo, sufixo8, enderecoFinal,
-      dados.tipo_pessoa || '', dados.razao_social || '', dados.nome_fantasia || '', documentoLimpo, cpfLimpo, cnpjLimpo,
+      novoId, nomeFinal, dados.telefone.trim(), telLimpo, sufixo8, enderecoFinal,
+      tipoPessoa, razaoSocialFinal, nomeFantasiaFinal, documentoLimpo, cpfLimpo, cnpjLimpo,
       dados.data_nascimento || '', dados.email || '', cepLimpo, dados.logradouro || '', dados.numero || '', dados.complemento || '',
       dados.bairro || '', dados.cidade || '', dados.estado || '', dados.uf || '', dados.edificio || '', dados.apartamento || '', dados.bloco || ''
     ).run();
