@@ -1,0 +1,924 @@
+// Itens do carrinho do chatbot: resolve o produto no catálogo (D1), valida
+// tamanho/variação, quantidade/peso e preço, e monta o item com preço do banco.
+// A API é a autoridade: preço, subtotal e total enviados pelo bot são ignorados,
+// e nenhuma ambiguidade é resolvida escolhendo "o primeiro cadastro".
+import { Carrinho, Produto } from './types.js';
+import {
+  AVISO_PRECO_SOB_CONSULTA,
+  classificarPreco,
+  normalizeText,
+  parseQuantidadeItem,
+  validarDataHorarioPedido
+} from './business.js';
+import {
+  STOP_WORDS,
+  buscarCandidatosProduto,
+  buscarProdutoPorId,
+  listarProdutosComGrupo,
+  listarProdutosPorNomes,
+  sanitizarTermoBusca,
+  singularizarToken
+} from './db.js';
+
+export type Canal = 'Cliente' | 'Revenda';
+
+export interface OpcaoProduto {
+  produto_id: number;
+  rotulo: string;
+  nome: string;
+  tamanho: string;
+  preco: string;
+  preco_numerico: number;
+  unidade: string;
+}
+
+export interface Pendencia {
+  indice?: number; // posição do item na lista recebida (começa em 0)
+  item?: string;
+  quantidade?: number | null;
+  campo: string;
+  codigo: string;
+  opcoes?: string[];
+  opcoes_detalhe?: OpcaoProduto[];
+  mensagem: string;
+  atendimento_humano?: boolean;
+}
+
+type PendenciaItem = Omit<Pendencia, 'indice' | 'quantidade'>;
+type Resolucao = { ok: true; produto: Produto } | { ok: false; pendencia: PendenciaItem };
+
+export interface EntradaItem {
+  nome?: string;
+  produto?: string;
+  produto_id?: number | string;
+  tamanho?: string;
+  variacao?: string;
+  quantidade?: number | string;
+  unidade?: string;
+  observacao?: string;
+}
+
+const ORDEM_TAMANHO = ['P', 'M', 'G'];
+const LIMITE_ITENS_LOTE = 50;
+
+// --- normalizações de entrada ---
+
+export function normalizarCanal(valor: any): Canal | null {
+  const v = normalizeText(String(valor || ''));
+  if (v === 'cliente') return 'Cliente';
+  if (v === 'revenda') return 'Revenda';
+  return null;
+}
+
+// '' = não informado; null = valor que não é tamanho (ex.: "2kg")
+export function normalizarTamanho(valor: any): string | null {
+  const v = normalizeText(String(valor || ''));
+  if (!v) return '';
+  if (v === 'p' || v === 'pequeno' || v === 'pequena') return 'P';
+  if (v === 'm' || v === 'medio' || v === 'media') return 'M';
+  if (v === 'g' || v === 'grande') return 'G';
+  return null;
+}
+
+// '' = não informado; null = unidade desconhecida
+export function normalizarUnidade(valor: any): 'kg' | 'g' | 'unidade' | '' | null {
+  const v = normalizeText(String(valor || '')).replace(/\./g, '');
+  if (!v) return '';
+  if (['kg', 'kgs', 'quilo', 'quilos', 'kilo', 'kilos', 'quilograma', 'quilogramas'].includes(v)) return 'kg';
+  if (['g', 'gr', 'grs', 'grama', 'gramas'].includes(v)) return 'g';
+  if (['un', 'und', 'unid', 'unidade', 'unidades', 'u'].includes(v)) return 'unidade';
+  return null;
+}
+
+// Forma comparável de um nome: sem acento, pontuação, stop words e plural.
+// "Bolo de laranja" e "bolos laranja" viram "bolo laranja".
+export function chaveNome(texto: string): string {
+  return sanitizarTermoBusca(texto || '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(t => t && !STOP_WORDS.has(t))
+    .map(singularizarToken)
+    .join(' ');
+}
+
+function contemTokens(chaveMaior: string, chaveMenor: string): boolean {
+  const tokens = new Set(chaveMaior.split(' '));
+  return chaveMenor.split(' ').filter(Boolean).every(t => tokens.has(t));
+}
+
+function pontuar(produto: Produto, chaveTermo: string): number {
+  const ch = chaveNome(produto.nome);
+  if (ch === chaveTermo) return 0;
+  if (ch.startsWith(chaveTermo + ' ')) return 1;
+  if (ch.includes(chaveTermo)) return 2;
+  return 3;
+}
+
+export function tituloProduto(nome: string): string {
+  return (nome || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .map((p, i) => (i > 0 && STOP_WORDS.has(normalizeText(p)) ? p : p.charAt(0).toUpperCase() + p.slice(1)))
+    .join(' ');
+}
+
+function listaOu(opcoes: string[]): string {
+  if (opcoes.length <= 1) return opcoes.join('');
+  return `${opcoes.slice(0, -1).join(', ')} ou ${opcoes[opcoes.length - 1]}`;
+}
+
+function arred(valor: number, casas = 2): number {
+  const f = 10 ** casas;
+  return Math.round(valor * f) / f;
+}
+
+function tamanhoDoProduto(p: Produto): string {
+  if (p.tamanho) return p.tamanho.toUpperCase();
+  if (normalizeText(p.tipo_variacao || '') === 'tamanho') return (p.valor_variacao || '').toUpperCase();
+  return '';
+}
+
+// --- variações ---
+
+const CAMPOS_DISTINTIVOS = ['classe', 'recheio', 'massa', 'cobertura', 'catalogo'] as const;
+
+// Rótulo de cada cadastro da família, para o cliente escolher: tamanho, valor
+// da variação, o campo que diferencia os cadastros (ex.: "Caixa com 6 doces")
+// ou, em último caso, o preço.
+function rotularMembros(membros: Produto[], porNome: boolean): Map<number, string> {
+  const rotulos = new Map<number, string>();
+  if (porNome) {
+    for (const p of membros) rotulos.set(p.id, p.nome);
+    return rotulos;
+  }
+  const semTamanho = membros.filter(p => !p.tamanho && !p.valor_variacao);
+  const valores = (campo: typeof CAMPOS_DISTINTIVOS[number]) => semTamanho.map(p => String(p[campo] || '').trim());
+  const campo =
+    CAMPOS_DISTINTIVOS.find(c => new Set(valores(c)).size === semTamanho.length && valores(c).every(Boolean)) ||
+    CAMPOS_DISTINTIVOS.find(c => new Set(valores(c)).size > 1);
+
+  for (const p of membros) {
+    let rotulo = p.valor_variacao || p.tamanho || '';
+    if (!rotulo && semTamanho.length > 1 && campo) rotulo = String(p[campo] || '').trim();
+    if (!rotulo && semTamanho.length === 1) rotulo = String(p.classe || p.recheio || '').trim();
+    rotulos.set(p.id, rotulo || p.preco);
+  }
+  // rótulos repetidos (cadastros iguais no texto) ganham o preço para diferenciar
+  const contagem = new Map<string, number>();
+  for (const r of rotulos.values()) contagem.set(r, (contagem.get(r) || 0) + 1);
+  for (const p of membros) {
+    const r = rotulos.get(p.id)!;
+    if ((contagem.get(r) || 0) > 1) rotulos.set(p.id, `${r} - ${p.preco}`);
+  }
+  return rotulos;
+}
+
+function ordenarMembros(membros: Produto[]): Produto[] {
+  return [...membros].sort((a, b) => {
+    const ta = ORDEM_TAMANHO.indexOf(tamanhoDoProduto(a));
+    const tb = ORDEM_TAMANHO.indexOf(tamanhoDoProduto(b));
+    if (ta !== tb) return (ta < 0 ? 99 : ta) - (tb < 0 ? 99 : tb);
+    const pa = Number(a.preco_numerico) || 0;
+    const pb = Number(b.preco_numerico) || 0;
+    return pa !== pb ? pa - pb : a.id - b.id;
+  });
+}
+
+function opcoesDetalhe(membros: Produto[], rotulos: Map<number, string>): OpcaoProduto[] {
+  return membros.map(p => ({
+    produto_id: p.id,
+    rotulo: rotulos.get(p.id) || p.nome,
+    nome: p.nome,
+    tamanho: p.tamanho || '',
+    preco: p.preco,
+    preco_numerico: Number(p.preco_numerico) || 0,
+    unidade: p.unidade || ''
+  }));
+}
+
+function unicos(lista: string[]): string[] {
+  return Array.from(new Set(lista.filter(Boolean)));
+}
+
+function tamanhosOrdenados(membros: Produto[]): string[] {
+  return unicos(membros.map(tamanhoDoProduto)).sort((a, b) => ORDEM_TAMANHO.indexOf(a) - ORDEM_TAMANHO.indexOf(b));
+}
+
+function conferirTamanhoUnico(p: Produto, tamanho: string, nomeExibicao: string): Resolucao {
+  if (!tamanho) return { ok: true, produto: p };
+  const tam = tamanhoDoProduto(p);
+  if (tam === tamanho) return { ok: true, produto: p };
+  return {
+    ok: false,
+    pendencia: {
+      item: nomeExibicao,
+      campo: 'tamanho',
+      codigo: 'TAMANHO_INVALIDO',
+      opcoes: tam ? [tam] : [],
+      mensagem: tam
+        ? `O ${nomeExibicao} só existe no tamanho ${tam}.`
+        : `O ${nomeExibicao} não tem opção de tamanho. Envie o item sem tamanho.`
+    }
+  };
+}
+
+// Escolhe um cadastro dentro da família (mesmo nome, mesmo grupo ou nomes
+// parecidos). Sem informação suficiente devolve a pendência com as opções.
+function escolherNaFamilia(
+  membrosBrutos: Produto[],
+  tamanho: string,
+  variacao: string,
+  nomeExibicao: string,
+  origem: 'nome' | 'grupo' | 'nomes_parecidos'
+): Resolucao {
+  const membros = ordenarMembros(membrosBrutos);
+  // nomes parecidos que se reduziram a um único nome: vira família normal
+  if (origem === 'nomes_parecidos' && unicos(membros.map(p => p.nome_normalizado || normalizeText(p.nome))).length === 1) {
+    origem = 'nome';
+    nomeExibicao = membros[0].nome;
+  }
+  const porNome = origem === 'nomes_parecidos';
+
+  if (membros.length === 1) return conferirTamanhoUnico(membros[0], tamanho, nomeExibicao);
+
+  // cadastros repetidos idênticos (mesmo tamanho, preço e unidade): tanto faz qual
+  const primeiro = membros[0];
+  const identicos = !porNome && membros.every(p =>
+    tamanhoDoProduto(p) === tamanhoDoProduto(primeiro) &&
+    Number(p.preco_numerico) === Number(primeiro.preco_numerico) &&
+    (p.unidade || '') === (primeiro.unidade || '') &&
+    (p.classe || '') === (primeiro.classe || '') &&
+    (p.recheio || '') === (primeiro.recheio || '')
+  );
+  if (identicos) return conferirTamanhoUnico([...membros].sort((a, b) => a.id - b.id)[0], tamanho, nomeExibicao);
+
+  const rotulos = rotularMembros(membros, porNome);
+  const rotulosLista = unicos(membros.map(p => rotulos.get(p.id)!));
+  const tamanhos = tamanhosOrdenados(membros);
+  const todosComTamanho = membros.every(p => tamanhoDoProduto(p));
+  const codigoVariacao = origem === 'nome' && todosComTamanho ? 'TAMANHO' : 'VARIACAO';
+  const campoVariacao = porNome ? 'produto' : origem === 'grupo' ? (primeiro.tipo_variacao || 'variacao') : 'variacao';
+
+  if (tamanho) {
+    const comTamanho = membros.filter(p => tamanhoDoProduto(p) === tamanho);
+    if (comTamanho.length === 1) return { ok: true, produto: comTamanho[0] };
+    if (comTamanho.length > 1) return escolherNaFamilia(comTamanho, '', variacao, nomeExibicao, origem);
+    if (tamanhos.length) {
+      return {
+        ok: false,
+        pendencia: {
+          item: nomeExibicao,
+          campo: 'tamanho',
+          codigo: codigoVariacao === 'TAMANHO' || porNome ? 'TAMANHO_INVALIDO' : 'VARIACAO_INVALIDA',
+          opcoes: codigoVariacao === 'TAMANHO' || porNome ? tamanhos : rotulosLista,
+          opcoes_detalhe: opcoesDetalhe(membros, rotulos),
+          mensagem: `O ${nomeExibicao} não tem o tamanho ${tamanho}. Opções: ${listaOu(codigoVariacao === 'TAMANHO' || porNome ? tamanhos : rotulosLista)}.`
+        }
+      };
+    }
+    return {
+      ok: false,
+      pendencia: {
+        item: nomeExibicao,
+        campo: 'tamanho',
+        codigo: 'VARIACAO_INVALIDA',
+        opcoes: rotulosLista,
+        opcoes_detalhe: opcoesDetalhe(membros, rotulos),
+        mensagem: `O ${nomeExibicao} não é vendido por tamanho P/M/G. Opções: ${listaOu(rotulosLista)}.`
+      }
+    };
+  }
+
+  if (variacao) {
+    const chaveVar = chaveNome(variacao);
+    const exatos = membros.filter(p => chaveNome(rotulos.get(p.id)!) === chaveVar);
+    const parciais = chaveVar ? membros.filter(p => contemTokens(chaveNome(rotulos.get(p.id)!), chaveVar)) : [];
+    const escolhidos = exatos.length ? exatos : parciais;
+    if (escolhidos.length === 1) return { ok: true, produto: escolhidos[0] };
+    if (escolhidos.length > 1) return escolherNaFamilia(escolhidos, '', '', nomeExibicao, origem);
+    return {
+      ok: false,
+      pendencia: {
+        item: nomeExibicao,
+        campo: campoVariacao,
+        codigo: 'VARIACAO_INVALIDA',
+        opcoes: rotulosLista,
+        opcoes_detalhe: opcoesDetalhe(membros, rotulos),
+        mensagem: `A opção "${variacao}" não existe para ${nomeExibicao}. Opções: ${listaOu(rotulosLista)}.`
+      }
+    };
+  }
+
+  if (codigoVariacao === 'TAMANHO' && tamanhos.length === membros.length) {
+    return {
+      ok: false,
+      pendencia: {
+        item: nomeExibicao,
+        campo: 'tamanho',
+        codigo: 'TAMANHO_OBRIGATORIO',
+        opcoes: tamanhos,
+        opcoes_detalhe: opcoesDetalhe(membros, rotulos),
+        mensagem: `Informe o tamanho do ${nomeExibicao}: ${listaOu(tamanhos)}.`
+      }
+    };
+  }
+
+  return {
+    ok: false,
+    pendencia: {
+      item: nomeExibicao,
+      campo: campoVariacao,
+      codigo: 'VARIACAO_OBRIGATORIA',
+      opcoes: rotulosLista,
+      opcoes_detalhe: opcoesDetalhe(membros, rotulos),
+      mensagem: porNome
+        ? `Encontramos mais de um produto para "${nomeExibicao}". Qual deles? ${listaOu(rotulosLista)}.`
+        : `Qual opção de ${nomeExibicao}? ${listaOu(rotulosLista)}.`
+    }
+  };
+}
+
+// Cache por requisição dos produtos com grupo_variacao (uma consulta por canal)
+export type ContextoCatalogo = { grupos: Map<string, Produto[]> };
+export const novoContextoCatalogo = (): ContextoCatalogo => ({ grupos: new Map() });
+
+async function gruposDoCanal(db: D1Database, canal: Canal, ctx: ContextoCatalogo): Promise<Produto[]> {
+  if (!ctx.grupos.has(canal)) {
+    // banco sem a migration 0012 ainda: segue sem grupos
+    ctx.grupos.set(canal, await listarProdutosComGrupo(db, canal).catch(() => []));
+  }
+  return ctx.grupos.get(canal)!;
+}
+
+function naoEncontrado(nome: string): Resolucao {
+  return {
+    ok: false,
+    pendencia: {
+      item: nome,
+      campo: 'produto',
+      codigo: 'PRODUTO_NAO_ENCONTRADO',
+      mensagem: 'O produto não foi encontrado no catálogo.'
+    }
+  };
+}
+
+export async function resolverProduto(
+  db: D1Database,
+  canal: Canal,
+  entrada: { nome: string; produto_id?: number | null; tamanho: string; variacao: string },
+  ctx: ContextoCatalogo,
+  permitirTamanhoNoNome = true
+): Promise<Resolucao> {
+  const nome = (entrada.nome || '').trim();
+  const { tamanho, variacao } = entrada;
+
+  // produto_id: exato, mas precisa bater com canal, nome e tamanho pedidos
+  if (entrada.produto_id) {
+    const p = await buscarProdutoPorId(db, entrada.produto_id);
+    if (!p || p.ativo !== 1) {
+      return {
+        ok: false,
+        pendencia: {
+          item: nome || `produto_id ${entrada.produto_id}`,
+          campo: 'produto_id',
+          codigo: 'PRODUTO_NAO_ENCONTRADO',
+          mensagem: 'O produto não foi encontrado no catálogo.'
+        }
+      };
+    }
+    const divergente = (campo: string, mensagem: string): Resolucao => ({
+      ok: false,
+      pendencia: { item: nome || p.nome, campo, codigo: 'PRODUTO_DIVERGENTE', mensagem }
+    });
+    if (normalizarCanal(p.canal) !== canal) {
+      return divergente('canal', `O produto_id ${p.id} (${p.nome}) é do canal ${p.canal}, mas o pedido é do canal ${canal}.`);
+    }
+    if (nome) {
+      const chaveP = chaveNome(p.nome);
+      const chaveG = chaveNome(p.grupo_variacao || '');
+      const chaveT = chaveNome(nome);
+      if (!contemTokens(chaveP, chaveT) && !(chaveG && contemTokens(chaveG, chaveT))) {
+        return divergente('produto_id', `O produto_id ${p.id} é "${p.nome}", que não corresponde a "${nome}".`);
+      }
+    }
+    if (tamanho && tamanhoDoProduto(p) !== tamanho) {
+      return divergente('tamanho', `O produto_id ${p.id} (${p.nome}) é do tamanho ${tamanhoDoProduto(p) || 'único'}, mas foi pedido o tamanho ${tamanho}.`);
+    }
+    return { ok: true, produto: p };
+  }
+
+  if (!nome) {
+    return { ok: false, pendencia: { campo: 'produto', codigo: 'PRODUTO_OBRIGATORIO', mensagem: 'Informe o nome do produto.' } };
+  }
+  const chaveTermo = chaveNome(nome);
+  if (!chaveTermo) return naoEncontrado(nome);
+
+  // grupo de variação configurado no catálogo (ex.: "TORTA DECORADA")
+  const grupo = (await gruposDoCanal(db, canal, ctx)).filter(p => chaveNome(p.grupo_variacao || '') === chaveTermo);
+  if (grupo.length) return escolherNaFamilia(grupo, tamanho, variacao, grupo[0].grupo_variacao!.toUpperCase(), 'grupo');
+
+  const candidatos = await buscarCandidatosProduto(db, nome, canal);
+  const exatos = candidatos.filter(p => pontuar(p, chaveTermo) === 0);
+
+  // "beijinho m": tamanho escrito junto do nome
+  const comTamanho = /^(.*\S)\s+(p|m|g)$/i.exec(nome);
+  if (!exatos.length && comTamanho && permitirTamanhoNoNome) {
+    const tamanhoNome = comTamanho[2].toUpperCase();
+    if (!tamanho || tamanho === tamanhoNome) {
+      const r = await resolverProduto(db, canal, { nome: comTamanho[1], tamanho: tamanhoNome, variacao }, ctx, false);
+      if (r.ok || r.pendencia.codigo !== 'PRODUTO_NAO_ENCONTRADO') return r;
+    }
+  }
+
+  if (!candidatos.length) return naoEncontrado(nome);
+
+  const melhor = Math.min(...candidatos.map(p => pontuar(p, chaveTermo)));
+  const faixa = candidatos.filter(p => pontuar(p, chaveTermo) === melhor);
+
+  // todos do mesmo grupo configurado
+  const gruposFaixa = unicos(faixa.map(p => normalizeText(p.grupo_variacao || '')));
+  if (gruposFaixa.length === 1 && gruposFaixa[0] && faixa.every(p => p.grupo_variacao)) {
+    const membros = (await gruposDoCanal(db, canal, ctx)).filter(p => normalizeText(p.grupo_variacao || '') === gruposFaixa[0]);
+    return escolherNaFamilia(membros, tamanho, variacao, faixa[0].grupo_variacao!.toUpperCase(), 'grupo');
+  }
+
+  const nomes = unicos(faixa.map(p => p.nome_normalizado || normalizeText(p.nome)));
+  const membros = await listarProdutosPorNomes(db, canal, nomes);
+  if (!membros.length) return naoEncontrado(nome);
+  return nomes.length === 1
+    ? escolherNaFamilia(membros, tamanho, variacao, membros[0].nome, 'nome')
+    : escolherNaFamilia(membros, tamanho, variacao, nome.toUpperCase(), 'nomes_parecidos');
+}
+
+// --- quantidade, peso e unidade ---
+
+type ResultadoQuantidade = { ok: true; quantidade: number; unidade: 'kg' | 'unidade' } | { ok: false; pendencia: PendenciaItem };
+
+export function resolverQuantidade(p: Produto, entrada: EntradaItem, exigirQuantidade: boolean): ResultadoQuantidade {
+  const porKg = (p.unidade || '').toLowerCase() === 'kg';
+  const titulo = tituloProduto(p.nome);
+  const unidade = normalizarUnidade(entrada.unidade);
+  const qtd = parseQuantidadeItem(entrada.quantidade);
+  const falha = (campo: string, codigo: string, mensagem: string, opcoes?: string[]): ResultadoQuantidade =>
+    ({ ok: false, pendencia: { item: p.nome, campo, codigo, mensagem, ...(opcoes ? { opcoes } : {}) } });
+
+  if (unidade === null) {
+    return falha('unidade', 'UNIDADE_INVALIDA', `Unidade "${entrada.unidade}" não reconhecida. Use ${porKg ? '"kg"' : '"unidade"'}.`, [porKg ? 'kg' : 'unidade']);
+  }
+  if (!qtd.valida) {
+    return falha('quantidade', 'QUANTIDADE_INVALIDA', 'Quantidade inválida. Informe um valor maior que zero (ex: 1, 0.5, 2.5).');
+  }
+
+  if (porKg) {
+    // nunca assumir 1 kg: o peso tem que vir explícito
+    if (!qtd.informada || (unidade !== 'kg' && unidade !== 'g')) {
+      return falha('peso', 'PESO_OBRIGATORIO', `Você deseja quantos kg de ${titulo}?`, ['kg']);
+    }
+    return { ok: true, quantidade: arred(unidade === 'g' ? qtd.valor / 1000 : qtd.valor, 3), unidade: 'kg' };
+  }
+
+  if (unidade === 'kg' || unidade === 'g') {
+    return falha('unidade', 'UNIDADE_INVALIDA', `${titulo} é vendido por unidade, não por peso. Informe a quantidade de unidades.`, ['unidade']);
+  }
+  if (!qtd.informada && exigirQuantidade) {
+    return falha('quantidade', 'QUANTIDADE_OBRIGATORIA', `Quantas unidades de ${titulo}?`);
+  }
+  if ((p.unidade || '').toLowerCase() === 'unidade' && !Number.isInteger(qtd.valor)) {
+    return falha('quantidade', 'QUANTIDADE_INVALIDA', `${titulo} é vendido por unidade: informe um número inteiro.`);
+  }
+  return { ok: true, quantidade: qtd.valor, unidade: 'unidade' };
+}
+
+// --- item ---
+
+export function montarItem(p: Produto, quantidade: number, unidade: 'kg' | 'unidade', observacao?: string) {
+  const precoNumerico = Number(p.preco_numerico) || 0;
+  return {
+    produto_id: p.id,
+    nome: p.nome,
+    tamanho: p.tamanho || '',
+    preco: p.preco,
+    preco_numerico: precoNumerico,
+    quantidade,
+    unidade,
+    subtotal: arred(quantidade * precoNumerico),
+    preco_tipo: classificarPreco(p),
+    ...(observacao ? { observacao } : {}),
+    ...(p.personalizado === 1 ? { personalizado: true, tipo_personalizado: p.tipo_personalizado || null, aprovado: false } : {})
+  };
+}
+
+export type ItemMontado = ReturnType<typeof montarItem>;
+
+function semPrecoDefinido(p: Produto): boolean {
+  return classificarPreco(p) === 'sob_consulta' || p.sob_consulta === 1;
+}
+
+// Resolve produto + quantidade e monta o item. Falha = pendência (nada gravado).
+export async function resolverItem(
+  db: D1Database,
+  canal: Canal,
+  entrada: EntradaItem,
+  ctx: ContextoCatalogo,
+  exigirQuantidade: boolean
+): Promise<{ ok: true; item: ItemMontado; produto: Produto } | { ok: false; pendencia: PendenciaItem }> {
+  const nome = String(entrada.nome || entrada.produto || '').trim();
+  const tamanho = normalizarTamanho(entrada.tamanho);
+  if (tamanho === null) {
+    const pareceKg = /\d/.test(String(entrada.tamanho)) || normalizarUnidade(String(entrada.tamanho).replace(/[\d.,\s]/g, '')) !== null;
+    return {
+      ok: false,
+      pendencia: {
+        item: nome,
+        campo: 'tamanho',
+        codigo: 'TAMANHO_INVALIDO',
+        opcoes: ORDEM_TAMANHO,
+        mensagem: pareceKg
+          ? `"${entrada.tamanho}" não é tamanho. Peso vai em quantidade com unidade "kg" (ex.: quantidade 2, unidade "kg"); tamanho aceita só P, M ou G.`
+          : `Tamanho "${entrada.tamanho}" inválido. Use P, M ou G.`
+      }
+    };
+  }
+
+  const produtoId = entrada.produto_id ? parseInt(String(entrada.produto_id), 10) : null;
+  const resolucao = await resolverProduto(db, canal, {
+    nome,
+    produto_id: produtoId && !isNaN(produtoId) ? produtoId : null,
+    tamanho,
+    variacao: String(entrada.variacao || '').trim()
+  }, ctx);
+  if (!resolucao.ok) return resolucao;
+  const p = resolucao.produto;
+
+  // preço sempre do banco; zero só é aceito em produto sob consulta
+  if (!semPrecoDefinido(p) && !(Number(p.preco_numerico) > 0)) {
+    return {
+      ok: false,
+      pendencia: {
+        item: p.nome,
+        campo: 'preco',
+        codigo: 'PRECO_INDISPONIVEL',
+        atendimento_humano: true,
+        mensagem: `O ${p.nome} está sem preço no catálogo. Encaminhe para um atendente.`
+      }
+    };
+  }
+
+  const qtd = resolverQuantidade(p, entrada, exigirQuantidade);
+  if (!qtd.ok) return qtd;
+  const observacao = String(entrada.observacao || '').trim();
+  return { ok: true, item: montarItem(p, qtd.quantidade, qtd.unidade, observacao), produto: p };
+}
+
+// Orientação para o agente quando o produto entra mas precisa de revisão humana
+export function avisoProduto(p: Produto) {
+  if (p.personalizado === 1) {
+    return {
+      item: p.nome,
+      codigo: 'PRODUTO_PERSONALIZADO',
+      tipo_personalizado: p.tipo_personalizado || null,
+      precisa_atendimento_humano: true,
+      mensagem_agente: classificarPreco(p) === 'fixo'
+        ? 'Produto personalizado com preço fixo: colete os detalhes da personalização (tema, decoração, frase/mensagem) e registre em observacao. Pode seguir e fechar o pedido normalmente; a equipe comercial revisa os detalhes antes da produção.'
+        : 'Produto personalizado sem preço fechado: colete os detalhes da personalização e registre em observacao. Não informe nem calcule preço: o valor será confirmado pela equipe comercial. Pode seguir e fechar o pedido normalmente; a equipe comercial revisa antes da produção.'
+    };
+  }
+  if (semPrecoDefinido(p)) {
+    return {
+      item: p.nome,
+      codigo: 'PRODUTO_SOB_CONSULTA',
+      precisa_atendimento_humano: true,
+      mensagem_agente: `${AVISO_PRECO_SOB_CONSULTA} Não informe nem calcule preço para este item.`
+    };
+  }
+  return null;
+}
+
+// --- carrinho ---
+
+function mesmoItem(a: any, b: any): boolean {
+  if (a.produto_id && b.produto_id) return Number(a.produto_id) === Number(b.produto_id);
+  return normalizeText(a.nome) === normalizeText(b.nome) && (a.tamanho || '').toUpperCase() === (b.tamanho || '').toUpperCase();
+}
+
+// Junta itens novos ao carrinho. "somar" acumula a quantidade de itens iguais;
+// "substituir" troca a quantidade (só o endpoint antigo de item usa).
+export function mesclarItens(itensAtuais: any[], novos: ItemMontado[], modo: 'somar' | 'substituir' = 'somar'): any[] {
+  const itens = itensAtuais.map(i => ({ ...i }));
+  for (const novo of novos) {
+    const idx = itens.findIndex(i => mesmoItem(i, novo));
+    if (idx < 0) {
+      itens.push({ ...novo });
+      continue;
+    }
+    const atual = itens[idx];
+    const quantidade = modo === 'substituir' ? novo.quantidade : arred(Number(atual.quantidade || 0) + novo.quantidade, 3);
+    const observacao = modo === 'substituir' || !atual.observacao
+      ? (novo.observacao || atual.observacao)
+      : (novo.observacao && novo.observacao !== atual.observacao ? `${atual.observacao}; ${novo.observacao}` : atual.observacao);
+    itens[idx] = {
+      ...atual,
+      ...novo,
+      quantidade,
+      subtotal: arred(quantidade * novo.preco_numerico),
+      ...(observacao ? { observacao } : {}),
+      ...(novo.personalizado ? { aprovado: atual.aprovado === true } : {})
+    };
+  }
+  return itens;
+}
+
+export function totalItens(itens: any[]): number {
+  return arred(itens.reduce((soma, i) => soma + (Number(i.subtotal) || 0), 0));
+}
+
+// Itens atuais do carrinho. Carrinho de pedido já fechado não é reaproveitado.
+export function itensDoCarrinho(carrinho: Carrinho | null): any[] {
+  if (!carrinho || carrinho.status === 'convertido' || !carrinho.itens_json) return [];
+  try {
+    const itens = JSON.parse(carrinho.itens_json);
+    return Array.isArray(itens) ? itens : [];
+  } catch {
+    return [];
+  }
+}
+
+// Canal da requisição contra o do carrinho: não mistura preço de Cliente e Revenda
+export function conferirCanal(valor: any, carrinho: Carrinho | null) {
+  if (!valor) {
+    return {
+      sucesso: false,
+      codigo: 'CANAL_OBRIGATORIO',
+      campo: 'canal',
+      opcoes: ['Cliente', 'Revenda'],
+      mensagem: 'Informe o canal: Cliente ou Revenda. Pelo cadastro: PF = Cliente, PJ = Revenda; sem cadastro, pergunte ao cliente.'
+    };
+  }
+  const canal = normalizarCanal(valor);
+  if (!canal) {
+    return { sucesso: false, codigo: 'CANAL_INVALIDO', campo: 'canal', opcoes: ['Cliente', 'Revenda'], mensagem: `Canal "${valor}" inválido. Use Cliente ou Revenda.` };
+  }
+  const canalCarrinho = normalizarCanal(carrinho?.canal);
+  if (canalCarrinho && canalCarrinho !== canal && itensDoCarrinho(carrinho).length > 0) {
+    return {
+      sucesso: false,
+      codigo: 'CANAL_DIVERGENTE',
+      campo: 'canal',
+      mensagem: `O carrinho já tem itens do canal ${canalCarrinho}. Para trocar para ${canal}, limpe o carrinho antes.`
+    };
+  }
+  return canal;
+}
+
+// --- lote ---
+
+export interface DadosEncomenda {
+  data_encomenda?: string;
+  retirada_ou_entrega?: string;
+  loja?: string;
+  periodo_entrega?: string;
+  horario_entrega?: string;
+}
+
+function campoDoCodigoHorario(codigo?: string): string {
+  if (!codigo) return 'horario_entrega';
+  if (codigo.startsWith('DATA_') || codigo === 'ATENDIMENTO_HUMANO_NECESSARIO') return 'data_encomenda';
+  if (codigo.startsWith('PERIODO_')) return 'periodo_entrega';
+  return 'horario_entrega';
+}
+
+export function dadosEncomendaDoCorpo(body: any): DadosEncomenda {
+  const texto = (v: any) => (v === undefined || v === null ? '' : String(v).trim());
+  return {
+    data_encomenda: texto(body.data_encomenda),
+    retirada_ou_entrega: texto(body.retirada_ou_entrega),
+    loja: texto(body.loja),
+    periodo_entrega: texto(body.periodo_entrega),
+    horario_entrega: texto(body.horario_entrega)
+  };
+}
+
+// Pendências de data/horário/forma de entrega. Só valida o que veio: se nenhum
+// dos três (data, período, horário) veio, a validação fica para o fechamento.
+export function validarDadosEncomenda(dados: DadosEncomenda): Pendencia[] {
+  const pendencias: Pendencia[] = [];
+  const forma = normalizeText(dados.retirada_ou_entrega || '');
+  if (forma && forma !== 'retirada' && forma !== 'entrega') {
+    pendencias.push({
+      campo: 'retirada_ou_entrega',
+      codigo: 'RETIRADA_OU_ENTREGA_INVALIDO',
+      opcoes: ['retirada', 'entrega'],
+      mensagem: 'retirada_ou_entrega deve ser "retirada" ou "entrega".'
+    });
+  }
+  if (dados.data_encomenda || dados.periodo_entrega || dados.horario_entrega) {
+    const v = validarDataHorarioPedido({
+      data_encomenda: dados.data_encomenda,
+      retirada_ou_entrega: dados.retirada_ou_entrega,
+      periodo_entrega: dados.periodo_entrega,
+      horario_entrega: dados.horario_entrega
+    });
+    if (!v.valido) {
+      pendencias.push({
+        campo: campoDoCodigoHorario(v.codigo),
+        codigo: v.codigo || 'HORARIO_INVALIDO',
+        mensagem: v.mensagem || v.erro || 'Data/horário inválido.',
+        ...(v.atendimento_humano ? { atendimento_humano: true } : {})
+      });
+    }
+  }
+  return pendencias;
+}
+
+export type ResultadoLote =
+  | { ok: false; resposta: Record<string, any> }
+  | { ok: true; canal: Canal; itens: ItemMontado[]; avisos: any[]; dados: DadosEncomenda };
+
+// Valida a lista inteira. Não grava nada. Devolve TODAS as pendências de uma vez.
+export async function validarLote(db: D1Database, body: any, carrinho: Carrinho | null): Promise<ResultadoLote> {
+  const canal = conferirCanal(body.canal, carrinho);
+  if (typeof canal !== 'string') return { ok: false, resposta: canal };
+
+  const entradas: EntradaItem[] = Array.isArray(body.itens) ? body.itens : [];
+  if (entradas.length === 0) {
+    return { ok: false, resposta: { sucesso: false, codigo: 'ITENS_OBRIGATORIOS', mensagem: 'Envie a lista de itens em "itens".' } };
+  }
+  if (entradas.length > LIMITE_ITENS_LOTE) {
+    return { ok: false, resposta: { sucesso: false, codigo: 'LOTE_MUITO_GRANDE', mensagem: `Envie no máximo ${LIMITE_ITENS_LOTE} itens por lote.` } };
+  }
+
+  const dados = dadosEncomendaDoCorpo(body);
+  const pendencias: Pendencia[] = validarDadosEncomenda(dados);
+  const itens: ItemMontado[] = [];
+  const avisos: any[] = [];
+  const ctx = novoContextoCatalogo();
+
+  for (let indice = 0; indice < entradas.length; indice++) {
+    const entrada = entradas[indice] || {};
+    const r = await resolverItem(db, canal, entrada, ctx, true);
+    if (!r.ok) {
+      const qtd = parseQuantidadeItem(entrada.quantidade);
+      pendencias.push({
+        indice,
+        ...r.pendencia,
+        item: r.pendencia.item || String(entrada.nome || entrada.produto || ''),
+        quantidade: qtd.valida && qtd.informada ? qtd.valor : null
+      });
+      continue;
+    }
+    itens.push(r.item);
+    const aviso = avisoProduto(r.produto);
+    if (aviso) avisos.push({ indice, ...aviso });
+  }
+
+  if (pendencias.length) {
+    return {
+      ok: false,
+      resposta: {
+        sucesso: false,
+        codigo: 'ITENS_PENDENTES',
+        mensagem: 'Nenhum item foi adicionado. Resolva as pendências e envie a lista completa novamente.',
+        pendencias,
+        itens_validos: itens.length,
+        itens_recebidos: entradas.length
+      }
+    };
+  }
+  return { ok: true, canal, itens, avisos, dados };
+}
+
+// --- idempotência ---
+
+async function sha256(texto: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
+  return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// sourceMessageId direto, ou o hash dos IDs humanos do lote (ordem não importa)
+export async function idMensagemOrigem(body: any): Promise<string> {
+  const direto = String(body.sourceMessageId || body.source_message_id || '').trim();
+  if (direto) return direto;
+  const lista = body.sourceMessageIds || body.source_message_ids;
+  if (Array.isArray(lista) && lista.length) {
+    const ids = lista.map((x: any) => String(x).trim()).filter(Boolean).sort();
+    if (ids.length) return `sha256:${await sha256(ids.join('|'))}`;
+  }
+  return '';
+}
+
+export async function obterOperacao(db: D1Database, conversationId: string, sourceMessageId: string, tipo: string): Promise<any | null> {
+  const row = await db.prepare(`
+    SELECT resposta_json FROM chatbot_operacoes
+    WHERE conversation_id = ? AND source_message_id = ? AND tipo_operacao = ?
+  `).bind(conversationId, sourceMessageId, tipo).first<{ resposta_json: string }>();
+  if (!row) return null;
+  try { return JSON.parse(row.resposta_json); } catch { return {}; }
+}
+
+// INSERT sem OR IGNORE: na corrida de duas chamadas iguais, a segunda falha
+// na chave primária e o batch inteiro (incluindo o carrinho) é desfeito.
+export function stmtRegistrarOperacao(
+  db: D1Database,
+  conversationId: string,
+  sourceMessageId: string,
+  tipo: string,
+  requestId: string,
+  resposta: any
+): D1PreparedStatement {
+  return db.prepare(`
+    INSERT INTO chatbot_operacoes (conversation_id, source_message_id, tipo_operacao, request_id, resposta_json)
+    VALUES (?, ?, ?, ?, ?)
+  `).bind(conversationId, sourceMessageId, tipo, requestId || null, JSON.stringify(resposta));
+}
+
+export function respostaDuplicada(anterior: any) {
+  return { ...anterior, sucesso: true, duplicado: true, mensagem: 'Esta operação já foi processada.' };
+}
+
+export function ehViolacaoUnica(erro: any): boolean {
+  return /UNIQUE constraint failed|PRIMARY KEY/i.test(String(erro?.message || erro));
+}
+
+// --- relatório de cadastros conflitantes (revisão comercial) ---
+
+export function relatorioConflitosCatalogo(produtos: Produto[]) {
+  const ativos = produtos.filter(p => p.ativo === 1);
+  const resumo = (p: Produto) => ({
+    id: p.id, nome: p.nome, tamanho: p.tamanho || '', preco: p.preco,
+    unidade: p.unidade || '', classe: p.classe || '', recheio: p.recheio || '', grupo_variacao: p.grupo_variacao || ''
+  });
+  const conflitos: any[] = [];
+
+  const porNome = new Map<string, Produto[]>();
+  for (const p of ativos) {
+    const k = `${p.canal}|${p.nome_normalizado || normalizeText(p.nome)}`;
+    porNome.set(k, [...(porNome.get(k) || []), p]);
+  }
+  for (const membros of porNome.values()) {
+    if (membros.length < 2) continue;
+    const comTam = membros.filter(p => p.tamanho);
+    const semTam = membros.filter(p => !p.tamanho);
+    const base = { canal: membros[0].canal, nome: membros[0].nome, produtos: membros.map(resumo) };
+    if (comTam.length && semTam.length) {
+      conflitos.push({ tipo: 'TAMANHO_MISTO', ...base, descricao: 'Mesmo nome com cadastros com e sem tamanho: o pedido sem tamanho é ambíguo.' });
+    } else if (semTam.length > 1) {
+      const precos = new Set(semTam.map(p => Number(p.preco_numerico)));
+      conflitos.push(precos.size > 1
+        ? { tipo: 'VARIACAO_SEM_COLUNA', ...base, descricao: 'Mesmo nome, sem tamanho e com preços diferentes: a variação não está numa coluna própria.' }
+        : { tipo: 'DUPLICADO', ...base, descricao: 'Mesmo nome e mesmo preço, sem tamanho: possível cadastro repetido.' });
+    } else {
+      const tams = comTam.map(p => p.tamanho.toUpperCase());
+      if (new Set(tams).size < tams.length) {
+        conflitos.push({ tipo: 'TAMANHO_REPETIDO', ...base, descricao: 'Mais de um cadastro com o mesmo nome e tamanho.' });
+      }
+    }
+  }
+
+  // tamanho escrito no nome ("TORTA DECORADA P") sem grupo_variacao
+  const tamanhoNoNome = new Map<string, Produto[]>();
+  for (const p of ativos) {
+    const m = /^(.*\S)\s+([PMG])$/i.exec(p.nome.trim());
+    if (!m || p.grupo_variacao) continue;
+    const k = `${p.canal}|${normalizeText(m[1])}`;
+    tamanhoNoNome.set(k, [...(tamanhoNoNome.get(k) || []), p]);
+  }
+  for (const membros of tamanhoNoNome.values()) {
+    if (membros.length < 2) continue;
+    conflitos.push({
+      tipo: 'TAMANHO_NO_NOME',
+      canal: membros[0].canal,
+      nome: membros[0].nome.replace(/\s+[PMG]$/i, ''),
+      produtos: membros.map(resumo),
+      descricao: 'Tamanho escrito no nome e sem grupo_variacao: pedido pelo nome base fica ambíguo.'
+    });
+  }
+
+  // mesmo produto com tamanhos diferentes entre Cliente e Revenda
+  const tamanhosPorCanal = new Map<string, Record<string, Set<string>>>();
+  for (const p of ativos) {
+    if (!p.tamanho) continue;
+    const k = p.nome_normalizado || normalizeText(p.nome);
+    const reg = tamanhosPorCanal.get(k) || {};
+    (reg[p.canal] = reg[p.canal] || new Set()).add(p.tamanho.toUpperCase());
+    tamanhosPorCanal.set(k, reg);
+  }
+  for (const [k, reg] of tamanhosPorCanal) {
+    const cli = Array.from(reg.Cliente || []).sort().join(',');
+    const rev = Array.from(reg.Revenda || []).sort().join(',');
+    if (cli && rev && cli !== rev) {
+      const nome = ativos.find(p => (p.nome_normalizado || normalizeText(p.nome)) === k)!.nome;
+      conflitos.push({
+        tipo: 'TAMANHOS_DIFERENTES_ENTRE_CANAIS',
+        nome,
+        tamanhos: { Cliente: tamanhosOrdenadosLista(reg.Cliente), Revenda: tamanhosOrdenadosLista(reg.Revenda) },
+        descricao: 'O mesmo produto tem tamanhos diferentes no Cliente e na Revenda.'
+      });
+    }
+  }
+
+  return { total: conflitos.length, conflitos };
+}
+
+function tamanhosOrdenadosLista(s?: Set<string>): string[] {
+  return Array.from(s || []).sort((a, b) => ORDEM_TAMANHO.indexOf(a) - ORDEM_TAMANHO.indexOf(b));
+}

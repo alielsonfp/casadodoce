@@ -41,10 +41,12 @@ Content-Type: application/json
 | | `POST` | `/api/auth/alterar-senha` | Bearer JWT | Troca de senha com hash seguro PBKDF2 |
 | **Chatbot & WhatsApp** | `ALL` | `/api/chatbot/produtos` | Pública | Busca inteligente no catálogo com 858 itens |
 | | `ALL` | `/api/chatbot/carrinho` | Pública | Consulta de carrinho da conversa, total parcial e itens ativos |
-| | `POST` | `/api/chatbot/carrinho/item` | Pública | Adiciona produto com busca automática de preço no D1 |
+| | `POST` | `/api/chatbot/carrinho/item` | Pública | Adiciona um item (preço sempre do D1; mesmas validações do lote) |
+| | `POST` | `/api/chatbot/carrinho/validar-lote` | Pública | Valida uma lista de itens sem gravar nada |
+| | `POST` | `/api/chatbot/carrinho/adicionar-lote` | Pública | Grava a lista inteira de forma atômica e idempotente |
 | | `ALL` | `/api/chatbot/carrinho/remover-item` | Pública | Remove item específico do carrinho ou decrementa quantidade |
 | | `ALL` | `/api/chatbot/limpar-carrinho` | Pública | Esvazia todos os itens do carrinho em aberto |
-| | `ALL` | `/api/chatbot/encomenda` | Pública | Define data, tipo (entrega/retirada) e loja |
+| | `ALL` | `/api/chatbot/encomenda` | Pública | Define data, tipo (entrega/retirada), loja, período e horário |
 | | `POST` | `/api/chatbot/pedido` | Pública | Fecha o pedido com anti-duplicidade em 5 minutos |
 | | `ALL` | `/api/chatbot/cliente` | Pública | Consulta e cadastra cliente com sync no Chatvolt CRM |
 | | `ALL` | `/api/chatbot/enviar-catalogo` | Pública | Dispara envio do catálogo PDF no WhatsApp do cliente via Chatvolt |
@@ -251,7 +253,7 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
 ---
 
 #### `POST /api/chatbot/carrinho/item`
-Adiciona ou incrementa um item no carrinho da conversa. **Se o bot não informar o preço, o Worker pesquisa automaticamente o valor oficial no catálogo D1**. Também associa o nome e endereço do cliente caso o telefone já exista na base.
+Adiciona ou incrementa um item no carrinho da conversa. **O preço vem sempre do catálogo D1** (preço enviado pelo bot é ignorado) e valem as mesmas regras do lote: `canal` obrigatório, tamanho/variação obrigatórios quando o produto tem mais de uma opção, peso explícito com `unidade: "kg"` para produtos por kg e `PRODUTO_NAO_ENCONTRADO` em vez de item com preço zero (veja os códigos em *Itens em Lote*). `sourceMessageId` é opcional aqui. Também associa o nome e endereço do cliente caso o telefone já exista na base.
 * **Aliases aceitos**: `/api/chatbot/adicionar-item`, `/api/chatbot/adicionar-carrinho`.
 * **Suporte a Quantidades Decimais**: O campo `quantidade` aceita tanto inteiros quanto decimais (ex: `0.5`, `"0.5"`, `"0,5"`), essencial para itens vendidos por peso (`kg`), como Empadões e Tortas.
 
@@ -295,6 +297,104 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
   "atendimento": { "aberto_agora": true }
 }
 ```
+
+---
+
+#### `POST /api/chatbot/carrinho/validar-lote` e `POST /api/chatbot/carrinho/adicionar-lote` (Itens em Lote)
+Fluxo recomendado para o Worker: valida a lista inteira e só então grava. A API é a autoridade sobre produto, tamanho, peso, preço, canal e data/horário.
+* **`validar-lote`** (alias `validar-itens`): valida tudo e **não grava nada**. Devolve todas as pendências de uma vez.
+* **`adicionar-lote`** (alias `carrinho/itens`): valida de novo e grava **todos os itens numa transação**. Se qualquer item falhar, nenhum entra. O lote **soma** ao carrinho existente (nunca apaga itens).
+* **Obrigatórios**: `conversationId` e `canal` (`Cliente` ou `Revenda`) nos dois; em `adicionar-lote` também `sourceMessageId` (ou `sourceMessageIds`, lista com os IDs das mensagens humanas do lote, a ordem não importa) e `requestId`.
+* **Idempotência**: a mesma `conversationId` + `sourceMessageId` devolve o resultado anterior com `"duplicado": true`, sem gravar de novo. Mensagens diferentes do cliente são operações diferentes.
+* **Preço**: sempre do catálogo. `preco`, `preco_numerico` e `subtotal` enviados pelo bot são ignorados.
+* **Itens**: `nome` (ou `produto_id`), `tamanho` (só `P`/`M`/`G`), `variacao` (opção quando não é tamanho, ex.: `"6"` para Caixa com 6 doces), `quantidade`, `unidade` (`unidade` ou `kg`; `g` é convertido), `observacao`.
+* **Peso**: produto vendido por kg exige `unidade: "kg"` e a quantidade em kg. "1 bolo de laranja de 2 kg" = `{"nome": "BOLO DE LARANJA", "quantidade": 2, "unidade": "kg"}`. Peso nunca vai em `tamanho` nem só na observação.
+* **`produto_id`**: aceito, mas precisa corresponder ao nome, canal e tamanho pedidos (`PRODUTO_DIVERGENTE`).
+* **Dados da encomenda** (`data_encomenda`, `retirada_ou_entrega`, `loja`, `periodo_entrega`, `horario_entrega`): validados quando enviados e gravados nos campos do carrinho. O fechamento usa esses valores quando a chamada não os repete.
+
+##### 💻 cURL:
+```bash
+curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/carrinho/adicionar-lote" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "conversationId": "cmu61ok4s0zf0v3qegqg37s9y",
+    "sourceMessageId": "msg_123",
+    "requestId": "req_abc",
+    "canal": "Cliente",
+    "data_encomenda": "2026-12-15",
+    "retirada_ou_entrega": "retirada",
+    "loja": "Cocal do Sul",
+    "periodo_entrega": "tarde",
+    "horario_entrega": "15:00",
+    "itens": [
+      { "nome": "BEIJINHO", "tamanho": "M", "quantidade": 20 },
+      { "nome": "BOLO DE LARANJA", "quantidade": 2, "unidade": "kg" }
+    ]
+  }'
+```
+
+##### Resposta com pendências (nada foi gravado):
+```json
+{
+  "sucesso": false,
+  "codigo": "ITENS_PENDENTES",
+  "mensagem": "Nenhum item foi adicionado. Resolva as pendências e envie a lista completa novamente.",
+  "pendencias": [
+    {
+      "indice": 0,
+      "item": "BEIJINHO",
+      "quantidade": 20,
+      "campo": "tamanho",
+      "codigo": "TAMANHO_OBRIGATORIO",
+      "opcoes": ["P", "M", "G"],
+      "opcoes_detalhe": [{ "produto_id": 1, "rotulo": "P", "preco_numerico": 1.7 }],
+      "mensagem": "Informe o tamanho do BEIJINHO: P, M ou G."
+    }
+  ],
+  "itens_validos": 1,
+  "itens_recebidos": 2
+}
+```
+
+##### Resposta de sucesso (`adicionar-lote`):
+```json
+{
+  "sucesso": true,
+  "codigo": "ITENS_ADICIONADOS",
+  "mensagem": "2 itens adicionados ao carrinho.",
+  "sourceMessageId": "msg_123",
+  "requestId": "req_abc",
+  "itens_adicionados": [
+    { "produto_id": 147, "nome": "BOLO DE LARANJA", "tamanho": "", "quantidade": 2, "unidade": "kg", "preco_numerico": 39, "subtotal": 78, "preco_tipo": "estimado" }
+  ],
+  "avisos": [],
+  "carrinho": { "chave": "cmu61ok4s0zf0v3qegqg37s9y", "canal": "Cliente", "total_parcial": 116, "periodo_entrega": "tarde", "horario_entrega": "15:00" }
+}
+```
+
+##### Códigos de pendência:
+| Código | Campo | Quando |
+|---|---|---|
+| `TAMANHO_OBRIGATORIO` | `tamanho` | Produto com mais de um tamanho no catálogo e `tamanho` vazio. `opcoes` vem do banco (ex.: Ameixa só P, M). |
+| `TAMANHO_INVALIDO` | `tamanho` | Tamanho que o produto não tem, ou valor que não é P/M/G (ex.: `"2kg"`). |
+| `VARIACAO_OBRIGATORIA` | `variacao` / `produto` | Mesmo nome com opções que não são tamanho (Caixa de Doces 2/4/6/9/12, Rosado doce x copinho) ou nome genérico que casa com vários produtos ("torta decorada", "nozes"). Nunca escolhe o primeiro cadastro. |
+| `VARIACAO_INVALIDA` | `variacao` | A opção enviada não existe. |
+| `PESO_OBRIGATORIO` | `peso` | Produto por kg sem `quantidade` + `unidade: "kg"`. Nunca assume 1 kg. |
+| `UNIDADE_INVALIDA` | `unidade` | Unidade desconhecida, ou kg em produto vendido por unidade. |
+| `QUANTIDADE_OBRIGATORIA` / `QUANTIDADE_INVALIDA` | `quantidade` | Quantidade ausente (no lote), zero, negativa ou fracionada em produto por unidade. |
+| `PRODUTO_NAO_ENCONTRADO` | `produto` | Nome sem correspondência no catálogo do canal. Nunca cria item com preço zero. |
+| `PRODUTO_DIVERGENTE` | `produto_id` / `canal` / `tamanho` | `produto_id` não corresponde ao nome, canal ou tamanho pedidos. |
+| `PRECO_INDISPONIVEL` | `preco` | Produto sem preço que não está marcado como sob consulta. |
+| `DATA_*`, `PERIODO_*`, `HORARIO_*`, `PEDIDO_*` | `data_encomenda` / `periodo_entrega` / `horario_entrega` | Mesmas regras do fechamento. |
+
+Produtos **personalizados** e **sob consulta** são válidos e não bloqueiam o lote; voltam em `avisos` com `mensagem_agente`.
+
+Erros gerais (fora de `pendencias`): `CANAL_OBRIGATORIO`, `CANAL_INVALIDO`, `CANAL_DIVERGENTE` (carrinho já tem itens de outro canal; limpar antes), `ITENS_OBRIGATORIOS`, `LOTE_MUITO_GRANDE` (máx. 50), e HTTP 400 para `CONVERSATION_ID_OBRIGATORIO`, `SOURCE_MESSAGE_ID_OBRIGATORIO`, `REQUEST_ID_OBRIGATORIO`.
+
+---
+
+#### `GET /api/admin/produtos/conflitos-variacao` (Relatório de Cadastros Conflitantes)
+Lista cadastros que deixam o pedido ambíguo, para revisão comercial: mesmo nome com e sem tamanho, variação sem coluna própria, duplicados, tamanho escrito no nome sem `grupo_variacao` e tamanhos diferentes entre Cliente e Revenda. Requer Bearer JWT. Não altera nada.
 
 ---
 

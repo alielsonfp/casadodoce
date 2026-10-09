@@ -52,6 +52,9 @@ export interface Produto {
   personalizado?: number;
   tipo_personalizado?: string | null;
   preco_tipo?: 'fixo' | 'estimado' | 'sob_consulta' | null;
+  grupo_variacao?: string | null;
+  tipo_variacao?: string | null;
+  valor_variacao?: string | null;
   ativo: number;
   atualizado_em?: string;
 }
@@ -83,6 +86,9 @@ export interface Carrinho {
   data_encomenda?: string;
   retirada_ou_entrega?: string;
   loja?: string;
+  periodo_entrega?: string;
+  horario_entrega?: string;
+  canal?: string;
   status: 'aberto' | 'abandonado' | 'convertido';
   ultima_atualizacao?: string;
 }

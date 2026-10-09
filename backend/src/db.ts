@@ -84,7 +84,7 @@ export async function atualizarUsuario(
 }
 
 // Helpers de NLP e Sanitização para Busca Inteligente
-const STOP_WORDS = new Set(['de', 'da', 'do', 'das', 'dos', 'com', 'e', 'em', 'para', 'c', 'ao', 'a', 'o']);
+export const STOP_WORDS = new Set(['de', 'da', 'do', 'das', 'dos', 'com', 'e', 'em', 'para', 'c', 'ao', 'a', 'o']);
 
 const SYNONYM_MAP: Record<string, string> = {
   'martha': 'marta',
@@ -94,7 +94,7 @@ const SYNONYM_MAP: Record<string, string> = {
   'estrogonofe': 'strogonoff'
 };
 
-function sanitizarTermoBusca(termo: string): string {
+export function sanitizarTermoBusca(termo: string): string {
   let limpo = normalizeText(termo);
 
   for (const [chave, valor] of Object.entries(SYNONYM_MAP)) {
@@ -105,7 +105,7 @@ function sanitizarTermoBusca(termo: string): string {
   return limpo;
 }
 
-function singularizarToken(token: string): string {
+export function singularizarToken(token: string): string {
   if (token.endsWith('oes')) return token.slice(0, -3) + 'ao';
   if (token.endsWith('ns')) return token.slice(0, -2) + 'm';
   if (token.endsWith('es') && token.length > 4) return token.slice(0, -2);
@@ -121,7 +121,7 @@ const ACENTOS_POR_VOGAL: Record<string, string[]> = {
   u: ['ú']
 };
 
-function gerarVariantesToken(token: string): string[] {
+export function gerarVariantesToken(token: string): string[] {
   const variantes = new Set<string>();
   const base = token.toLowerCase();
   variantes.add(base);
@@ -576,27 +576,31 @@ export async function obterCarrinho(db: D1Database, chave: string): Promise<Carr
     .first<Carrinho>();
 }
 
-export async function salvarCarrinho(
-  db: D1Database,
-  carrinho: {
-    chave: string;
-    conversation_id?: string;
-    telefone?: string;
-    cliente?: string;
-    endereco?: string;
-    itens_json: string;
-    total_parcial: number;
-    data_encomenda?: string;
-    retirada_ou_entrega?: string;
-    loja?: string;
-    status?: string;
-  }
-): Promise<void> {
+export type DadosCarrinho = {
+  chave: string;
+  conversation_id?: string;
+  telefone?: string;
+  cliente?: string;
+  endereco?: string;
+  itens_json: string;
+  total_parcial: number;
+  data_encomenda?: string;
+  retirada_ou_entrega?: string;
+  loja?: string;
+  periodo_entrega?: string;
+  horario_entrega?: string;
+  canal?: string;
+  status?: string;
+};
+
+// Statement do upsert, separado para poder entrar num db.batch() (transação)
+export function stmtSalvarCarrinho(db: D1Database, carrinho: DadosCarrinho): D1PreparedStatement {
   const sql = `
     INSERT INTO carrinhos (
       chave, conversation_id, telefone, cliente, endereco, itens_json, total_parcial,
-      data_encomenda, retirada_ou_entrega, loja, status, ultima_atualizacao
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'aberto'), datetime('now', 'localtime'))
+      data_encomenda, retirada_ou_entrega, loja, periodo_entrega, horario_entrega, canal,
+      status, ultima_atualizacao
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'aberto'), datetime('now', 'localtime'))
     ON CONFLICT(chave) DO UPDATE SET
       conversation_id = COALESCE(excluded.conversation_id, carrinhos.conversation_id),
       telefone = COALESCE(excluded.telefone, carrinhos.telefone),
@@ -607,11 +611,14 @@ export async function salvarCarrinho(
       data_encomenda = COALESCE(excluded.data_encomenda, carrinhos.data_encomenda),
       retirada_ou_entrega = COALESCE(excluded.retirada_ou_entrega, carrinhos.retirada_ou_entrega),
       loja = COALESCE(excluded.loja, carrinhos.loja),
+      periodo_entrega = COALESCE(excluded.periodo_entrega, carrinhos.periodo_entrega),
+      horario_entrega = COALESCE(excluded.horario_entrega, carrinhos.horario_entrega),
+      canal = COALESCE(excluded.canal, carrinhos.canal),
       status = COALESCE(excluded.status, carrinhos.status),
       ultima_atualizacao = datetime('now', 'localtime')
   `;
 
-  await db.prepare(sql).bind(
+  return db.prepare(sql).bind(
     carrinho.chave,
     carrinho.conversation_id || null,
     carrinho.telefone || null,
@@ -622,8 +629,28 @@ export async function salvarCarrinho(
     carrinho.data_encomenda || null,
     carrinho.retirada_ou_entrega || null,
     carrinho.loja || null,
+    carrinho.periodo_entrega || null,
+    carrinho.horario_entrega || null,
+    carrinho.canal || null,
     carrinho.status || 'aberto'
-  ).run();
+  );
+}
+
+export async function salvarCarrinho(db: D1Database, carrinho: DadosCarrinho): Promise<void> {
+  await stmtSalvarCarrinho(db, carrinho).run();
+}
+
+// Esvazia o carrinho e apaga os dados da encomenda e o canal. O upsert acima
+// usa COALESCE (null mantém o valor antigo), por isso a limpeza tem SQL próprio.
+export async function limparCarrinho(db: D1Database, chave: string): Promise<void> {
+  await db.prepare(`
+    UPDATE carrinhos SET
+      itens_json = '[]', total_parcial = 0,
+      data_encomenda = NULL, retirada_ou_entrega = NULL, loja = NULL,
+      periodo_entrega = NULL, horario_entrega = NULL, canal = NULL,
+      status = 'aberto', ultima_atualizacao = datetime('now', 'localtime')
+    WHERE chave = ?
+  `).bind(chave).run();
 }
 
 export async function listarCarrinhos(
@@ -850,12 +877,14 @@ export async function registrarLogAuditoria(
 }
 
 // 8. BUSCA AUTOMÁTICA DE PREÇO DE PRODUTO
-export async function buscarPrecoProduto(
+// Candidatos de produto para um nome digitado pelo cliente (ativos, do canal).
+// Cada palavra precisa aparecer no nome (com variantes de plural/acento).
+// NÃO escolhe o vencedor: quem chama decide e trata a ambiguidade.
+export async function buscarCandidatosProduto(
   db: D1Database,
   nome: string,
-  canal: string = 'Cliente',
-  tamanho?: string
-): Promise<{ id: number; preco: string; preco_numerico: number; nome: string } | null> {
+  canal: string
+): Promise<Produto[]> {
   const termoTratado = sanitizarTermoBusca(nome);
   const termoNorm = normalizeText(nome);
   const palavras = termoTratado
@@ -863,22 +892,16 @@ export async function buscarPrecoProduto(
     .map(p => p.trim())
     .filter(p => p.length > 0 && !STOP_WORDS.has(p));
 
-  let whereClauses: string[] = ['LOWER(canal) = LOWER(?)', 'ativo = 1'];
-  let params: any[] = [canal];
-
-  if (tamanho) {
-    whereClauses.push('(tamanho IS NULL OR UPPER(tamanho) = UPPER(?))');
-    params.push(tamanho);
-  }
+  const whereClauses: string[] = ['LOWER(canal) = LOWER(?)', 'ativo = 1'];
+  const params: any[] = [canal];
 
   if (palavras.length === 0) {
-    whereClauses.push('(nome_normalizado = ? OR nome_normalizado LIKE ? OR LOWER(nome) LIKE ?)');
-    params.push(termoNorm, `%${termoNorm}%`, `%${termoNorm}%`);
+    whereClauses.push('(nome_normalizado LIKE ? OR LOWER(nome) LIKE ?)');
+    params.push(`%${termoNorm}%`, `%${termoNorm}%`);
   } else {
     for (const palavra of palavras) {
-      const variantes = gerarVariantesToken(palavra);
       const orClauses: string[] = [];
-      for (const v of variantes) {
+      for (const v of gerarVariantesToken(palavra)) {
         orClauses.push('nome_normalizado LIKE ? OR LOWER(nome) LIKE ?');
         params.push(`%${v}%`, `%${v}%`);
       }
@@ -886,60 +909,34 @@ export async function buscarPrecoProduto(
     }
   }
 
-  // Busca lista de candidatos e ordena por relevância
-  const sql = `
-    SELECT id, nome, nome_normalizado, preco, preco_numerico 
-    FROM produtos 
-    WHERE ${whereClauses.join(' AND ')} 
-    ORDER BY 
-      (CASE 
-        WHEN nome_normalizado = ? THEN 0
-        WHEN nome_normalizado LIKE ? || '%' THEN 1
-        WHEN nome_normalizado LIKE '%' || ? || '%' THEN 2
-        ELSE 3
-      END) ASC,
-      id ASC
-    LIMIT 20
-  `;
-  const { results } = await db.prepare(sql).bind(...params, termoNorm, termoNorm, termoNorm).all<any>();
-  let candidatos = results || [];
+  const { results } = await db.prepare(`
+    SELECT * FROM produtos
+    WHERE ${whereClauses.join(' AND ')}
+    ORDER BY (CASE WHEN nome_normalizado = ? THEN 0 WHEN nome_normalizado LIKE ? || '%' THEN 1 ELSE 2 END) ASC, id ASC
+    LIMIT 40
+  `).bind(...params, termoNorm, termoNorm).all<Produto>();
+  return results || [];
+}
 
-  // Fallback caso palavras compostas não casem em conjunto
-  if (candidatos.length === 0 && termoNorm) {
-    const fallbackSql = `
-      SELECT id, nome, nome_normalizado, preco, preco_numerico 
-      FROM produtos 
-      WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND (nome_normalizado LIKE ? OR LOWER(nome) LIKE ?)
-      ${tamanho ? 'AND (tamanho IS NULL OR UPPER(tamanho) = UPPER(?))' : ''}
-      ORDER BY 
-        (CASE WHEN nome_normalizado LIKE ? || '%' THEN 0 ELSE 1 END) ASC,
-        id ASC
-      LIMIT 10
-    `;
-    const fallbackParams: any[] = [canal, `%${termoNorm}%`, `%${termoNorm}%`];
-    if (tamanho) fallbackParams.push(tamanho);
-    fallbackParams.push(termoNorm);
-    const { results: fbRes } = await db.prepare(fallbackSql).bind(...fallbackParams).all<any>();
-    candidatos = fbRes || [];
-  }
+// Todos os cadastros ativos do canal com um destes nomes normalizados
+export async function listarProdutosPorNomes(db: D1Database, canal: string, nomesNormalizados: string[]): Promise<Produto[]> {
+  if (nomesNormalizados.length === 0) return [];
+  const { results } = await db.prepare(`
+    SELECT * FROM produtos
+    WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND nome_normalizado IN (${nomesNormalizados.map(() => '?').join(', ')})
+    ORDER BY id ASC
+  `).bind(canal, ...nomesNormalizados).all<Produto>();
+  return results || [];
+}
 
-  if (candidatos.length === 0) return null;
-
-  const pontuarCandidato = (produto: any) => {
-    const nomeProdutoNorm = produto.nome_normalizado || normalizeText(produto.nome || '');
-    if (nomeProdutoNorm === termoNorm) return 0;
-    if (nomeProdutoNorm.startsWith(termoNorm)) return 1;
-    if (nomeProdutoNorm.includes(termoNorm)) return 2;
-    return 3;
-  };
-
-  candidatos.sort((a, b) => {
-    const diff = pontuarCandidato(a) - pontuarCandidato(b);
-    return diff !== 0 ? diff : a.id - b.id;
-  });
-
-  const melhor = candidatos[0];
-  return { id: melhor.id, preco: melhor.preco, preco_numerico: melhor.preco_numerico, nome: melhor.nome };
+// Produtos ativos do canal que pertencem a algum grupo_variacao (coluna da 0012)
+export async function listarProdutosComGrupo(db: D1Database, canal: string): Promise<Produto[]> {
+  const { results } = await db.prepare(`
+    SELECT * FROM produtos
+    WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND grupo_variacao IS NOT NULL AND grupo_variacao != ''
+    ORDER BY id ASC
+  `).bind(canal).all<Produto>();
+  return results || [];
 }
 
 // 9. GESTÃO COMPLETA DE CLIENTES

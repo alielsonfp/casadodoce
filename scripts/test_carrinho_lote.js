@@ -1,0 +1,305 @@
+// Testes de integração do carrinho em lote (validar-lote / adicionar-lote) e do
+// endpoint antigo de item, contra uma API rodando com o catálogo real.
+// NUNCA apontar para produção: grava carrinhos e pedidos de teste.
+//
+// Uso (banco local isolado):
+//   cd backend && npx wrangler dev --local --persist-to .wrangler/teste --port 8788
+//   node scripts/test_carrinho_lote.js            (BASE_URL padrão: http://127.0.0.1:8788)
+import assert from 'node:assert';
+
+const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:8788';
+if (/workers\.dev|casadodoce\.com/.test(BASE_URL)) {
+  console.error('Recusado: este teste grava dados e não pode rodar contra produção.');
+  process.exit(1);
+}
+
+const rodada = Date.now().toString(36);
+let seq = 0;
+const novaConversa = () => `teste-lote-${rodada}-${++seq}`;
+const ENCOMENDA = {
+  data_encomenda: '2026-12-15',
+  retirada_ou_entrega: 'retirada',
+  loja: 'Cocal do Sul',
+  periodo_entrega: 'tarde',
+  horario_entrega: '15:00'
+};
+
+async function post(rota, body) {
+  const res = await fetch(`${BASE_URL}${rota}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const json = await res.json();
+  return { status: res.status, ...json };
+}
+const validar = (conversationId, itens, extra = {}) =>
+  post('/api/chatbot/carrinho/validar-lote', { conversationId, canal: 'Cliente', itens, ...ENCOMENDA, ...extra });
+const adicionar = (conversationId, itens, extra = {}) =>
+  post('/api/chatbot/carrinho/adicionar-lote', {
+    conversationId, canal: 'Cliente', sourceMessageId: `msg-${++seq}`, requestId: `req-${seq}`, itens, ...ENCOMENDA, ...extra
+  });
+const carrinho = async (conversationId) => (await post('/api/chatbot/carrinho', { conversationId })).carrinho;
+const pendencia = (r, i = 0) => r.pendencias?.[i];
+
+const testes = [];
+const teste = (nome, fn) => testes.push({ nome, fn });
+
+// --- exemplos da especificação ---
+
+teste('1. Beijinho sem tamanho -> TAMANHO_OBRIGATORIO P, M, G', async () => {
+  const r = await validar(novaConversa(), [{ nome: 'beijinho', quantidade: 20 }]);
+  assert.equal(r.sucesso, false);
+  assert.equal(r.codigo, 'ITENS_PENDENTES');
+  const p = pendencia(r);
+  assert.equal(p.codigo, 'TAMANHO_OBRIGATORIO');
+  assert.equal(p.item, 'BEIJINHO');
+  assert.equal(p.quantidade, 20);
+  assert.equal(p.campo, 'tamanho');
+  assert.deepEqual(p.opcoes, ['P', 'M', 'G']);
+  assert.equal(p.mensagem, 'Informe o tamanho do BEIJINHO: P, M ou G.');
+});
+
+teste('2. Ameixa G -> TAMANHO_INVALIDO com opções P, M (do banco, não fixas)', async () => {
+  const r = await validar(novaConversa(), [{ nome: 'Ameixa', tamanho: 'G', quantidade: 10 }]);
+  const p = pendencia(r);
+  assert.equal(p.codigo, 'TAMANHO_INVALIDO');
+  assert.deepEqual(p.opcoes, ['P', 'M']);
+  // e Ameixa sem tamanho só oferece P e M
+  const r2 = await validar(novaConversa(), [{ nome: 'Ameixa', quantidade: 10 }]);
+  assert.deepEqual(pendencia(r2).opcoes, ['P', 'M']);
+});
+
+teste('3. Caixa de Doces sem opção -> VARIACAO_OBRIGATORIA 2/4/6/9/12; "6" resolve', async () => {
+  const r = await validar(novaConversa(), [{ nome: 'caixa de doces', quantidade: 1 }]);
+  const p = pendencia(r);
+  assert.equal(p.codigo, 'VARIACAO_OBRIGATORIA');
+  assert.deepEqual(p.opcoes, ['Caixa com 2 doces', 'Caixa com 4 doces', 'Caixa com 6 doces', 'Caixa com 9 doces', 'Caixa com 12 doces']);
+  assert.equal(p.opcoes_detalhe.length, 5);
+  const ok = await validar(novaConversa(), [{ nome: 'caixa de doces', variacao: '6', quantidade: 1 }]);
+  assert.equal(ok.sucesso, true, JSON.stringify(ok));
+  assert.equal(ok.itens[0].preco_numerico, 29.9);
+});
+
+teste('4. Bolo de Laranja sem peso -> PESO_OBRIGATORIO (nunca assume 1 kg)', async () => {
+  for (const item of [{ nome: 'bolo de laranja', quantidade: 1 }, { nome: 'bolo de laranja' }, { nome: 'bolo de laranja', quantidade: 1, unidade: 'unidade' }]) {
+    const r = await validar(novaConversa(), [item]);
+    const p = pendencia(r);
+    assert.equal(p.codigo, 'PESO_OBRIGATORIO', JSON.stringify(item));
+    assert.equal(p.mensagem, 'Você deseja quantos kg de Bolo de Laranja?');
+  }
+});
+
+teste('5. "1 bolo de laranja de 2 kg" -> quantidade 2, unidade kg, R$ 78,00; peso em tamanho é recusado', async () => {
+  const r = await validar(novaConversa(), [{ nome: 'BOLO DE LARANJA', quantidade: 2, unidade: 'kg', tamanho: '' }]);
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  const i = r.itens[0];
+  assert.equal(i.nome, 'BOLO DE LARANJA');
+  assert.equal(i.quantidade, 2);
+  assert.equal(i.unidade, 'kg');
+  assert.equal(i.tamanho, '');
+  assert.equal(i.subtotal, 78);
+  assert.equal(i.observacao, undefined);
+  // 500 g vira 0,5 kg
+  const g = await validar(novaConversa(), [{ nome: 'bolo de laranja', quantidade: 500, unidade: 'g' }]);
+  assert.equal(g.itens[0].quantidade, 0.5);
+  const errado = await validar(novaConversa(), [{ nome: 'bolo de laranja', quantidade: 1, tamanho: '2kg' }]);
+  assert.equal(pendencia(errado).codigo, 'TAMANHO_INVALIDO');
+  assert.equal(pendencia(errado).campo, 'tamanho');
+});
+
+teste('6. Rosado ambíguo -> VARIACAO_OBRIGATORIA (nunca cai no copinho); Rosado M resolve o doce', async () => {
+  const r = await validar(novaConversa(), [{ nome: 'rosado', quantidade: 30 }]);
+  const p = pendencia(r);
+  assert.equal(p.codigo, 'VARIACAO_OBRIGATORIA');
+  assert.deepEqual(p.opcoes.slice(0, 3), ['P', 'M', 'G']);
+  assert.equal(p.opcoes.length, 5);
+  const m = await validar(novaConversa(), [{ nome: 'rosado', tamanho: 'M', quantidade: 30 }]);
+  assert.equal(m.sucesso, true, JSON.stringify(m));
+  assert.equal(m.itens[0].preco_numerico, 1.9);
+  assert.equal(m.itens[0].subtotal, 57);
+});
+
+teste('7. Lista com erro no terceiro item -> nenhum item entra no carrinho', async () => {
+  const conv = novaConversa();
+  const r = await adicionar(conv, [
+    { nome: 'brigadeiro', tamanho: 'P', quantidade: 10 },
+    { nome: 'bolo de laranja', quantidade: 2, unidade: 'kg' },
+    { nome: 'produto que nao existe xyz', quantidade: 1 }
+  ]);
+  assert.equal(r.codigo, 'ITENS_PENDENTES');
+  assert.equal(r.pendencias.length, 1);
+  assert.equal(r.pendencias[0].indice, 2);
+  assert.equal(r.pendencias[0].codigo, 'PRODUTO_NAO_ENCONTRADO');
+  assert.equal(r.itens_validos, 2);
+  assert.equal((await carrinho(conv)).itens.length, 0);
+});
+
+teste('8. Mesma mensagem processada de novo -> resultado anterior, sem duplicar itens', async () => {
+  const conv = novaConversa();
+  const corpo = {
+    conversationId: conv, canal: 'Cliente', sourceMessageIds: ['m-b', 'm-a'], requestId: 'req-1',
+    itens: [{ nome: 'brigadeiro', tamanho: 'P', quantidade: 10 }], ...ENCOMENDA
+  };
+  const r1 = await post('/api/chatbot/carrinho/adicionar-lote', corpo);
+  assert.equal(r1.sucesso, true, JSON.stringify(r1));
+  // mesmos IDs em outra ordem e outro requestId: é a mesma operação
+  const r2 = await post('/api/chatbot/carrinho/adicionar-lote', { ...corpo, sourceMessageIds: ['m-a', 'm-b'], requestId: 'req-2' });
+  assert.equal(r2.sucesso, true);
+  assert.equal(r2.duplicado, true);
+  assert.equal(r2.mensagem, 'Esta operação já foi processada.');
+  assert.equal(r2.carrinho.itens[0].quantidade, 10);
+  const c = await carrinho(conv);
+  assert.equal(c.itens.length, 1);
+  assert.equal(c.itens[0].quantidade, 10);
+  // mensagem diferente do cliente continua sendo outra solicitação
+  const r3 = await post('/api/chatbot/carrinho/adicionar-lote', { ...corpo, sourceMessageIds: ['m-c'], requestId: 'req-3' });
+  assert.equal(r3.duplicado, undefined);
+  assert.equal((await carrinho(conv)).itens[0].quantidade, 20);
+});
+
+// --- demais regras ---
+
+teste('9. Produto inexistente no endpoint antigo -> PRODUTO_NAO_ENCONTRADO e nada gravado', async () => {
+  const conv = novaConversa();
+  const r = await post('/api/chatbot/carrinho/item', { conversationId: conv, canal: 'Cliente', nome: 'Torta de Unicórnio Lunar', quantidade: 1 });
+  assert.equal(r.sucesso, false);
+  assert.equal(r.codigo, 'PRODUTO_NAO_ENCONTRADO');
+  assert.equal(r.item, 'Torta de Unicórnio Lunar');
+  assert.equal(r.mensagem, 'O produto não foi encontrado no catálogo.');
+  assert.equal((await carrinho(conv)).itens.length, 0);
+});
+
+teste('10. Preço enviado pelo bot é ignorado; produto_id precisa bater com nome/canal/tamanho', async () => {
+  const conv = novaConversa();
+  const r = await post('/api/chatbot/carrinho/item', {
+    conversationId: conv, canal: 'Cliente', nome: 'brigadeiro', tamanho: 'P', quantidade: 10, preco: 'R$ 0,01', preco_numerico: 0.01, subtotal: 0.1
+  });
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.equal(r.carrinho.itens[0].preco_numerico, 1.7);
+  assert.equal(r.carrinho.total_parcial, 17);
+  const idBrigadeiroP = r.carrinho.itens[0].produto_id;
+  const nomeErrado = await validar(novaConversa(), [{ nome: 'beijinho', produto_id: idBrigadeiroP, quantidade: 1 }]);
+  assert.equal(pendencia(nomeErrado).codigo, 'PRODUTO_DIVERGENTE');
+  const tamanhoErrado = await validar(novaConversa(), [{ nome: 'brigadeiro', produto_id: idBrigadeiroP, tamanho: 'G', quantidade: 1 }]);
+  assert.equal(pendencia(tamanhoErrado).codigo, 'PRODUTO_DIVERGENTE');
+  const canalErrado = await validar(novaConversa(), [{ produto_id: idBrigadeiroP, quantidade: 1 }], { canal: 'Revenda' });
+  assert.equal(pendencia(canalErrado).codigo, 'PRODUTO_DIVERGENTE');
+  assert.equal(pendencia(canalErrado).campo, 'canal');
+});
+
+teste('11. Canal: ausente -> CANAL_OBRIGATORIO; Revenda usa preço de Revenda; carrinho não mistura canais', async () => {
+  const semCanal = await post('/api/chatbot/carrinho/validar-lote', { conversationId: novaConversa(), itens: [{ nome: 'beijinho', tamanho: 'P', quantidade: 1 }] });
+  assert.equal(semCanal.codigo, 'CANAL_OBRIGATORIO');
+  const antigoSemCanal = await post('/api/chatbot/carrinho/item', { conversationId: novaConversa(), nome: 'beijinho', tamanho: 'P', quantidade: 1 });
+  assert.equal(antigoSemCanal.codigo, 'CANAL_OBRIGATORIO');
+  const conv = novaConversa();
+  const rev = await adicionar(conv, [{ nome: 'beijinho', tamanho: 'P', quantidade: 100 }], { canal: 'revenda' });
+  assert.equal(rev.sucesso, true, JSON.stringify(rev));
+  assert.equal(rev.carrinho.itens[0].preco_numerico, 1.45);
+  assert.equal(rev.carrinho.canal, 'Revenda');
+  const misturado = await adicionar(conv, [{ nome: 'beijinho', tamanho: 'P', quantidade: 1 }], { canal: 'Cliente' });
+  assert.equal(misturado.codigo, 'CANAL_DIVERGENTE');
+});
+
+teste('12. Lote soma ao carrinho existente e persiste data, período, horário, loja e canal', async () => {
+  const conv = novaConversa();
+  await adicionar(conv, [{ nome: 'brigadeiro', tamanho: 'P', quantidade: 10 }]);
+  const r = await adicionar(conv, [{ nome: 'brigadeiros', tamanho: 'p', quantidade: 5 }, { nome: 'beijinho m', quantidade: 20 }]);
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  const c = await carrinho(conv);
+  assert.equal(c.itens.length, 2);
+  assert.equal(c.itens.find(i => i.nome === 'BRIGADEIRO').quantidade, 15);
+  assert.equal(c.itens.find(i => i.nome === 'BEIJINHO').tamanho, 'M');
+  assert.equal(c.total_parcial, 15 * 1.7 + 20 * 1.9);
+  assert.equal(c.data_encomenda, '2026-12-15');
+  assert.equal(c.retirada_ou_entrega, 'retirada');
+  assert.equal(c.loja, 'Cocal do Sul');
+  assert.equal(c.periodo_entrega, 'tarde');
+  assert.equal(c.horario_entrega, '15:00');
+  assert.equal(c.canal, 'Cliente');
+});
+
+teste('13. validar-lote não grava nada', async () => {
+  const conv = novaConversa();
+  const r = await validar(conv, [{ nome: 'brigadeiro', tamanho: 'G', quantidade: 10 }]);
+  assert.equal(r.sucesso, true);
+  assert.equal(r.codigo, 'LOTE_VALIDO');
+  assert.equal(r.total_lote, 25);
+  const c = await carrinho(conv);
+  assert.equal(c.itens.length, 0);
+  assert.equal(c.data_encomenda, undefined);
+});
+
+teste('14. Sob consulta/personalizado não bloqueia; "torta decorada" sem tamanho pede a opção', async () => {
+  const amb = await validar(novaConversa(), [{ nome: 'torta decorada', quantidade: 1 }]);
+  assert.equal(pendencia(amb).codigo, 'VARIACAO_OBRIGATORIA');
+  assert.deepEqual([...pendencia(amb).opcoes].sort(), ['TORTA DECORADA G', 'TORTA DECORADA M', 'TORTA DECORADA P']);
+  const conv = novaConversa();
+  const r = await adicionar(conv, [{ nome: 'torta decorada', tamanho: 'P', quantidade: 1, observacao: 'tema futebol' }, { nome: 'brigadeiro', tamanho: 'P', quantidade: 10 }]);
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.equal(r.itens_adicionados[0].nome, 'TORTA DECORADA P');
+  assert.equal(r.itens_adicionados[0].preco_sob_consulta, true);
+  assert.ok(r.avisos.some(a => a.indice === 0));
+});
+
+teste('15. Data/horário inválidos viram pendência junto com as dos itens', async () => {
+  const r = await validar(novaConversa(), [{ nome: 'beijinho', quantidade: 5 }], { data_encomenda: '2026-12-25' });
+  assert.equal(r.codigo, 'ITENS_PENDENTES');
+  const codigos = r.pendencias.map(p => p.codigo).sort();
+  assert.deepEqual(codigos, ['DATA_LOJA_FECHADA', 'TAMANHO_OBRIGATORIO']);
+  assert.equal(r.pendencias.find(p => p.codigo === 'DATA_LOJA_FECHADA').campo, 'data_encomenda');
+});
+
+teste('16. adicionar-lote exige sourceMessageId e requestId', async () => {
+  const base = { conversationId: novaConversa(), canal: 'Cliente', itens: [{ nome: 'brigadeiro', tamanho: 'P', quantidade: 1 }] };
+  const semOrigem = await post('/api/chatbot/carrinho/adicionar-lote', { ...base, requestId: 'r' });
+  assert.equal(semOrigem.status, 400);
+  assert.equal(semOrigem.codigo, 'SOURCE_MESSAGE_ID_OBRIGATORIO');
+  const semRequest = await post('/api/chatbot/carrinho/adicionar-lote', { ...base, sourceMessageId: 's' });
+  assert.equal(semRequest.codigo, 'REQUEST_ID_OBRIGATORIO');
+});
+
+teste('17. Fechamento usa período e horário salvos no carrinho; limpar apaga os dados da encomenda', async () => {
+  const conv = novaConversa();
+  await adicionar(conv, [{ nome: 'brigadeiro', tamanho: 'P', quantidade: 10 }]);
+  const pedido = await post('/api/chatbot/pedido', { conversationId: conv, cliente: 'Teste Lote' });
+  assert.equal(pedido.sucesso, true, JSON.stringify(pedido));
+  assert.equal(pedido.pedido.periodo_entrega, 'tarde');
+  assert.equal(pedido.pedido.horario_entrega, '15:00');
+  // carrinho de pedido fechado não volta para o próximo pedido
+  const novo = await adicionar(conv, [{ nome: 'beijinho', tamanho: 'G', quantidade: 2 }]);
+  assert.equal(novo.carrinho.itens.length, 1);
+  await post('/api/chatbot/carrinho/limpar', { conversationId: conv });
+  const c = await carrinho(conv);
+  assert.equal(c.itens.length, 0);
+  assert.equal(c.data_encomenda, null);
+  assert.equal(c.periodo_entrega, null);
+  assert.equal(c.canal, null);
+});
+
+teste('18. Nome genérico com vários produtos ("nozes") não escolhe o primeiro', async () => {
+  const r = await validar(novaConversa(), [{ nome: 'nozes', tamanho: 'P', quantidade: 10 }]);
+  const p = pendencia(r);
+  assert.equal(p.codigo, 'VARIACAO_OBRIGATORIA');
+  assert.equal(p.campo, 'produto');
+  assert.ok(p.opcoes.includes('NOZES AO LEITE'));
+  const escolhido = await validar(novaConversa(), [{ nome: 'nozes', variacao: 'ao leite', tamanho: 'P', quantidade: 10 }]);
+  assert.equal(escolhido.sucesso, true, JSON.stringify(escolhido));
+  assert.equal(escolhido.itens[0].nome, 'NOZES AO LEITE');
+});
+
+let ok = 0;
+const falhas = [];
+for (const t of testes) {
+  try {
+    await t.fn();
+    ok++;
+    console.log(`✅ ${t.nome}`);
+  } catch (e) {
+    falhas.push(t.nome);
+    console.log(`❌ ${t.nome}\n   ${e.message.split('\n').slice(0, 6).join('\n   ')}`);
+  }
+}
+console.log(`\n${ok}/${testes.length} testes passaram.`);
+process.exit(falhas.length ? 1 : 0);

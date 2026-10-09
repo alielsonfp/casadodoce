@@ -21,7 +21,6 @@ import {
   buscarClientePorTelefone,
   buscarEnderecoPorCep,
   buscarPedidoPorId,
-  buscarPrecoProduto,
   buscarProdutoPorId,
   buscarProdutos,
   buscarUsuarioPorEmail,
@@ -31,6 +30,7 @@ import {
   criarUsuario,
   excluirCliente,
   reindexarProdutos,
+  limparCarrinho,
   listarCarrinhos,
   listarCatalogosDB,
   listarClientes,
@@ -46,6 +46,7 @@ import {
   registrarLogAuditoria,
   removerCarrinho,
   salvarCarrinho,
+  stmtSalvarCarrinho,
   salvarConfiguracao,
   salvarOuAtualizarCliente,
   validarItensParaFechamento,
@@ -69,6 +70,23 @@ import {
   resumoPrecoItens,
   validarDataHorarioPedido
 } from './business.js';
+import {
+  avisoProduto,
+  conferirCanal,
+  dadosEncomendaDoCorpo,
+  ehViolacaoUnica,
+  idMensagemOrigem,
+  itensDoCarrinho,
+  mesclarItens,
+  novoContextoCatalogo,
+  obterOperacao,
+  relatorioConflitosCatalogo,
+  resolverItem,
+  respostaDuplicada,
+  stmtRegistrarOperacao,
+  totalItens,
+  validarLote
+} from './carrinhoLote.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
 import { dispararEnvioChatvolt, salvarVariavelChatvolt } from './chatvolt.js';
 
@@ -450,8 +468,8 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
   const loja = body.loja || carrinho.loja || (retiradaOuEntrega === 'Retirada' ? 'Loja Centro' : '');
   const endereco = body.endereco || carrinho.endereco || '';
   const dataEncomenda = body.data_encomenda || carrinho.data_encomenda || '';
-  const periodoEntrega = body.periodo_entrega || '';
-  const horarioEntrega = body.horario_entrega || '';
+  const periodoEntrega = body.periodo_entrega || carrinho.periodo_entrega || '';
+  const horarioEntrega = body.horario_entrega || carrinho.horario_entrega || '';
   const observacoes = body.observacoes || '';
   const aprovacaoExcecao = Boolean(body.aprovacao_excecao);
   const motivoExcecao = (body.motivo_excecao || body.justificativa_excecao || '').trim();
@@ -635,6 +653,12 @@ app.get('/api/admin/produtos/exportar', authMiddleware, async (c) => {
       'Content-Disposition': 'attachment; filename="produtos.csv"'
     }
   });
+});
+
+// Cadastros que deixam o pedido ambíguo (para revisão comercial)
+app.get('/api/admin/produtos/conflitos-variacao', authMiddleware, async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT * FROM produtos WHERE ativo = 1 ORDER BY canal, nome, id').all<Produto>();
+  return c.json({ sucesso: true, ...relatorioConflitosCatalogo(results || []) });
 });
 
 app.get('/api/admin/produtos', authMiddleware, async (c) => {
@@ -1296,7 +1320,46 @@ const handleChatbotCarrinho = async (c: any) => {
 app.all('/api/chatbot/carrinho', handleChatbotCarrinho);
 app.all('/api/chatbot/consultar-carrinho', handleChatbotCarrinho);
 
-// Adicionar Item no Carrinho
+// Log estruturado (sem dados pessoais): rota, conversa, código de negócio e tempo
+const logChatbot = (rota: string, conversationId: string, codigo: string, httpStatus: number, inicio: number) => {
+  console.log(JSON.stringify({ route: rota, conversationId, codigo, httpStatus, elapsedMs: Date.now() - inicio }));
+};
+
+// Completa nome/endereço do carrinho pelo cadastro de clientes (telefone)
+const completarCliente = async (db: D1Database, body: any, carrinhoAtual: any, chave: string) => {
+  let cliente = body.cliente || carrinhoAtual?.cliente || '';
+  let endereco = body.endereco || carrinhoAtual?.endereco || '';
+  const telConsulta = body.telefone || carrinhoAtual?.telefone || chave;
+  if ((!cliente || !endereco) && telConsulta) {
+    const cliDb = await buscarClientePorTelefone(db, telConsulta);
+    if (cliDb) {
+      if (!cliente) cliente = cliDb.nome;
+      if (!endereco) endereco = cliDb.endereco;
+    }
+  }
+  return { cliente, endereco };
+};
+
+// Carrinho como o chatbot recebe nas respostas de item/lote
+const resumoCarrinho = (chave: string, canal: string, itens: any[], dados: any, carrinhoAtual: any) => ({
+  chave,
+  canal,
+  itens: itens.map(i => ({ ...i, ...camposPreco(i) })),
+  total_parcial: totalItens(itens),
+  itens_count: itens.length,
+  ...resumoPrecoItens(itens),
+  data_encomenda: dados.data_encomenda || carrinhoAtual?.data_encomenda || '',
+  retirada_ou_entrega: dados.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega || '',
+  loja: dados.loja || carrinhoAtual?.loja || '',
+  periodo_entrega: dados.periodo_entrega || carrinhoAtual?.periodo_entrega || '',
+  horario_entrega: dados.horario_entrega || carrinhoAtual?.horario_entrega || ''
+});
+
+// Adicionar Item no Carrinho (um item por chamada; o lote fica em /carrinho/adicionar-lote).
+// Mesmas regras do lote: produto e preço sempre do catálogo, tamanho/variação e
+// peso obrigatórios quando o produto pede. sourceMessageId é opcional aqui.
+const STATUS_LEGADO_ITEM: Record<string, number> = { QUANTIDADE_INVALIDA: 400 };
+
 const handleChatbotAdicionarItem = async (c: any) => {
   const body = await c.req.json().catch(() => ({}));
   const chave = body.conversationId || body.conversation_id || body.telefone || body.chave || '';
@@ -1305,22 +1368,20 @@ const handleChatbotAdicionarItem = async (c: any) => {
     return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
   }
 
-  let nome = body.nome || body.produto || '';
-  const tamanho = body.tamanho || '';
-  const canal = body.canal || 'Cliente';
-  let preco = body.preco || '';
-  let precoNumerico = parsePreco(body.preco_numerico || preco);
-  let produtoId = body.produto_id ? parseInt(body.produto_id, 10) : null;
-  const modo = body.modo_atualizacao || 'somar';
+  if (!parseQuantidadeItem(body.quantidade).valida) {
+    return c.json({
+      sucesso: false,
+      codigo: 'QUANTIDADE_INVALIDA',
+      erro: 'Quantidade inválida. Informe um valor maior que zero (ex: 1, 0.5, 2.5).'
+    }, 400);
+  }
+
+  const modo = body.modo_atualizacao === 'substituir' ? 'substituir' : 'somar';
+  const dados = dadosEncomendaDoCorpo(body);
 
   // se a chamada já traz data, período e horário, não aceita combinação inválida
-  if (body.data_encomenda && body.periodo_entrega && body.horario_entrega) {
-    const valHorario = validarDataHorarioPedido({
-      data_encomenda: body.data_encomenda,
-      retirada_ou_entrega: body.retirada_ou_entrega,
-      periodo_entrega: body.periodo_entrega,
-      horario_entrega: body.horario_entrega
-    });
+  if (dados.data_encomenda && dados.periodo_entrega && dados.horario_entrega) {
+    const valHorario = validarDataHorarioPedido(dados);
     if (!valHorario.valido) {
       return c.json({
         sucesso: false,
@@ -1332,159 +1393,176 @@ const handleChatbotAdicionarItem = async (c: any) => {
     }
   }
 
-  const infoQuantidade = parseQuantidadeItem(body.quantidade);
-  if (!infoQuantidade.valida) {
+  const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
+  const canal = conferirCanal(body.canal, carrinhoAtual);
+  if (typeof canal !== 'string') {
+    return c.json({ ...canal, erro: canal.mensagem });
+  }
+
+  const conversationId = body.conversationId || body.conversation_id || chave;
+  const origem = await idMensagemOrigem(body);
+  if (origem) {
+    const anterior = await obterOperacao(c.env.DB, conversationId, origem, 'adicionar_item');
+    if (anterior) return c.json(respostaDuplicada(anterior));
+  }
+
+  const r = await resolverItem(c.env.DB, canal, body, novoContextoCatalogo(), false);
+  if (!r.ok) {
+    const qtd = parseQuantidadeItem(body.quantidade);
     return c.json({
       sucesso: false,
-      codigo: 'QUANTIDADE_INVALIDA',
-      erro: 'Quantidade inválida. Informe um valor maior que zero (ex: 1, 0.5, 2.5).'
-    }, 400);
-  }
-  const quantidade = infoQuantidade.valor;
-
-  if (!nome && !produtoId) {
-    return c.json({ sucesso: false, erro: 'Nome ou produto_id do produto é obrigatório.' }, 400);
+      ...r.pendencia,
+      item: r.pendencia.item || body.nome || body.produto || '',
+      quantidade: qtd.valida && qtd.informada ? qtd.valor : null,
+      erro: r.pendencia.mensagem
+    }, STATUS_LEGADO_ITEM[r.pendencia.codigo] || 200);
   }
 
-  let produtoResolvido: Produto | null = null;
+  const itens = mesclarItens(itensDoCarrinho(carrinhoAtual), [r.item], modo);
+  const { cliente, endereco } = await completarCliente(c.env.DB, body, carrinhoAtual, chave);
+  const aviso = avisoProduto(r.produto);
 
-  // produto_id manda: busca exata por ID, sem depender de busca aproximada
-  // por nome (essa é a recomendação pra evitar pegar o produto errado)
-  if (produtoId) {
-    const prodPorId = await buscarProdutoPorId(c.env.DB, produtoId);
-    if (!prodPorId) {
-      return c.json({
-        sucesso: false,
-        codigo: 'PRODUTO_NAO_ENCONTRADO',
-        erro: `Produto com id ${produtoId} não encontrado no catálogo.`
-      }, 404);
-    }
-    nome = nome || prodPorId.nome;
-    preco = prodPorId.preco;
-    precoNumerico = prodPorId.preco_numerico;
-    produtoResolvido = prodPorId;
-  } else if (precoNumerico === 0) {
-    const prodDb = await buscarPrecoProduto(c.env.DB, nome, canal, tamanho);
-    if (prodDb) {
-      preco = prodDb.preco;
-      precoNumerico = prodDb.preco_numerico;
-      produtoId = prodDb.id || null;
-      produtoResolvido = await buscarProdutoPorId(c.env.DB, prodDb.id);
-    }
-  }
+  const resposta = {
+    sucesso: true,
+    mensagem: 'Item adicionado/atualizado no carrinho com sucesso!',
+    carrinho: resumoCarrinho(chave, canal, itens, dados, carrinhoAtual),
+    // classificação de preço do produto que acabou de entrar
+    ...camposPreco(r.produto),
+    ...(aviso?.codigo === 'PRODUTO_PERSONALIZADO' ? {
+      personalizado: true,
+      codigo: aviso.codigo,
+      tipo_personalizado: aviso.tipo_personalizado,
+      precisa_atendimento_humano: true,
+      mensagem_agente: aviso.mensagem_agente
+    } : {})
+  };
 
-  const ehPersonalizado = produtoResolvido?.personalizado === 1;
-  const tipoPersonalizado = produtoResolvido?.tipo_personalizado || null;
-  // classificação de preço gravada no item (fixo / estimado por kg ou montagem / sob consulta)
-  const precoItem = produtoResolvido
-    ? { preco_tipo: classificarPreco(produtoResolvido), unidade: produtoResolvido.unidade || '' }
-    : {};
-  const observacao = (body.observacao || '').trim();
-
-  // Obter carrinho existente
-  const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
-  let itens: any[] = [];
-  if (carrinhoAtual && carrinhoAtual.itens_json) {
-    try { itens = JSON.parse(carrinhoAtual.itens_json); } catch {}
-  }
-
-  // Verificar se o item já existe com o mesmo tamanho
-  const itemIndex = itens.findIndex(i =>
-    normalizeText(i.nome) === normalizeText(nome) &&
-    (i.tamanho || '').toUpperCase() === tamanho.toUpperCase()
-  );
-
-  if (itemIndex >= 0) {
-    if (modo === 'substituir') {
-      itens[itemIndex].quantidade = quantidade;
-    } else {
-      itens[itemIndex].quantidade += quantidade;
-    }
-    if (produtoId) itens[itemIndex].produto_id = produtoId;
-    Object.assign(itens[itemIndex], precoItem);
-    if (observacao) itens[itemIndex].observacao = observacao;
-    if (ehPersonalizado) {
-      itens[itemIndex].personalizado = true;
-      itens[itemIndex].tipo_personalizado = tipoPersonalizado;
-      itens[itemIndex].aprovado = itens[itemIndex].aprovado === true;
-    }
-    itens[itemIndex].subtotal = itens[itemIndex].quantidade * (itens[itemIndex].preco_numerico || precoNumerico);
-  } else {
-    itens.push({
-      produto_id: produtoId || null,
-      nome,
-      tamanho,
-      preco,
-      preco_numerico: precoNumerico,
-      quantidade,
-      subtotal: quantidade * precoNumerico,
-      ...precoItem,
-      ...(observacao ? { observacao } : {}),
-      ...(ehPersonalizado ? { personalizado: true, tipo_personalizado: tipoPersonalizado, aprovado: false } : {})
-    });
-  }
-
-  // Recalcular total
-  const totalParcial = itens.reduce((sum, item) => sum + (item.subtotal || 0), 0);
-
-  // Buscar cliente na base se não informado
-  let clienteNome = body.cliente || carrinhoAtual?.cliente || '';
-  let clienteEndereco = body.endereco || carrinhoAtual?.endereco || '';
-  const telConsulta = body.telefone || carrinhoAtual?.telefone || chave;
-  if ((!clienteNome || !clienteEndereco) && telConsulta) {
-    const cliDb = await buscarClientePorTelefone(c.env.DB, telConsulta);
-    if (cliDb) {
-      if (!clienteNome) clienteNome = cliDb.nome;
-      if (!clienteEndereco) clienteEndereco = cliDb.endereco;
-    }
-  }
-
-  // Salvar no D1
-  await salvarCarrinho(c.env.DB, {
+  const salvar = stmtSalvarCarrinho(c.env.DB, {
     chave,
-    conversation_id: body.conversationId || body.conversation_id || chave,
+    conversation_id: conversationId,
     telefone: body.telefone || carrinhoAtual?.telefone || '',
-    cliente: clienteNome,
-    endereco: clienteEndereco,
+    cliente,
+    endereco,
     itens_json: JSON.stringify(itens),
-    total_parcial: totalParcial,
-    data_encomenda: body.data_encomenda || carrinhoAtual?.data_encomenda,
-    retirada_ou_entrega: body.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega,
-    loja: body.loja || carrinhoAtual?.loja,
+    total_parcial: totalItens(itens),
+    ...dados,
+    canal,
     status: 'aberto'
   });
 
-  return c.json({
-    sucesso: true,
-    mensagem: 'Item adicionado/atualizado no carrinho com sucesso!',
-    carrinho: {
-      chave,
-      itens: itens.map(i => ({ ...i, ...camposPreco(i) })),
-      total_parcial: totalParcial,
-      itens_count: itens.length,
-      ...resumoPrecoItens(itens),
-      data_encomenda: body.data_encomenda || carrinhoAtual?.data_encomenda || '',
-      retirada_ou_entrega: body.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega || '',
-      loja: body.loja || carrinhoAtual?.loja || ''
-    },
-    // classificação de preço do produto que acabou de entrar
-    ...(produtoResolvido ? camposPreco(produtoResolvido) : {}),
-    atendimento: calcularStatusAtendimento(),
-    ...(ehPersonalizado ? {
-      personalizado: true,
-      codigo: 'PRODUTO_PERSONALIZADO',
-      tipo_personalizado: tipoPersonalizado,
-      precisa_atendimento_humano: true,
-      mensagem_agente: classificarPreco(produtoResolvido!) === 'fixo'
-        ? 'Produto personalizado com preço fixo: colete os detalhes da personalização (tema, decoração, frase/mensagem) e registre em observacao. Pode seguir e fechar o pedido normalmente; a equipe comercial revisa os detalhes antes da produção.'
-        : 'Produto personalizado sem preço fechado: colete os detalhes da personalização e registre em observacao. Não informe nem calcule preço: o valor será confirmado pela equipe comercial. Pode seguir e fechar o pedido normalmente; a equipe comercial revisa antes da produção.'
-    } : {})
-  });
+  if (!origem) {
+    await salvar.run();
+  } else {
+    try {
+      await c.env.DB.batch([salvar, stmtRegistrarOperacao(c.env.DB, conversationId, origem, 'adicionar_item', body.requestId || '', resposta)]);
+    } catch (e) {
+      if (!ehViolacaoUnica(e)) throw e;
+      return c.json(respostaDuplicada(await obterOperacao(c.env.DB, conversationId, origem, 'adicionar_item')));
+    }
+  }
+
+  return c.json({ ...resposta, atendimento: calcularStatusAtendimento() });
 };
 
 app.post('/api/chatbot/carrinho/item', handleChatbotAdicionarItem);
 app.all('/api/chatbot/adicionar-item', handleChatbotAdicionarItem);
 app.all('/api/chatbot/adicionar-carrinho', handleChatbotAdicionarItem);
+
+// Itens em lote: validar-lote só confere (não grava nada); adicionar-lote valida
+// de novo e grava a lista inteira numa transação junto com o registro de
+// idempotência. Qualquer pendência = nenhum item entra no carrinho.
+const handleChatbotLote = (gravar: boolean) => async (c: any) => {
+  const inicioMs = Date.now();
+  const rota = gravar ? '/api/chatbot/carrinho/adicionar-lote' : '/api/chatbot/carrinho/validar-lote';
+  const body = await c.req.json().catch(() => ({}));
+  const conversationId = String(body.conversationId || body.conversation_id || '').trim();
+  if (!conversationId) {
+    return c.json({ sucesso: false, codigo: 'CONVERSATION_ID_OBRIGATORIO', mensagem: 'conversationId é obrigatório.' }, 400);
+  }
+
+  let origem = '';
+  const requestId = String(body.requestId || body.request_id || '').trim();
+  if (gravar) {
+    origem = await idMensagemOrigem(body);
+    if (!origem) {
+      return c.json({ sucesso: false, codigo: 'SOURCE_MESSAGE_ID_OBRIGATORIO', mensagem: 'sourceMessageId (ou sourceMessageIds) é obrigatório.' }, 400);
+    }
+    if (!requestId) {
+      return c.json({ sucesso: false, codigo: 'REQUEST_ID_OBRIGATORIO', mensagem: 'requestId é obrigatório.' }, 400);
+    }
+    const anterior = await obterOperacao(c.env.DB, conversationId, origem, 'adicionar_lote');
+    if (anterior) {
+      logChatbot(rota, conversationId, 'DUPLICADO', 200, inicioMs);
+      return c.json(respostaDuplicada(anterior));
+    }
+  }
+
+  const carrinhoAtual = await obterCarrinho(c.env.DB, conversationId);
+  const validacao = await validarLote(c.env.DB, body, carrinhoAtual);
+  if (!validacao.ok) {
+    logChatbot(rota, conversationId, validacao.resposta.codigo, 200, inicioMs);
+    return c.json(validacao.resposta);
+  }
+
+  const { canal, itens: novos, avisos, dados } = validacao;
+  if (!gravar) {
+    logChatbot(rota, conversationId, 'LOTE_VALIDO', 200, inicioMs);
+    return c.json({
+      sucesso: true,
+      codigo: 'LOTE_VALIDO',
+      mensagem: 'Todos os itens são válidos. Nada foi gravado.',
+      canal,
+      itens: novos.map(i => ({ ...i, ...camposPreco(i) })),
+      total_lote: totalItens(novos),
+      ...resumoPrecoItens(novos),
+      avisos
+    });
+  }
+
+  const itens = mesclarItens(itensDoCarrinho(carrinhoAtual), novos, 'somar');
+  const { cliente, endereco } = await completarCliente(c.env.DB, body, carrinhoAtual, conversationId);
+  const resposta = {
+    sucesso: true,
+    codigo: 'ITENS_ADICIONADOS',
+    mensagem: `${novos.length} ${novos.length === 1 ? 'item adicionado' : 'itens adicionados'} ao carrinho.`,
+    sourceMessageId: origem,
+    requestId,
+    itens_adicionados: novos.map(i => ({ ...i, ...camposPreco(i) })),
+    avisos,
+    carrinho: resumoCarrinho(conversationId, canal, itens, dados, carrinhoAtual)
+  };
+
+  try {
+    await c.env.DB.batch([
+      stmtSalvarCarrinho(c.env.DB, {
+        chave: conversationId,
+        conversation_id: conversationId,
+        telefone: body.telefone || carrinhoAtual?.telefone || '',
+        cliente,
+        endereco,
+        itens_json: JSON.stringify(itens),
+        total_parcial: totalItens(itens),
+        ...dados,
+        canal,
+        status: 'aberto'
+      }),
+      stmtRegistrarOperacao(c.env.DB, conversationId, origem, 'adicionar_lote', requestId, resposta)
+    ]);
+  } catch (e) {
+    if (!ehViolacaoUnica(e)) throw e;
+    // outra chamada igual gravou primeiro: esta foi desfeita inteira
+    logChatbot(rota, conversationId, 'DUPLICADO', 200, inicioMs);
+    return c.json(respostaDuplicada(await obterOperacao(c.env.DB, conversationId, origem, 'adicionar_lote')));
+  }
+
+  logChatbot(rota, conversationId, 'ITENS_ADICIONADOS', 200, inicioMs);
+  return c.json({ ...resposta, atendimento: calcularStatusAtendimento() });
+};
+
+app.post('/api/chatbot/carrinho/validar-lote', handleChatbotLote(false));
+app.post('/api/chatbot/carrinho/validar-itens', handleChatbotLote(false));
+app.post('/api/chatbot/carrinho/adicionar-lote', handleChatbotLote(true));
+app.post('/api/chatbot/carrinho/itens', handleChatbotLote(true));
 
 // Remover Item do Carrinho
 const handleChatbotRemoverItem = async (c: any) => {
@@ -1595,22 +1673,7 @@ const handleChatbotLimparCarrinho = async (c: any) => {
     return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
   }
 
-  const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
-  if (carrinhoAtual) {
-    await salvarCarrinho(c.env.DB, {
-      chave,
-      conversation_id: carrinhoAtual.conversation_id || chave,
-      telefone: carrinhoAtual.telefone,
-      cliente: carrinhoAtual.cliente,
-      endereco: carrinhoAtual.endereco,
-      itens_json: '[]',
-      total_parcial: 0,
-      data_encomenda: undefined,
-      retirada_ou_entrega: undefined,
-      loja: undefined,
-      status: 'aberto'
-    });
-  }
+  await limparCarrinho(c.env.DB, chave);
 
   return c.json({
     sucesso: true,
@@ -1658,6 +1721,8 @@ const handleChatbotEncomenda = async (c: any) => {
     data_encomenda: params.data_encomenda || carrinhoAtual?.data_encomenda,
     retirada_ou_entrega: params.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega,
     loja: params.loja || carrinhoAtual?.loja,
+    periodo_entrega: params.periodo_entrega || carrinhoAtual?.periodo_entrega,
+    horario_entrega: params.horario_entrega || carrinhoAtual?.horario_entrega,
     status: 'aberto'
   });
 
@@ -1672,10 +1737,6 @@ app.all('/api/chatbot/encomenda', handleChatbotEncomenda);
 app.all('/api/chatbot/definir-dados-encomenda', handleChatbotEncomenda);
 
 // Fechamento de Pedido
-// Log estruturado (sem dados pessoais): rota, conversa, código de negócio e tempo
-const logChatbot = (rota: string, conversationId: string, codigo: string, httpStatus: number, inicio: number) => {
-  console.log(JSON.stringify({ route: rota, conversationId, codigo, httpStatus, elapsedMs: Date.now() - inicio }));
-};
 
 const handleChatbotPedido = async (c: any) => {
   const inicioMs = Date.now();
@@ -1762,8 +1823,8 @@ const handleChatbotPedido = async (c: any) => {
   }
 
   const dataEncomenda = body.data_encomenda || carrinho?.data_encomenda || null;
-  const periodoEntrega = body.periodo_entrega || '';
-  const horarioEntrega = body.horario_entrega || '';
+  const periodoEntrega = body.periodo_entrega || carrinho?.periodo_entrega || '';
+  const horarioEntrega = body.horario_entrega || carrinho?.horario_entrega || '';
 
   // regra de horário/fechamento: a API é a autoridade, roda antes de gravar
   const validacaoHorario = validarDataHorarioPedido({
@@ -2261,19 +2322,7 @@ app.all('/', async (c) => {
     if (!chave) {
       return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
     }
-    const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
-    if (carrinhoAtual) {
-      await salvarCarrinho(c.env.DB, {
-        chave,
-        conversation_id: carrinhoAtual.conversation_id || chave,
-        telefone: carrinhoAtual.telefone,
-        cliente: carrinhoAtual.cliente,
-        endereco: carrinhoAtual.endereco,
-        itens_json: '[]',
-        total_parcial: 0,
-        status: 'aberto'
-      });
-    }
+    await limparCarrinho(c.env.DB, chave);
     return c.json({
       sucesso: true,
       mensagem: 'Carrinho limpo e esvaziado com sucesso!',
