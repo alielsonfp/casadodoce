@@ -135,7 +135,9 @@ export interface Customer {
   edificio?: string;
   apartamento?: string;
   bloco?: string;
+  endereco_pendente?: number;
   criado_em?: string;
   atualizado_em?: string;
   total_pedidos?: number;
+  telefones_extras?: string[];
 }

@@ -1,5 +1,5 @@
 import { Carrinho, ItemCarrinho, OrderStatus, Pedido, Produto, Usuario, Cliente } from './types.js';
-import { normalizeText, parsePreco } from './business.js';
+import { classificarPreco, normalizeText, parsePreco } from './business.js';
 
 // Utilitário para sanitização de strings
 export function sanitize(val: any): string {
@@ -463,6 +463,112 @@ export async function atualizarProduto(
   return await buscarProdutoPorId(db, id);
 }
 
+export const TIPOS_PERSONALIZADOS = [
+  'bento_cake',
+  'torta_decorada',
+  'cesta_personalizada',
+  'barra_com_mensagem',
+  'linha_presente_personalizada'
+];
+
+export interface PendenciaItem {
+  codigo: string;
+  item: string;
+  mensagem: string;
+}
+
+export type ValidacaoItensResultado =
+  | { valido: true; pendencias: PendenciaItem[]; itens: any[] }
+  | { valido: false; codigo: string; atendimento_humano: boolean; mensagem: string; item?: any };
+
+// Checagem final antes de gravar um pedido. Reconsulta o produto no banco
+// (o carrinho pode ter ficado velho). Só BLOQUEIA dado corrompido: quantidade
+// inválida, item com preço definido mas subtotal zerado, produto que sumiu do
+// catálogo. Personalizado, sob consulta e preço divergente NÃO bloqueiam: o
+// pedido fecha e esses pontos voltam como pendências para a análise humana
+// (sempre há um atendente acertando o pagamento).
+export async function validarItensParaFechamento(
+  db: D1Database,
+  itens: any[]
+): Promise<ValidacaoItensResultado> {
+  const pendencias: PendenciaItem[] = [];
+  const itensAnotados: any[] = [];
+
+  for (const item of itens) {
+    const nome = item.nome || 'Produto';
+
+    if (!(Number(item.quantidade) > 0)) {
+      return {
+        valido: false,
+        codigo: 'ITEM_CARRINHO_INVALIDO',
+        atendimento_humano: false,
+        mensagem: `O item "${nome}" está com quantidade zerada/inválida no carrinho. Remova e adicione esse item novamente antes de fechar o pedido.`,
+        item
+      };
+    }
+
+    let produto: Produto | null = null;
+    if (item.produto_id) {
+      produto = await buscarProdutoPorId(db, Number(item.produto_id));
+      if (!produto) {
+        return {
+          valido: false,
+          codigo: 'PRODUTO_NAO_ENCONTRADO',
+          atendimento_humano: true,
+          mensagem: `O produto "${nome}" não existe mais no catálogo. Encaminhe para atendimento humano.`,
+          item
+        };
+      }
+    }
+
+    const precoTipo = classificarPreco(produto || item);
+    const semPrecoDefinido = precoTipo === 'sob_consulta' || produto?.sob_consulta === 1;
+
+    if (!semPrecoDefinido && !(Number(item.subtotal) > 0)) {
+      return {
+        valido: false,
+        codigo: 'ITEM_CARRINHO_INVALIDO',
+        atendimento_humano: false,
+        mensagem: `O item "${nome}" está com valor zerado no carrinho. Remova e adicione esse item novamente antes de fechar o pedido.`,
+        item
+      };
+    }
+
+    if ((item.personalizado || produto?.personalizado === 1) && !item.aprovado) {
+      pendencias.push({
+        codigo: 'ITEM_PERSONALIZADO_PENDENTE',
+        item: nome,
+        mensagem: 'produto personalizado: a equipe comercial precisa revisar os detalhes da personalização.'
+      });
+    }
+
+    if (semPrecoDefinido) {
+      pendencias.push({
+        codigo: 'PRODUTO_SOB_CONSULTA',
+        item: nome,
+        mensagem: 'sem preço definido: o valor será orçado pela equipe comercial.'
+      });
+    } else if (produto) {
+      const precoSalvo = Number(item.preco_numerico);
+      if (isNaN(precoSalvo) || Math.abs(Number(produto.preco_numerico) - precoSalvo) > 0.01) {
+        pendencias.push({
+          codigo: 'PRODUTO_PRECO_DIVERGENTE',
+          item: nome,
+          mensagem: `preço no carrinho (${precoSalvo}) diferente do catálogo atual (${produto.preco_numerico}): confirmar o valor.`
+        });
+      }
+    }
+
+    itensAnotados.push({
+      ...item,
+      preco_tipo: precoTipo,
+      ...(produto?.unidade && !item.unidade ? { unidade: produto.unidade } : {})
+    });
+  }
+
+  return { valido: true, pendencias, itens: itensAnotados };
+}
+
 // 3. CARRINHOS (CHATBOT & ATENDIMENTO)
 export async function obterCarrinho(db: D1Database, chave: string): Promise<Carrinho | null> {
   return await db.prepare('SELECT * FROM carrinhos WHERE chave = ? LIMIT 1')
@@ -627,6 +733,11 @@ export async function atualizarStatusPedido(
   await db.prepare('UPDATE pedidos SET status = ? WHERE id_pedido = ?')
     .bind(novoStatus, id)
     .run();
+}
+
+export async function excluirPedido(db: D1Database, id: string): Promise<boolean> {
+  const res = await db.prepare('DELETE FROM pedidos WHERE id_pedido = ?').bind(id).run();
+  return (res.meta?.changes || 0) > 0;
 }
 
 // 5. CONFIGURAÇÕES & HORÁRIOS
@@ -860,11 +971,42 @@ export async function buscarClientePorTelefone(db: D1Database, telefone: string)
     ORDER BY id ASC LIMIT 1
   `).bind(sufixo8, limpo, `%${sufixo8}`).first<Cliente>();
 
+  // Não achou no principal: procura nos telefones extras do cliente
+  if (!cliente) {
+    cliente = await db.prepare(`
+      SELECT c.* FROM clientes_telefones t
+      JOIN clientes c ON c.id = t.cliente_id
+      WHERE t.telefone_sufixo8 = ? OR t.telefone_clean = ?
+      ORDER BY c.id ASC LIMIT 1
+    `).bind(sufixo8, limpo).first<Cliente>();
+  }
+
   if (cliente) {
     cliente.tipo_match = 'telefone';
   }
 
   return cliente;
+}
+
+export async function listarTelefonesExtras(db: D1Database, clienteIds: number[]): Promise<Record<number, string[]>> {
+  const mapa: Record<number, string[]> = {};
+  if (clienteIds.length === 0) return mapa;
+  const placeholders = clienteIds.map(() => '?').join(',');
+  const { results } = await db.prepare(`
+    SELECT cliente_id, telefone FROM clientes_telefones
+    WHERE cliente_id IN (${placeholders})
+    ORDER BY id ASC
+  `).bind(...clienteIds).all<{ cliente_id: number; telefone: string }>();
+  for (const r of results || []) {
+    (mapa[r.cliente_id] ||= []).push(r.telefone);
+  }
+  return mapa;
+}
+
+// Aceita array ou texto separado por vírgula, ponto e vírgula, barra ou quebra de linha
+function paraListaTelefones(raw: any): string[] {
+  const itens = Array.isArray(raw) ? raw : String(raw).split(/[,;\/|\n]+/);
+  return itens.map(t => String(t || '').trim()).filter(Boolean);
 }
 
 export async function buscarClientePorNome(db: D1Database, termoNome: string): Promise<Cliente[]> {
@@ -899,8 +1041,8 @@ export async function listarClientes(
     const numLimpo = filtros.termo.replace(/\D/g, '');
 
     if (sufixo8.length >= 6) {
-      whereClauses.push('(telefone_sufixo8 LIKE ? OR telefone_clean LIKE ? OR LOWER(nome) LIKE ? OR cpf LIKE ? OR cnpj LIKE ?)');
-      params.push(`%${sufixo8}%`, `%${telLimpo}%`, `%${termoLimpo}%`, `%${numLimpo}%`, `%${numLimpo}%`);
+      whereClauses.push('(telefone_sufixo8 LIKE ? OR telefone_clean LIKE ? OR LOWER(nome) LIKE ? OR cpf LIKE ? OR cnpj LIKE ? OR id IN (SELECT cliente_id FROM clientes_telefones WHERE telefone_sufixo8 LIKE ? OR telefone_clean LIKE ?))');
+      params.push(`%${sufixo8}%`, `%${telLimpo}%`, `%${termoLimpo}%`, `%${numLimpo}%`, `%${numLimpo}%`, `%${sufixo8}%`, `%${telLimpo}%`);
     } else {
       whereClauses.push('(LOWER(nome) LIKE ? OR LOWER(endereco) LIKE ? OR LOWER(cidade) LIKE ? OR LOWER(razao_social) LIKE ? OR LOWER(nome_fantasia) LIKE ? OR cpf LIKE ? OR cnpj LIKE ?)');
       params.push(`%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${numLimpo}%`, `%${numLimpo}%`);
@@ -920,7 +1062,8 @@ export async function listarClientes(
 
   const querySql = `
     SELECT c.*, 
-      (SELECT COUNT(*) FROM pedidos p WHERE p.telefone LIKE '%' || c.telefone_sufixo8) as total_pedidos
+      (SELECT COUNT(*) FROM pedidos p WHERE p.telefone LIKE '%' || c.telefone_sufixo8
+        OR EXISTS (SELECT 1 FROM clientes_telefones t WHERE t.cliente_id = c.id AND p.telefone LIKE '%' || t.telefone_sufixo8)) as total_pedidos
     FROM clientes c
     ${whereSql}
     ORDER BY c.atualizado_em DESC, c.id DESC
@@ -928,7 +1071,10 @@ export async function listarClientes(
   `;
 
   const { results } = await db.prepare(querySql).bind(...params).all<Cliente>();
-  return { total, clientes: results || [] };
+  const clientes = results || [];
+  const extras = await listarTelefonesExtras(db, clientes.map(c => c.id));
+  clientes.forEach(c => { c.telefones_extras = extras[c.id] || []; });
+  return { total, clientes };
 }
 
 // --- cadastro com CEP: constantes e funções auxiliares ---
@@ -1047,6 +1193,43 @@ export function montarEnderecoCompleto(d: any): string {
   return partes.join(' - ');
 }
 
+// Provedores de CEP consultados em ordem. O primeiro que responder decide (achou ou
+// "não existe"); só passa pro próximo se ele falhar (fora do ar, bloqueio, timeout).
+// O ViaCEP às vezes recusa requisições vindas da Cloudflare. Os outros não servem de
+// "segunda opinião": eles devolvem endereço aproximado pra CEP que não existe.
+const CEP_TIMEOUT_MS = 4000;
+const PROVEDORES_CEP: Array<{
+  url: (cep: string) => string;
+  // HTTP 404 significa "CEP não existe" nesse provedor (no ViaCEP não: lá vem { erro: true })
+  status404NaoExiste: boolean;
+  // true = o provedor respondeu de forma explícita que o CEP não existe
+  naoExiste: (d: any) => boolean;
+  // null = resposta em formato inesperado (trata como falha do provedor)
+  mapear: (d: any) => { logradouro: string; bairro: string; cidade: string; uf: string } | null;
+}> = [
+  {
+    // ViaCEP
+    url: cep => `https://viacep.com.br/ws/${cep}/json/`,
+    status404NaoExiste: false,
+    naoExiste: d => !!d?.erro,
+    mapear: d => (d?.uf ? { logradouro: d.logradouro || '', bairro: d.bairro || '', cidade: d.localidade || '', uf: d.uf } : null)
+  },
+  {
+    // BrasilAPI
+    url: cep => `https://brasilapi.com.br/api/cep/v1/${cep}`,
+    status404NaoExiste: true,
+    naoExiste: () => false,
+    mapear: d => (d?.state ? { logradouro: d.street || '', bairro: d.neighborhood || '', cidade: d.city || '', uf: d.state } : null)
+  },
+  {
+    // OpenCEP
+    url: cep => `https://opencep.com/v1/${cep}`,
+    status404NaoExiste: true,
+    naoExiste: d => !!d?.error,
+    mapear: d => (d?.uf ? { logradouro: d.logradouro || '', bairro: d.bairro || '', cidade: d.localidade || '', uf: d.uf } : null)
+  }
+];
+
 export async function buscarEnderecoPorCep(cepRaw: string): Promise<
   | { ok: true; endereco: { cep: string; logradouro: string; bairro: string; cidade: string; uf: string; estado: string } }
   | { ok: false; motivo: 'CEP_NAO_ENCONTRADO' | 'CEP_API_INDISPONIVEL' }
@@ -1055,36 +1238,52 @@ export async function buscarEnderecoPorCep(cepRaw: string): Promise<
   if (cep.length !== 8) {
     return { ok: false, motivo: 'CEP_NAO_ENCONTRADO' };
   }
-  let resp: Response;
-  try {
-    resp = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
-  } catch {
-    return { ok: false, motivo: 'CEP_API_INDISPONIVEL' };
-  }
-  if (!resp.ok) {
-    return { ok: false, motivo: 'CEP_API_INDISPONIVEL' };
-  }
-  let data: any;
-  try {
-    data = await resp.json();
-  } catch {
-    return { ok: false, motivo: 'CEP_API_INDISPONIVEL' };
-  }
-  if (!data || data.erro) {
-    return { ok: false, motivo: 'CEP_NAO_ENCONTRADO' };
-  }
-  const uf = data.uf || '';
-  return {
-    ok: true,
-    endereco: {
-      cep,
-      logradouro: data.logradouro || '',
-      bairro: data.bairro || '',
-      cidade: data.localidade || '',
-      uf,
-      estado: UF_PARA_ESTADO[uf] || uf
+
+  for (const provedor of PROVEDORES_CEP) {
+    let resp: Response;
+    try {
+      resp = await fetch(provedor.url(cep), {
+        headers: { 'Accept': 'application/json', 'User-Agent': 'CasaDoDoce/1.0' },
+        signal: AbortSignal.timeout(CEP_TIMEOUT_MS)
+      });
+    } catch {
+      continue;
     }
-  };
+
+    if (resp.status === 404 && provedor.status404NaoExiste) {
+      return { ok: false, motivo: 'CEP_NAO_ENCONTRADO' };
+    }
+    if (!resp.ok) continue;
+
+    let data: any;
+    try {
+      data = await resp.json();
+    } catch {
+      continue;
+    }
+
+    if (provedor.naoExiste(data)) {
+      return { ok: false, motivo: 'CEP_NAO_ENCONTRADO' };
+    }
+    const end = provedor.mapear(data);
+    if (!end) continue;
+
+    const uf = String(end.uf).toUpperCase();
+    return {
+      ok: true,
+      endereco: {
+        cep,
+        logradouro: end.logradouro,
+        bairro: end.bairro,
+        cidade: end.cidade,
+        uf,
+        estado: UF_PARA_ESTADO[uf] || uf
+      }
+    };
+  }
+
+  // Nenhum provedor conseguiu responder
+  return { ok: false, motivo: 'CEP_API_INDISPONIVEL' };
 }
 // --- fim das funções auxiliares novas ---
 
@@ -1125,6 +1324,11 @@ export async function salvarOuAtualizarCliente(
     edificio?: string;
     apartamento?: string;
     bloco?: string;
+    // Se vier (mesmo vazio), substitui a lista de telefones extras. Se não vier, mantém a atual.
+    telefones_extras?: string[] | string | null;
+    // true = cadastro feito sem validar o CEP, equipe precisa completar o endereço.
+    // Se não vier: zera quando um logradouro é informado, senão mantém o atual.
+    endereco_pendente?: boolean;
   }
 ): Promise<{ cliente: Cliente; criado: boolean; atualizado: boolean }> {
   // Ajuste de nome para PJ quando não fornecido explicitamente
@@ -1200,6 +1404,10 @@ export async function salvarOuAtualizarCliente(
 
   const currentId = existente ? existente.id : (dados.id || 0);
 
+  const enderecoPendente = dados.endereco_pendente !== undefined
+    ? (dados.endereco_pendente ? 1 : 0)
+    : ((dados.logradouro || '').trim() ? 0 : (existente?.endereco_pendente ? 1 : 0));
+
   // Validação de duplicidade de CPF
   if (cpfLimpo) {
     const duplCpf = await db.prepare('SELECT id, nome FROM clientes WHERE cpf = ? AND id != ? LIMIT 1')
@@ -1217,6 +1425,37 @@ export async function salvarOuAtualizarCliente(
       throw new Error(`CNPJ já cadastrado para o cliente #${duplCnpj.id} (${duplCnpj.razao_social || duplCnpj.nome}).`);
     }
   }
+
+  // Telefones extras: valida todos antes de gravar qualquer coisa
+  let extras: { telefone: string; clean: string; sufixo8: string }[] | null = null;
+  if (dados.telefones_extras !== undefined && dados.telefones_extras !== null) {
+    extras = [];
+    const vistos = new Set<string>([sufixo8]);
+    for (const tel of paraListaTelefones(dados.telefones_extras)) {
+      if (!validarTelefoneBR(tel)) {
+        throw new Error(`Telefone extra inválido: ${tel}. Informe um número com DDD válido (10 ou 11 dígitos).`);
+      }
+      const suf = extrairSufixo8(tel);
+      if (vistos.has(suf)) continue;
+      vistos.add(suf);
+      const dono = await buscarClientePorTelefone(db, tel);
+      if (dono && dono.id !== currentId) {
+        throw new Error(`Telefone ${tel} já pertence ao cliente #${dono.id} (${dono.nome}).`);
+      }
+      extras.push({ telefone: tel, clean: limparTelefone(tel), sufixo8: suf });
+    }
+  }
+
+  const gravarExtras = async (clienteId: number) => {
+    if (extras === null) return;
+    await db.batch([
+      db.prepare('DELETE FROM clientes_telefones WHERE cliente_id = ?').bind(clienteId),
+      ...extras.map(e =>
+        db.prepare('INSERT INTO clientes_telefones (cliente_id, telefone, telefone_clean, telefone_sufixo8) VALUES (?, ?, ?, ?)')
+          .bind(clienteId, e.telefone, e.clean, e.sufixo8)
+      )
+    ]);
+  };
 
   // Validação de obrigatoriedade de nascimento se PF novo ou existente sem data
   if (tipoPessoa === 'PF') {
@@ -1267,6 +1506,7 @@ export async function salvarOuAtualizarCliente(
         tipo_pessoa = ?, razao_social = ?, nome_fantasia = ?, documento = ?, cpf = ?, cnpj = ?,
         data_nascimento = ?, email = ?, cep = ?, logradouro = ?, numero = ?, complemento = ?,
         bairro = ?, cidade = ?, estado = ?, uf = ?, edificio = ?, apartamento = ?, bloco = ?,
+        endereco_pendente = ?,
         atualizado_em = datetime('now', 'localtime')
       WHERE id = ?
     `).bind(
@@ -1274,8 +1514,10 @@ export async function salvarOuAtualizarCliente(
       campos.tipo_pessoa, campos.razao_social, campos.nome_fantasia, campos.documento, campos.cpf, campos.cnpj,
       campos.data_nascimento, campos.email, campos.cep, campos.logradouro, campos.numero, campos.complemento,
       campos.bairro, campos.cidade, campos.estado, campos.uf, campos.edificio, campos.apartamento, campos.bloco,
+      enderecoPendente,
       existente.id
     ).run();
+    await gravarExtras(existente.id);
 
     const atualizado = await db.prepare('SELECT * FROM clientes WHERE id = ? LIMIT 1').bind(existente.id).first<Cliente>();
     return { cliente: atualizado!, criado: false, atualizado: true };
@@ -1292,14 +1534,16 @@ export async function salvarOuAtualizarCliente(
         tipo_pessoa, razao_social, nome_fantasia, documento, cpf, cnpj,
         data_nascimento, email, cep, logradouro, numero, complemento,
         bairro, cidade, estado, uf, edificio, apartamento, bloco,
-        criado_em, atualizado_em
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'), datetime('now','localtime'))
+        endereco_pendente, criado_em, atualizado_em
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'), datetime('now','localtime'))
     `).bind(
       novoId, nomeFinal, dados.telefone.trim(), telLimpo, sufixo8, enderecoFinal,
       tipoPessoa, razaoSocialFinal, nomeFantasiaFinal, documentoLimpo, cpfLimpo, cnpjLimpo,
       dados.data_nascimento || '', dados.email || '', cepLimpo, dados.logradouro || '', dados.numero || '', dados.complemento || '',
-      dados.bairro || '', dados.cidade || '', dados.estado || '', dados.uf || '', dados.edificio || '', dados.apartamento || '', dados.bloco || ''
+      dados.bairro || '', dados.cidade || '', dados.estado || '', dados.uf || '', dados.edificio || '', dados.apartamento || '', dados.bloco || '',
+      enderecoPendente
     ).run();
+    await gravarExtras(novoId);
 
     const criado = await db.prepare('SELECT * FROM clientes WHERE id = ? LIMIT 1').bind(novoId).first<Cliente>();
     return { cliente: criado!, criado: true, atualizado: false };
@@ -1307,6 +1551,7 @@ export async function salvarOuAtualizarCliente(
 }
 
 export async function excluirCliente(db: D1Database, id: number): Promise<boolean> {
+  await db.prepare('DELETE FROM clientes_telefones WHERE cliente_id = ?').bind(id).run();
   const res = await db.prepare('DELETE FROM clientes WHERE id = ?').bind(id).run();
   return (res.meta?.changes || 0) > 0;
 }

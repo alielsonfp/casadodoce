@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { AuthJWTPayload, Env, OrderStatus, Pedido } from './types.js';
+import { AuthJWTPayload, Env, OrderStatus, Pedido, Produto } from './types.js';
 import {
   authMiddleware,
   generateSalt,
@@ -12,6 +12,7 @@ import {
   atualizarCatalogoDB,
   atualizarProduto,
   atualizarStatusPedido,
+  excluirPedido,
   atualizarUltimoLogin,
   atualizarUsuario,
   buscarClientePorDocumento,
@@ -34,7 +35,9 @@ import {
   listarCatalogosDB,
   listarClientes,
   listarConfiguracoes,
+  limparTelefone,
   listarPedidos,
+  listarTelefonesExtras,
   listarUsuarios,
   obterCarrinho,
   obterCatalogoPorChaveDB,
@@ -45,12 +48,16 @@ import {
   salvarCarrinho,
   salvarConfiguracao,
   salvarOuAtualizarCliente,
+  validarItensParaFechamento,
   validarCNPJ,
   validarCPF,
   validarEmail
 } from './db.js';
 import {
+  apresentarProduto,
   calcularStatusAtendimento,
+  camposPreco,
+  classificarPreco,
   formatarMoeda,
   gerarIdPedido,
   normalizeText,
@@ -59,6 +66,7 @@ import {
   parsePreco,
   parseQuantidade,
   parseQuantidadeItem,
+  resumoPrecoItens,
   validarDataHorarioPedido
 } from './business.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
@@ -316,6 +324,31 @@ app.post('/api/admin/pedidos', authMiddleware, async (c) => {
   }, 201);
 });
 
+app.delete('/api/admin/pedidos/:id', authMiddleware, rbacMiddleware(['admin']), async (c) => {
+  const id = c.req.param('id') || '';
+  if (!id) {
+    return c.json({ sucesso: false, erro: 'ID do pedido é obrigatório.' }, 400);
+  }
+
+  const pedido = await buscarPedidoPorId(c.env.DB, id);
+  if (!pedido) {
+    return c.json({ sucesso: false, erro: 'Pedido não encontrado.' }, 404);
+  }
+
+  await excluirPedido(c.env.DB, id);
+  const user = c.get('user');
+  await registrarLogAuditoria(
+    c.env.DB,
+    user.id,
+    'EXCLUIR_PEDIDO',
+    'pedidos',
+    id,
+    `Pedido de "${pedido.cliente}" (status "${pedido.status}", R$ ${pedido.total_final}) excluído por ${user.nome}`
+  );
+
+  return c.json({ sucesso: true, mensagem: `Pedido ${id} excluído.` });
+});
+
 // =========================================================================
 // 5. MONITOR DE CARRINHOS (CHATBOT & ATENDIMENTO)
 // =========================================================================
@@ -402,7 +435,12 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
       preco_numerico: precoNum,
       quantidade: qtd,
       subtotal,
-      observacao: item.observacao || ''
+      observacao: item.observacao || '',
+      ...(item.preco_tipo ? { preco_tipo: item.preco_tipo } : {}),
+      ...(item.unidade ? { unidade: item.unidade } : {}),
+      personalizado: Boolean(item.personalizado),
+      tipo_personalizado: item.tipo_personalizado || null,
+      aprovado: Boolean(item.aprovado)
     };
   });
 
@@ -425,7 +463,7 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
       data_encomenda: dataEncomenda,
       retirada_ou_entrega: retiradaOuEntrega,
       periodo_entrega: periodoEntrega,
-      horario_entrega: horarioEntrega || (periodoEntrega === 'Manhã' ? '10:00' : '15:00')
+      horario_entrega: horarioEntrega || (/^manh/i.test(periodoEntrega) ? '10:00' : '15:00')
     });
   }
 
@@ -443,6 +481,22 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
       sucesso: false,
       erro: 'Para fechar com aprovação de exceção, é obrigatório preencher uma justificativa detalhada (mínimo de 10 caracteres).'
     }, 400);
+  }
+
+  // Travas de itens: só dado corrompido (valor zerado com preço definido, produto
+  // removido). Personalizado/sob consulta/preço divergente não bloqueiam - quem
+  // fecha pelo painel já é a equipe. Com aprovação de exceção, pula tudo.
+  if (!aprovacaoExcecao) {
+    const validacaoItens = await validarItensParaFechamento(c.env.DB, itensProcessados);
+    if (!validacaoItens.valido) {
+      return c.json({
+        sucesso: false,
+        codigo: validacaoItens.codigo,
+        erro: validacaoItens.mensagem,
+        pode_aprovar_excecao: validacaoItens.codigo !== 'ITEM_CARRINHO_INVALIDO',
+        mensagem: `${validacaoItens.mensagem} Você pode fechar com aprovação de exceção justificando o motivo.`
+      }, 400);
+    }
   }
 
   // Criar número único do pedido
@@ -550,6 +604,39 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
 // =========================================================================
 // 6. GESTÃO DO CATÁLOGO DE PRODUTOS (858 ITENS)
 // =========================================================================
+// Exportação de todos os produtos em CSV (uso interno)
+app.get('/api/admin/produtos/exportar', authMiddleware, async (c) => {
+  const colunas = [
+    'id', 'nome', 'tamanho', 'massa', 'recheio', 'cobertura', 'preco', 'preco_numerico',
+    'unidade', 'classe', 'catalogo', 'canal', 'sob_consulta', 'preco_tipo', 'personalizado',
+    'tipo_personalizado', 'ativo'
+  ];
+  const { results } = await c.env.DB
+    .prepare(`SELECT ${colunas.join(', ')} FROM produtos ORDER BY id ASC`)
+    .all<Record<string, any>>();
+
+  const celula = (valor: any): string => {
+    if (valor === null || valor === undefined) return '';
+    let texto = String(valor);
+    // evita que planilhas interpretem texto como fórmula
+    if (typeof valor === 'string' && /^[=+\-@\t\r]/.test(texto)) texto = `'${texto}`;
+    return /[",\r\n]/.test(texto) ? `"${texto.replace(/"/g, '""')}"` : texto;
+  };
+
+  const linhas = [colunas.join(',')];
+  for (const p of results || []) {
+    linhas.push(colunas.map(col => celula(p[col])).join(','));
+  }
+
+  // BOM para o Excel abrir os acentos corretamente
+  return new Response('\uFEFF' + linhas.join('\r\n'), {
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="produtos.csv"'
+    }
+  });
+});
+
 app.get('/api/admin/produtos', authMiddleware, async (c) => {
   const termo = c.req.query('termo') || '';
   const canal = c.req.query('canal') || '';
@@ -941,15 +1028,9 @@ async function sincronizarChatvoltCliente(
       }).catch(err => console.error('Erro ao salvar variável Chatvolt:', err))
     ));
 
-    // 2. Mover conversa no CRM para etapa "Cliente Cadastrado"
-    await fetch(`${urlBase}/crm/step/move`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        conversationId,
-        destStepId: 'cmt1oux6g0338bzi7vknnfv00'
-      })
-    }).catch(err => console.error('Erro ao mover etapa CRM:', err));
+    // A consulta apenas sincroniza os dados do cliente.
+    // A conversa só deve ir para "Cliente Cadastrado" depois que o Agente 1
+    // definir o canal e chamar explicitamente "Encaminhar para Pedidos".
   } catch (err) {
     console.error('Falha na sincronização em background com Chatvolt:', err);
   }
@@ -974,11 +1055,24 @@ app.get('/api/admin/clientes/:id', authMiddleware, async (c) => {
   const cliente = await buscarClientePorId(c.env.DB, id);
   if (!cliente) return c.json({ sucesso: false, erro: 'Cliente não encontrado.' }, 404);
 
-  // Buscar pedidos relacionados ao cliente pelo sufixo do telefone
-  const pedidos = await listarPedidos(c.env.DB, { termo: cliente.telefone_sufixo8 });
+  const extras = (await listarTelefonesExtras(c.env.DB, [id]))[id] || [];
+  cliente.telefones_extras = extras;
+
+  // Buscar pedidos relacionados ao cliente pelo sufixo do telefone principal e dos extras
+  const sufixos = [cliente.telefone_sufixo8, ...extras.map(t => limparTelefone(t).slice(-8))].filter(Boolean) as string[];
+  const porId = new Map<string, any>();
+  for (const suf of Array.from(new Set(sufixos))) {
+    for (const p of await listarPedidos(c.env.DB, { termo: suf })) porId.set(p.id_pedido, p);
+  }
+  const pedidos = Array.from(porId.values()).sort((a, b) => String(b.data_hora).localeCompare(String(a.data_hora)));
 
   return c.json({ sucesso: true, cliente, pedidos });
 });
+
+const comTelefonesExtras = async (db: D1Database, cliente: any) => {
+  cliente.telefones_extras = (await listarTelefonesExtras(db, [cliente.id]))[cliente.id] || [];
+  return cliente;
+};
 
 app.post('/api/admin/clientes', authMiddleware, async (c) => {
   const body = await c.req.json().catch(() => ({}));
@@ -994,7 +1088,7 @@ app.post('/api/admin/clientes', authMiddleware, async (c) => {
       `Cliente ${cliente.nome} (${cliente.telefone}) ${criado ? 'cadastrado' : 'atualizado'}`
     );
 
-    return c.json({ sucesso: true, cliente, criado, atualizado });
+    return c.json({ sucesso: true, cliente: await comTelefonesExtras(c.env.DB, cliente), criado, atualizado });
   } catch (err: any) {
     return c.json({ sucesso: false, erro: err.message || 'Erro ao cadastrar cliente.' }, 400);
   }
@@ -1017,7 +1111,7 @@ app.put('/api/admin/clientes/:id', authMiddleware, async (c) => {
       `Cliente ${cliente.nome} atualizado via painel admin`
     );
 
-    return c.json({ sucesso: true, cliente, criado, atualizado });
+    return c.json({ sucesso: true, cliente: await comTelefonesExtras(c.env.DB, cliente), criado, atualizado });
   } catch (err: any) {
     return c.json({ sucesso: false, erro: err.message || 'Erro ao atualizar cliente.' }, 400);
   }
@@ -1120,10 +1214,26 @@ const handleChatbotProdutos = async (c: any) => {
 
   const recomendacao = obterRecomendacaoSazonal();
 
+  // Monte Seu Presente: o total = produtos escolhidos + embalagem, então
+  // devolve as embalagens (preço fixo) para o agente montar a estimativa
+  let embalagensDisponiveis: any[] | undefined;
+  if (produtos.some(p => p.tipo_personalizado === 'linha_presente_personalizada')) {
+    const { results } = await c.env.DB.prepare(`
+      SELECT id, nome, preco, preco_numerico FROM produtos
+      WHERE ativo = 1 AND LOWER(canal) = 'cliente' AND nome LIKE 'Embalagem -%'
+      ORDER BY id
+    `).all();
+    embalagensDisponiveis = results || [];
+  }
+
   return c.json({
     sucesso: true,
     total,
-    produtos,
+    produtos: produtos.map(apresentarProduto),
+    ...(embalagensDisponiveis ? {
+      embalagens_disponiveis: embalagensDisponiveis,
+      mensagem_agente_monte_seu_presente: 'Monte Seu Presente: o valor é estimado (produtos escolhidos + embalagem). Pergunte a embalagem e os produtos, adicione cada um ao carrinho e informe que o valor final será confirmado pela equipe comercial.'
+    } : {}),
     paginacao: {
       total_itens: total,
       total_paginas: Math.ceil(total / 20) || 1,
@@ -1161,14 +1271,17 @@ const handleChatbotCarrinho = async (c: any) => {
 
   const carrinho = await obterCarrinho(c.env.DB, chave);
   const atendimento = calcularStatusAtendimento();
+  let itensCarrinho: any[] = [];
+  try { itensCarrinho = JSON.parse(carrinho?.itens_json || '[]'); } catch {}
 
   return c.json({
     sucesso: true,
     chave,
     carrinho: carrinho ? {
       ...carrinho,
-      itens: JSON.parse(carrinho.itens_json || '[]'),
-      itens_count: JSON.parse(carrinho.itens_json || '[]').length
+      itens: itensCarrinho.map(i => ({ ...i, ...camposPreco(i) })),
+      itens_count: itensCarrinho.length,
+      ...resumoPrecoItens(itensCarrinho)
     } : {
       chave,
       itens: [],
@@ -1200,6 +1313,25 @@ const handleChatbotAdicionarItem = async (c: any) => {
   let produtoId = body.produto_id ? parseInt(body.produto_id, 10) : null;
   const modo = body.modo_atualizacao || 'somar';
 
+  // se a chamada já traz data, período e horário, não aceita combinação inválida
+  if (body.data_encomenda && body.periodo_entrega && body.horario_entrega) {
+    const valHorario = validarDataHorarioPedido({
+      data_encomenda: body.data_encomenda,
+      retirada_ou_entrega: body.retirada_ou_entrega,
+      periodo_entrega: body.periodo_entrega,
+      horario_entrega: body.horario_entrega
+    });
+    if (!valHorario.valido) {
+      return c.json({
+        sucesso: false,
+        codigo: valHorario.codigo,
+        atendimento_humano: !!valHorario.atendimento_humano,
+        erro: valHorario.erro || valHorario.mensagem,
+        mensagem: valHorario.mensagem
+      });
+    }
+  }
+
   const infoQuantidade = parseQuantidadeItem(body.quantidade);
   if (!infoQuantidade.valida) {
     return c.json({
@@ -1213,6 +1345,8 @@ const handleChatbotAdicionarItem = async (c: any) => {
   if (!nome && !produtoId) {
     return c.json({ sucesso: false, erro: 'Nome ou produto_id do produto é obrigatório.' }, 400);
   }
+
+  let produtoResolvido: Produto | null = null;
 
   // produto_id manda: busca exata por ID, sem depender de busca aproximada
   // por nome (essa é a recomendação pra evitar pegar o produto errado)
@@ -1228,14 +1362,24 @@ const handleChatbotAdicionarItem = async (c: any) => {
     nome = nome || prodPorId.nome;
     preco = prodPorId.preco;
     precoNumerico = prodPorId.preco_numerico;
+    produtoResolvido = prodPorId;
   } else if (precoNumerico === 0) {
     const prodDb = await buscarPrecoProduto(c.env.DB, nome, canal, tamanho);
     if (prodDb) {
       preco = prodDb.preco;
       precoNumerico = prodDb.preco_numerico;
       produtoId = prodDb.id || null;
+      produtoResolvido = await buscarProdutoPorId(c.env.DB, prodDb.id);
     }
   }
+
+  const ehPersonalizado = produtoResolvido?.personalizado === 1;
+  const tipoPersonalizado = produtoResolvido?.tipo_personalizado || null;
+  // classificação de preço gravada no item (fixo / estimado por kg ou montagem / sob consulta)
+  const precoItem = produtoResolvido
+    ? { preco_tipo: classificarPreco(produtoResolvido), unidade: produtoResolvido.unidade || '' }
+    : {};
+  const observacao = (body.observacao || '').trim();
 
   // Obter carrinho existente
   const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
@@ -1257,6 +1401,13 @@ const handleChatbotAdicionarItem = async (c: any) => {
       itens[itemIndex].quantidade += quantidade;
     }
     if (produtoId) itens[itemIndex].produto_id = produtoId;
+    Object.assign(itens[itemIndex], precoItem);
+    if (observacao) itens[itemIndex].observacao = observacao;
+    if (ehPersonalizado) {
+      itens[itemIndex].personalizado = true;
+      itens[itemIndex].tipo_personalizado = tipoPersonalizado;
+      itens[itemIndex].aprovado = itens[itemIndex].aprovado === true;
+    }
     itens[itemIndex].subtotal = itens[itemIndex].quantidade * (itens[itemIndex].preco_numerico || precoNumerico);
   } else {
     itens.push({
@@ -1266,7 +1417,10 @@ const handleChatbotAdicionarItem = async (c: any) => {
       preco,
       preco_numerico: precoNumerico,
       quantidade,
-      subtotal: quantidade * precoNumerico
+      subtotal: quantidade * precoNumerico,
+      ...precoItem,
+      ...(observacao ? { observacao } : {}),
+      ...(ehPersonalizado ? { personalizado: true, tipo_personalizado: tipoPersonalizado, aprovado: false } : {})
     });
   }
 
@@ -1305,14 +1459,26 @@ const handleChatbotAdicionarItem = async (c: any) => {
     mensagem: 'Item adicionado/atualizado no carrinho com sucesso!',
     carrinho: {
       chave,
-      itens,
+      itens: itens.map(i => ({ ...i, ...camposPreco(i) })),
       total_parcial: totalParcial,
       itens_count: itens.length,
+      ...resumoPrecoItens(itens),
       data_encomenda: body.data_encomenda || carrinhoAtual?.data_encomenda || '',
       retirada_ou_entrega: body.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega || '',
       loja: body.loja || carrinhoAtual?.loja || ''
     },
-    atendimento: calcularStatusAtendimento()
+    // classificação de preço do produto que acabou de entrar
+    ...(produtoResolvido ? camposPreco(produtoResolvido) : {}),
+    atendimento: calcularStatusAtendimento(),
+    ...(ehPersonalizado ? {
+      personalizado: true,
+      codigo: 'PRODUTO_PERSONALIZADO',
+      tipo_personalizado: tipoPersonalizado,
+      precisa_atendimento_humano: true,
+      mensagem_agente: classificarPreco(produtoResolvido!) === 'fixo'
+        ? 'Produto personalizado com preço fixo: colete os detalhes da personalização (tema, decoração, frase/mensagem) e registre em observacao. Pode seguir e fechar o pedido normalmente; a equipe comercial revisa os detalhes antes da produção.'
+        : 'Produto personalizado sem preço fechado: colete os detalhes da personalização e registre em observacao. Não informe nem calcule preço: o valor será confirmado pela equipe comercial. Pode seguir e fechar o pedido normalmente; a equipe comercial revisa antes da produção.'
+    } : {})
   });
 };
 
@@ -1506,7 +1672,13 @@ app.all('/api/chatbot/encomenda', handleChatbotEncomenda);
 app.all('/api/chatbot/definir-dados-encomenda', handleChatbotEncomenda);
 
 // Fechamento de Pedido
+// Log estruturado (sem dados pessoais): rota, conversa, código de negócio e tempo
+const logChatbot = (rota: string, conversationId: string, codigo: string, httpStatus: number, inicio: number) => {
+  console.log(JSON.stringify({ route: rota, conversationId, codigo, httpStatus, elapsedMs: Date.now() - inicio }));
+};
+
 const handleChatbotPedido = async (c: any) => {
+  const inicioMs = Date.now();
   const body = await c.req.json().catch(() => ({}));
   const chave = body.conversationId || body.conversation_id || body.telefone || '';
 
@@ -1549,15 +1721,20 @@ const handleChatbotPedido = async (c: any) => {
     return c.json({ sucesso: false, erro: 'Não é possível fechar um pedido com carrinho vazio.' }, 400);
   }
 
-  // trava pedida no relato do bug: nunca fechar pedido com item zerado
-  const itemInvalido = itens.find((i: any) => !(i.quantidade > 0) || !(i.subtotal > 0));
-  if (itemInvalido) {
+  // trava final: só bloqueia dado corrompido (quantidade/valor zerado, produto
+  // removido). Personalizado, sob consulta e preço divergente viram pendências:
+  // o pedido fecha e a equipe revisa (sempre há atendimento humano no pagamento).
+  const validacaoItens = await validarItensParaFechamento(c.env.DB, itens);
+  if (!validacaoItens.valido) {
+    logChatbot('/api/chatbot/pedido', chave, validacaoItens.codigo, 200, inicioMs);
     return c.json({
       sucesso: false,
-      codigo: 'ITEM_CARRINHO_INVALIDO',
-      erro: `O item "${itemInvalido.nome}" está com quantidade ou valor zerado/inválido no carrinho. Remova e adicione esse item novamente antes de fechar o pedido.`,
-      item_invalido: itemInvalido
-    }, 400);
+      codigo: validacaoItens.codigo,
+      atendimento_humano: validacaoItens.atendimento_humano,
+      erro: validacaoItens.mensagem,
+      mensagem: validacaoItens.mensagem,
+      ...(validacaoItens.item ? { item_invalido: validacaoItens.item } : {})
+    }, validacaoItens.codigo === 'ITEM_CARRINHO_INVALIDO' ? 400 : 200);
   }
 
   // 3. Resolução de Cliente e Endereço
@@ -1596,18 +1773,40 @@ const handleChatbotPedido = async (c: any) => {
     horario_entrega: horarioEntrega
   });
   if (!validacaoHorario.valido) {
+    logChatbot('/api/chatbot/pedido', chave, validacaoHorario.codigo || 'HORARIO_INVALIDO', 200, inicioMs);
     return c.json({
       sucesso: false,
       codigo: validacaoHorario.codigo,
       atendimento_humano: !!validacaoHorario.atendimento_humano,
+      erro: validacaoHorario.erro || validacaoHorario.mensagem,
       mensagem: validacaoHorario.mensagem
     });
   }
 
-  // 5. Gerar descrição dos itens
-  const itensLista = body.itens_lista || itens.map((i: any) =>
-    `${i.quantidade}x ${i.nome}${i.tamanho ? ` (${i.tamanho})` : ''} - ${formatarMoeda(i.subtotal)}`
-  ).join('\n');
+  // 5. Gerar descrição dos itens (marca o que é estimado ou sem preço, para a equipe)
+  const itensValidados = validacaoItens.itens;
+  const pendencias = validacaoItens.pendencias;
+  const resumoPreco = resumoPrecoItens(itensValidados);
+  const itensLista = body.itens_lista || itensValidados.map((i: any) => {
+    const tipo = classificarPreco(i);
+    const valor = tipo === 'sob_consulta' || !(Number(i.preco_numerico) > 0)
+      ? 'preço a definir'
+      : `${formatarMoeda(i.subtotal)}${tipo === 'estimado' ? ' (estimado)' : ''}`;
+    const unidade = (i.unidade || '').toLowerCase() === 'kg' ? ' kg' : 'x';
+    const obs = i.observacao ? ` [Obs: ${i.observacao}]` : '';
+    return `${i.quantidade}${unidade} ${i.nome}${i.tamanho ? ` (${i.tamanho})` : ''} - ${valor}${obs}`;
+  }).join('\n');
+
+  const notasEquipe: string[] = [];
+  if (pendencias.length > 0) {
+    notasEquipe.push(`[REQUER ANÁLISE HUMANA: ${pendencias.map(p => `${p.item} - ${p.mensagem}`).join('; ')}]`);
+  }
+  if (resumoPreco.total_estimado) {
+    notasEquipe.push(resumoPreco.possui_item_sem_preco
+      ? '[TOTAL PARCIAL: há item sem preço definido; itens por kg ajustam na pesagem]'
+      : '[TOTAL ESTIMADO: itens por kg ajustam na pesagem]');
+  }
+  const observacoesPedido = [body.observacoes || '', ...notasEquipe].filter(Boolean).join('\n');
 
   const totalFinal = parsePreco(body.total_final || (carrinho ? carrinho.total_parcial : 0));
   const idPedido = gerarIdPedido();
@@ -1627,7 +1826,7 @@ const handleChatbotPedido = async (c: any) => {
     periodo_entrega: periodoEntrega,
     horario_entrega: horarioEntrega,
     loja: body.loja || carrinho?.loja || '',
-    observacoes: body.observacoes || '',
+    observacoes: observacoesPedido,
     criado_por: 'Chatbot'
   };
 
@@ -1647,15 +1846,30 @@ const handleChatbotPedido = async (c: any) => {
     await salvarVariavelChatvolt(chave, 'total_pedido', formatarMoeda(totalFinal), c.env.CHATVOLT_API_KEY);
   }
 
+  logChatbot('/api/chatbot/pedido', chave, 'PEDIDO_CRIADO', 200, inicioMs);
+
   const atendimentoAtual: any = calcularStatusAtendimento();
   if (!atendimentoAtual.aberto_agora) {
     atendimentoAtual.aviso = 'Pedido registrado. A confirmação definitiva será feita no próximo dia útil.';
+  }
+
+  const requerAtendimentoHumano = pendencias.length > 0;
+  const orientacoes: string[] = [];
+  if (requerAtendimentoHumano) {
+    orientacoes.push('Informe ao cliente que a equipe comercial vai revisar os itens (personalização e/ou preço a definir) e confirmar os detalhes e o valor antes da produção. Não informe preço para itens sem preço definido.');
+  }
+  if (resumoPreco.total_estimado) {
+    orientacoes.push('Informe que o total é estimado: itens vendidos por kg têm o valor final ajustado na pesagem do dia da retirada/entrega.');
   }
 
   return c.json({
     sucesso: true,
     mensagem: 'Pedido finalizado e registrado com sucesso!',
     pedido: novoPedido,
+    requer_atendimento_humano: requerAtendimentoHumano,
+    pendencias,
+    ...resumoPreco,
+    ...(orientacoes.length ? { mensagem_agente: orientacoes.join(' ') } : {}),
     atendimento: atendimentoAtual
   });
 };
@@ -1689,18 +1903,20 @@ const handleChatbotCliente = async (c: any) => {
 
     // consulta o CEP por dentro (função direta, não é ferramenta nova pro agente)
     const resultadoCep = await buscarEnderecoPorCep(params.cep);
-    if (!resultadoCep.ok) {
-      // CEP não localizado OU API fora do ar = para tudo aqui, não valida
-      // mais nada, não cadastra, vai direto pra atendimento humano
+    if (!resultadoCep.ok && resultadoCep.motivo === 'CEP_NAO_ENCONTRADO') {
+      // CEP não existe = para tudo aqui, não cadastra, vai pra atendimento humano
       return c.json({
         sucesso: false,
         codigo: resultadoCep.motivo,
-        mensagem: resultadoCep.motivo === 'CEP_API_INDISPONIVEL'
-          ? 'Não foi possível consultar o CEP no momento. Atendimento humano necessário.'
-          : 'Não foi possível localizar o CEP. Atendimento humano necessário.'
+        mensagem: 'Não foi possível localizar o CEP. Atendimento humano necessário.'
       }, 200);
     }
-    const endereco = resultadoCep.endereco;
+    // Todas as APIs de CEP fora do ar = não bloqueia o atendimento: cadastra sem
+    // endereço validado e marca como pendente pra equipe completar depois
+    const cadastroParcial = !resultadoCep.ok;
+    const endereco = resultadoCep.ok
+      ? resultadoCep.endereco
+      : { cep: (params.cep || '').replace(/\D/g, ''), logradouro: '', bairro: '', cidade: '', uf: '', estado: '' };
 
     const tipoPessoa = (params.tipo_pessoa || '').toUpperCase();
     const erros: string[] = [];
@@ -1721,7 +1937,7 @@ const handleChatbotCliente = async (c: any) => {
     }
     if (!params.email) erros.push('E-mail é obrigatório.');
     else if (!validarEmail(params.email)) erros.push('E-mail inválido.');
-    if (!params.numero) erros.push('Número do endereço é obrigatório.');
+    if (!params.numero && !cadastroParcial) erros.push('Número do endereço é obrigatório.');
 
     if (erros.length > 0) {
       return c.json({ sucesso: false, erro: erros.join(' '), erros }, 400);
@@ -1743,7 +1959,9 @@ const handleChatbotCliente = async (c: any) => {
       }
     }
 
-    const res = await salvarOuAtualizarCliente(c.env.DB, {
+    let res: Awaited<ReturnType<typeof salvarOuAtualizarCliente>>;
+    try {
+      res = await salvarOuAtualizarCliente(c.env.DB, {
       nome,
       telefone,
       tipo_pessoa: tipoPessoa,
@@ -1764,11 +1982,29 @@ const handleChatbotCliente = async (c: any) => {
       uf: endereco.uf,
       edificio: params.edificio || '',
       apartamento: params.apartamento || '',
-      bloco: params.bloco || ''
-    });
+      bloco: params.bloco || '',
+      endereco_pendente: cadastroParcial
+      });
+    } catch (err: any) {
+      return c.json({ sucesso: false, erro: err.message || 'Falha ao salvar cliente.' }, 400);
+    }
 
     if (conversationId && c.executionCtx) {
       c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
+    }
+
+    if (cadastroParcial) {
+      return c.json({
+        sucesso: true,
+        cadastro_parcial: true,
+        endereco_pendente: true,
+        codigo: 'CADASTRO_SEM_VALIDACAO_CEP',
+        criado: res.criado,
+        atualizado: res.atualizado,
+        mensagem: 'Cliente cadastrado. Não foi possível validar o CEP agora; o endereço ficou pendente e a equipe vai completar depois. Siga o atendimento normalmente.',
+        cliente: res.cliente,
+        etapa_crm: 'cmt1oux6g0338bzi7vknnfv00'
+      });
     }
 
     return c.json({
@@ -1846,7 +2082,7 @@ app.get('/api/chatbot/cep', async (c) => {
       sucesso: false,
       codigo: resultado.motivo,
       mensagem: resultado.motivo === 'CEP_API_INDISPONIVEL'
-        ? 'Não foi possível consultar o CEP no momento. Atendimento humano necessário.'
+        ? 'Não foi possível consultar o CEP no momento. Siga com o cadastro normalmente; o endereço ficará pendente para a equipe completar.'
         : 'Não foi possível localizar o CEP. Atendimento humano necessário.'
     }, 200);
   }
@@ -1988,7 +2224,7 @@ app.all('/', async (c) => {
       ativo: 1,
       limite: 20
     });
-    return c.json({ sucesso: true, total, produtos });
+    return c.json({ sucesso: true, total, produtos: produtos.map(apresentarProduto) });
   }
 
   // 4. Status de Atendimento

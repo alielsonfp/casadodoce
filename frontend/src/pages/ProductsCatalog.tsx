@@ -8,6 +8,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   Edit2,
   Filter,
   Save,
@@ -50,6 +51,19 @@ export const ProductsCatalog: React.FC = () => {
     }),
     staleTime: 30000
   });
+
+  // Download do CSV de produtos
+  const [baixandoCsv, setBaixandoCsv] = useState(false);
+  const handleBaixarCsv = async () => {
+    setBaixandoCsv(true);
+    try {
+      await api.downloadProductsCsv();
+    } catch (err: any) {
+      alert(err.message || 'Erro ao baixar o CSV.');
+    } finally {
+      setBaixandoCsv(false);
+    }
+  };
 
   // Mutação para edição inline
   const [editandoId, setEditandoId] = useState<number | null>(null);
@@ -164,6 +178,17 @@ export const ProductsCatalog: React.FC = () => {
               <option value="1">Apenas Ativos</option>
               <option value="0">Apenas Inativos</option>
             </select>
+
+            {/* Exportação CSV */}
+            <button
+              type="button"
+              onClick={handleBaixarCsv}
+              disabled={baixandoCsv}
+              className="flex items-center gap-1.5 px-3 py-2 bg-slate-950 border border-slate-700/80 rounded-xl text-xs text-white hover:border-dourado transition-colors disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {baixandoCsv ? 'Baixando...' : 'Baixar CSV'}
+            </button>
           </div>
         </div>
 

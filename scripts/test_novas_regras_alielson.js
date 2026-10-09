@@ -77,14 +77,13 @@ assert.strictEqual(semData.valido, false);
 assert.strictEqual(semData.codigo, 'ATENDIMENTO_HUMANO_NECESSARIO');
 console.log('  ✅ [PASS] Sem data_encomenda: bloqueia com ATENDIMENTO_HUMANO_NECESSARIO');
 
-// Domingo: 2026-09-27 é domingo
+// Domingo: 2027-03-07 é domingo - retirada/entrega permitidas das 08:00 às 20:30
 const pedidoDomingo = validarDataHorarioPedido({
-  data_encomenda: '2026-09-27',
+  data_encomenda: '2027-03-07',
   retirada_ou_entrega: 'retirada'
 });
-assert.strictEqual(pedidoDomingo.valido, false);
-assert.strictEqual(pedidoDomingo.codigo, 'DATA_LOJA_FECHADA');
-console.log('  ✅ [PASS] Data em domingo (2026-09-27): bloqueia com DATA_LOJA_FECHADA');
+assert.notStrictEqual(pedidoDomingo.codigo, 'DATA_LOJA_FECHADA');
+console.log('  ✅ [PASS] Data em domingo (2027-03-07): não bloqueia com DATA_LOJA_FECHADA');
 
 // Feriado: 2026-12-25
 const pedidoFeriado = validarDataHorarioPedido({
@@ -97,7 +96,7 @@ console.log('  ✅ [PASS] Data em feriado (2026-12-25 Natal): bloqueia com DATA_
 
 // Entrega sem período ou horário
 const entregaSemHorario = validarDataHorarioPedido({
-  data_encomenda: '2026-09-28', // segunda-feira
+  data_encomenda: '2027-03-01', // segunda-feira
   retirada_ou_entrega: 'entrega'
 });
 assert.strictEqual(entregaSemHorario.valido, false);
@@ -106,7 +105,7 @@ console.log('  ✅ [PASS] Entrega sem período/horário: bloqueia com HORARIO_EN
 
 // Entrega com período e horário válidos para data futura
 const entregaValidaFutura = validarDataHorarioPedido({
-  data_encomenda: '2026-09-28', // segunda-feira
+  data_encomenda: '2027-03-01', // segunda-feira
   retirada_ou_entrega: 'entrega',
   periodo_entrega: 'tarde',
   horario_entrega: '14:30'
@@ -116,11 +115,21 @@ console.log('  ✅ [PASS] Entrega válida para data futura (segunda 14:30): apro
 
 // Retirada válida para data futura
 const retiradaValida = validarDataHorarioPedido({
-  data_encomenda: '2026-09-29',
-  retirada_ou_entrega: 'retirada'
+  data_encomenda: '2027-03-02',
+  retirada_ou_entrega: 'retirada',
+  periodo_entrega: 'tarde',
+  horario_entrega: '15:00'
 });
 assert.strictEqual(retiradaValida.valido, true);
-console.log('  ✅ [PASS] Retirada válida para dia útil: aprovada');
+console.log('  ✅ [PASS] Retirada válida para dia útil (com período e horário): aprovada');
+
+// Retirada sem horário_entrega numa data futura: agora bloqueia
+const retiradaSemHorario = validarDataHorarioPedido({
+  data_encomenda: '2027-03-02',
+  retirada_ou_entrega: 'retirada'
+});
+assert.strictEqual(retiradaSemHorario.codigo, 'HORARIO_ENTREGA_NECESSARIO');
+console.log('  ✅ [PASS] Retirada sem período/horário: bloqueia com HORARIO_ENTREGA_NECESSARIO');
 
 
 // ---------------------------------------------------------------------------

@@ -49,6 +49,9 @@ export interface Produto {
   catalogo: string;
   canal: 'Cliente' | 'Revenda';
   sob_consulta: number;
+  personalizado?: number;
+  tipo_personalizado?: string | null;
+  preco_tipo?: 'fixo' | 'estimado' | 'sob_consulta' | null;
   ativo: number;
   atualizado_em?: string;
 }
@@ -62,6 +65,11 @@ export interface ItemCarrinho {
   quantidade: number;
   subtotal: number;
   observacao?: string;
+  preco_tipo?: string;
+  unidade?: string;
+  personalizado?: boolean;
+  tipo_personalizado?: string | null;
+  aprovado?: boolean;
 }
 
 export interface Carrinho {
@@ -133,10 +141,12 @@ export interface Cliente {
   edificio?: string;
   apartamento?: string;
   bloco?: string;
+  endereco_pendente?: number;
   criado_em?: string;
   atualizado_em?: string;
   total_pedidos?: number;
   tipo_match?: string;
+  telefones_extras?: string[];
 }
 
 export interface CatalogoPDF {

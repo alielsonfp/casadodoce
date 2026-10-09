@@ -18,6 +18,7 @@ import {
   Search,
   Store,
   Table as TableIcon,
+  Trash2,
   Truck,
   UserCheck
 } from 'lucide-react';
@@ -57,6 +58,24 @@ export const OrdersKanban: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dashboard_stats'] });
     }
   });
+
+  // Mutação para exclusão de pedido (somente admin)
+  const deleteOrderMutation = useMutation({
+    mutationFn: (id: string) => api.deleteOrder(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['pedidos'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard_stats'] });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Erro ao excluir pedido.');
+    }
+  });
+
+  const handleDeleteOrder = (pedido: Order) => {
+    if (confirm(`Deseja realmente excluir o pedido ${pedido.id_pedido} de "${pedido.cliente}"?\n\nEssa ação não pode ser desfeita.`)) {
+      deleteOrderMutation.mutate(pedido.id_pedido);
+    }
+  };
 
   const pedidos = data?.pedidos || [];
 
@@ -256,14 +275,27 @@ export const OrdersKanban: React.FC = () => {
                             </h4>
                           </div>
 
-                          {/* Botão de Impressão de Comanda */}
-                          <button
-                            onClick={() => setPedidoParaImprimir(pedido)}
-                            title="Imprimir comanda térmica 80mm"
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-dourado-light transition-colors"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            {/* Botão de Impressão de Comanda */}
+                            <button
+                              onClick={() => setPedidoParaImprimir(pedido)}
+                              title="Imprimir comanda térmica 80mm"
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-dourado-light transition-colors"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                            </button>
+
+                            {role === 'admin' && (
+                              <button
+                                onClick={() => handleDeleteOrder(pedido)}
+                                disabled={deleteOrderMutation.isPending}
+                                title="Excluir Pedido"
+                                className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 transition disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
 
                         {/* Itens do Pedido */}
@@ -367,13 +399,26 @@ export const OrdersKanban: React.FC = () => {
                       {new Date(p.data_hora).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}
                     </td>
                     <td className="px-4 py-3 text-center whitespace-nowrap">
-                      <button
-                        onClick={() => setPedidoParaImprimir(p)}
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-dourado-light transition-colors"
-                        title="Imprimir comanda térmica 80mm"
-                      >
-                        <Printer className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          onClick={() => setPedidoParaImprimir(p)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-dourado-light transition-colors"
+                          title="Imprimir comanda térmica 80mm"
+                        >
+                          <Printer className="w-4 h-4" />
+                        </button>
+
+                        {role === 'admin' && (
+                          <button
+                            onClick={() => handleDeleteOrder(p)}
+                            disabled={deleteOrderMutation.isPending}
+                            title="Excluir Pedido"
+                            className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 transition disabled:opacity-50"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

@@ -693,6 +693,16 @@ curl -X PUT "https://casadodoce-sistema.anderson-9d7.workers.dev/api/admin/catal
 
 ### 4.9. Horários & Feriados
 
+Regras atuais usadas no fechamento de pedidos:
+
+- Atendimento humano no chat: segunda a sexta das 07:00 às 18:00; sábado das 08:00 às 12:00; domingo fechado.
+- Pedidos para o mesmo dia, tanto entrega quanto retirada: somente até 11:00. Depois disso, retorna `PEDIDO_MESMO_DIA_FORA_LIMITE`.
+- Entregas e retiradas: segunda a sexta das 07:00 às 20:30; sábado e domingo das 08:00 às 20:30.
+- Feriados: não disponíveis para pedidos, entregas ou retiradas.
+- Pedido para o dia seguinte: limite permanece às 18:00 do dia anterior.
+
+O horário de retirada/entrega até 20:30 não significa que o atendimento humano no chat permaneça aberto até esse horário.
+
 #### `GET /api/admin/configuracoes`
 Consulta as janelas de funcionamento semanais e feriados cadastrados.
 

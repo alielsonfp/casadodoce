@@ -132,6 +132,12 @@ export const api = {
     return data.pedido;
   },
 
+  async deleteOrder(id: string): Promise<void> {
+    await request(`/api/admin/pedidos/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    });
+  },
+
   // 4. Carrinhos
   async getCarts(status = 'todos'): Promise<{ total: number; carrinhos: Cart[] }> {
     return await request<{ total: number; carrinhos: Cart[] }>(`/api/admin/carrinhos?status=${encodeURIComponent(status)}`);
@@ -193,6 +199,32 @@ export const api = {
   },
 
   // 6. Catálogos R2
+  // Baixa o CSV de produtos. Usa fetch direto (a resposta não é JSON).
+  async downloadProductsCsv(): Promise<void> {
+    const token = getToken();
+    const response = await fetch(`${BASE_URL}/api/admin/produtos/exportar`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+
+    if (response.status === 401) {
+      removeToken();
+      window.dispatchEvent(new Event('auth:unauthorized'));
+    }
+    if (!response.ok) {
+      throw new Error(`Falha ao baixar o CSV (HTTP ${response.status}).`);
+    }
+
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'produtos.csv';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
+
   async getCatalogs(): Promise<CatalogPDF[]> {
     const data = await request<{ sucesso: boolean; total: number; catalogos: CatalogPDF[] }>('/api/admin/catalogos');
     return data.catalogos;

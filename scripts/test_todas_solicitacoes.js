@@ -104,13 +104,13 @@ import { parseQuantidadeItem, validarDataHorarioPedido } from '../backend/src/bu
 const qtdFrac = parseQuantidadeItem('0.5');
 assert(qtdFrac.valida === true && qtdFrac.valor === 0.5, `T6: Leitura de quantidade fracionada ('0.5' -> 0.5 kg)`);
 
-// T7: Validação de horário - Domingo fechado
+// T7: Validação de horário - Domingo permitido para retirada/entrega (08:00-20:30)
 const domingoVal = validarDataHorarioPedido({
   data_encomenda: '2026-09-27', // Domingo
   horario_entrega: '14:00',
   retirada_ou_entrega: 'Retirada'
 });
-assert(domingoVal.valido === false, `T7: Bloqueio automático para domingo fechado (retornou: ${domingoVal.mensagem})`);
+assert(domingoVal.codigo !== 'DATA_LOJA_FECHADA', `T7: Domingo não é bloqueado como loja fechada (retornou: ${domingoVal.mensagem})`);
 
 // -----------------------------------------------------------------------------
 // FRENTE 3: GESTÃO E CADASTRO DE CLIENTES (PF / PJ / DOCUMENTOS / CEP)

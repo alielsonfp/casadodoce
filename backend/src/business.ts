@@ -71,11 +71,17 @@ export const FERIADOS_LOJA = [
   '2026-12-25'
 ];
 
+// Retorna um Date cujos getters locais (getHours, getDate...) refletem o
+// horário de parede de America/Sao_Paulo, qualquer que seja o fuso da máquina.
 export function obterDataSaoPaulo(): Date {
-  const agora = new Date();
-  const utc = agora.getTime() + (agora.getTimezoneOffset() * 60000);
-  // GMT-3 (São Paulo)
-  return new Date(utc - (3 * 3600000));
+  const partes = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit'
+  }).formatToParts(new Date());
+  const v = (tipo: string) => Number(partes.find(p => p.type === tipo)?.value || 0);
+  return new Date(v('year'), v('month') - 1, v('day'), v('hour'), v('minute'), v('second'));
 }
 
 export interface StatusAtendimento {
@@ -169,9 +175,41 @@ export interface ValidacaoHorarioResultado {
   valido: boolean;
   codigo?: string;
   atendimento_humano?: boolean;
+  erro?: string;
   mensagem?: string;
 }
 
+const MENSAGEM_EXPEDIENTE = 'Para pedidos, entregas e retiradas: segunda a sexta das 07:00 às 20:30; sábado e domingo das 08:00 às 20:30. Feriados não estão disponíveis.';
+
+function invalido(codigo: string, erro: string, atendimento_humano = false, mensagem?: string): ValidacaoHorarioResultado {
+  return { valido: false, codigo, atendimento_humano, erro, mensagem: mensagem || erro };
+}
+
+function paraIso(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// Janela de retirada e entrega (limite final exclusivo): seg-sex 07:00-20:30,
+// sáb/dom 08:00-20:30. É separada do atendimento humano (calcularStatusAtendimento):
+// o chat fecha às 18:00, mas retirada/entrega seguem até 20:30.
+// Recebe data AAAA-MM-DD e horário HH:mm já validados; feriado fica com quem chama.
+export function validarJanelaRetirada(data_encomenda: string, horario_entrega: string): ValidacaoHorarioResultado {
+  const min = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+  const [ano, mes, dia] = data_encomenda.slice(0, 10).split('-').map(Number);
+  const diaSemana = new Date(ano, mes - 1, dia).getDay();
+  const abertura = diaSemana === 0 || diaSemana === 6 ? min('08:00') : min('07:00');
+  const minutosSolicitado = min(horario_entrega);
+  if (minutosSolicitado < abertura || minutosSolicitado >= min('20:30')) {
+    return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'O horário solicitado está fora da janela disponível para pedidos, entregas e retiradas.', true, MENSAGEM_EXPEDIENTE);
+  }
+  return { valido: true };
+}
+
+// Executar SEMPRE antes de gravar um pedido. Ela é a autoridade: o agente
+// não deve calcular nada disso sozinho, só repassar o que ela retornar.
+// Ordem: data -> feriado -> período -> horário HH:mm -> limite do mesmo dia
+// (11h) -> janela de pedido/entrega/retirada -> horário no passado ->
+// limite do dia seguinte (18h).
 export function validarDataHorarioPedido({
   data_encomenda,
   retirada_ou_entrega,
@@ -184,77 +222,127 @@ export function validarDataHorarioPedido({
   horario_entrega?: string | null;
 }): ValidacaoHorarioResultado {
   const agora = obterDataSaoPaulo();
-  const anoHoje = agora.getFullYear();
-  const mesHoje = String(agora.getMonth() + 1).padStart(2, '0');
-  const diaHoje = String(agora.getDate()).padStart(2, '0');
-  const hojeIso = `${anoHoje}-${mesHoje}-${diaHoje}`;
+  const hojeIso = paraIso(agora);
 
   if (!data_encomenda) {
-    return {
-      valido: false,
-      codigo: 'ATENDIMENTO_HUMANO_NECESSARIO',
-      atendimento_humano: true,
-      mensagem: 'Não foi possível identificar a data do pedido. É necessário verificar com um atendente.'
-    };
+    return invalido('ATENDIMENTO_HUMANO_NECESSARIO', 'Não foi possível identificar a data do pedido. É necessário verificar com um atendente.', true);
   }
 
   const dataStr = String(data_encomenda).slice(0, 10);
-  const partesData = dataStr.split('-');
-  if (partesData.length !== 3 || partesData.some((p) => isNaN(Number(p)))) {
-    return {
-      valido: false,
-      codigo: 'ATENDIMENTO_HUMANO_NECESSARIO',
-      atendimento_humano: true,
-      mensagem: 'Data do pedido em formato inválido (esperado AAAA-MM-DD). É necessário verificar com um atendente.'
-    };
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dataStr);
+  const dataPedido = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+  if (!m || !dataPedido || paraIso(dataPedido) !== dataStr) {
+    return invalido('DATA_INVALIDA', 'Data do pedido inválida ou inexistente (esperado AAAA-MM-DD).');
   }
-  const [anoP, mesP, diaP] = partesData.map(Number);
-  const diaSemana = new Date(anoP, mesP - 1, diaP).getDay();
-
-  // dia em que a loja não funciona: domingo (HORARIO_LOJA.domingo = null) ou feriado
-  const ehDomingo = diaSemana === 0;
-  const ehFeriado = FERIADOS_LOJA.includes(dataStr);
-  if (ehDomingo || ehFeriado) {
-    return {
-      valido: false,
-      codigo: 'DATA_LOJA_FECHADA',
-      mensagem: 'A loja não funciona nessa data (domingo ou feriado). Por favor, escolha outra data para retirada/entrega.'
-    };
+  // Feriados permanecem fechados. Domingo é permitido para pedidos,
+  // entregas e retiradas, das 08:00 às 20:30.
+  if (FERIADOS_LOJA.includes(dataStr)) {
+    return invalido('DATA_LOJA_FECHADA', 'A loja não funciona nessa data (feriado). Por favor, escolha outra data para retirada/entrega.');
   }
 
-  const tipoEntrega = (retirada_ou_entrega || '').toLowerCase();
-  const ehEntrega = tipoEntrega === 'entrega';
-  const periodo = (periodo_entrega || '').toLowerCase();
-
-  if (ehEntrega) {
-    const horarioValido = /^([01]\d|2[0-3]):[0-5]\d$/.test(horario_entrega || '');
-    if ((periodo !== 'manha' && periodo !== 'tarde') || !horarioValido) {
-      return {
-        valido: false,
-        codigo: 'HORARIO_ENTREGA_NECESSARIO',
-        mensagem: 'Para entrega, é necessário informar o período (manhã ou tarde) e o horário de entrega (HH:mm).'
-      };
-    }
+  // período: só manhã/tarde (aceita "Manhã"/"Tarde"); qualquer outro valor é rejeitado, nunca convertido
+  const periodoBruto = (periodo_entrega || '').trim();
+  const periodo = periodoBruto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (periodoBruto && periodo !== 'manha' && periodo !== 'tarde') {
+    return invalido('PERIODO_ENTREGA_INVALIDO', 'O período deve ser somente manhã ou tarde.');
+  }
+  const horarioValido = /^([01]\d|2[0-3]):[0-5]\d$/.test(horario_entrega || '');
+  if (!periodo || !horarioValido) {
+    return invalido('HORARIO_ENTREGA_NECESSARIO', 'Informe o período manhã ou tarde e o horário no formato HH:mm.');
   }
 
-  // limite de horário só vale para pedido de ENTREGA feito para HOJE
+  const [hh, mm] = (horario_entrega as string).split(':').map(Number);
+  const minutosSolicitado = hh * 60 + mm;
+  const minutosAgora = agora.getHours() * 60 + agora.getMinutes();
   const ehHoje = dataStr === hojeIso;
-  if (ehHoje && ehEntrega) {
-    const tempoMinutosAgora = agora.getHours() * 60 + agora.getMinutes();
-    const limiteMinutos = periodo === 'manha' ? 8 * 60 : 11 * 60;
-    if (tempoMinutosAgora >= limiteMinutos) {
-      return {
-        valido: false,
-        codigo: 'PEDIDO_MESMO_DIA_FORA_LIMITE',
-        atendimento_humano: true,
-        mensagem: 'O horário limite para esse pedido já passou. É necessário verificar a possibilidade com um atendente.'
-      };
-    }
+  const ehAmanha = dataStr === paraIso(new Date(agora.getFullYear(), agora.getMonth(), agora.getDate() + 1));
+
+  // Pedido para o mesmo dia (entrega ou retirada): depois das 11:00
+  // não é mais possível solicitar o mesmo dia, independentemente do período.
+  if (ehHoje && minutosAgora >= 11 * 60) {
+    return invalido('PEDIDO_MESMO_DIA_FORA_LIMITE', 'Pedidos para o mesmo dia podem ser feitos até 11:00. Depois desse horário, escolha outra data ou fale com a equipe.', true);
+  }
+
+  // O horário solicitado precisa estar dentro da janela de retirada/entrega da data escolhida.
+  const janela = validarJanelaRetirada(dataStr, horario_entrega as string);
+  if (!janela.valido) return janela;
+
+  if (dataStr < hojeIso || (ehHoje && minutosSolicitado <= minutosAgora)) {
+    return invalido('HORARIO_PASSADO', 'A data/horário solicitado já passou. Informe uma data e horário futuros.');
+  }
+
+  // amanhã (entrega ou retirada): só até as 18:00 de hoje
+  if (ehAmanha && minutosAgora >= 18 * 60) {
+    return invalido('PEDIDO_DIA_SEGUINTE_FORA_PRAZO', 'O prazo para pedidos do dia seguinte (até as 18:00) já passou. É necessário verificar a possibilidade com um atendente.', true);
   }
 
   return { valido: true };
 }
 
+
+// --- classificação de preço (coluna produtos.preco_tipo) ---
+// fixo: valor fechado por unidade/embalagem
+// estimado: vendido por kg (ajusta na pesagem) ou montagem (Monte Seu Presente)
+// sob_consulta: sem preço definido, a equipe comercial orça
+export type PrecoTipo = 'fixo' | 'estimado' | 'sob_consulta';
+
+export const AVISO_PRECO_KG = 'Valor por kg. O peso final é ajustado na pesagem do dia da retirada/entrega, então o valor final pode variar.';
+export const AVISO_PRECO_MONTAGEM = 'Valor estimado: o total depende dos produtos e da embalagem escolhidos e será confirmado pela equipe comercial.';
+export const AVISO_PRECO_SOB_CONSULTA = 'O preço depende dos detalhes e será confirmado pela equipe comercial.';
+
+export function classificarPreco(p: { preco_tipo?: string | null; sob_consulta?: number; unidade?: string | null }): PrecoTipo {
+  const tipo = (p.preco_tipo || '').toLowerCase();
+  if (tipo === 'fixo' || tipo === 'estimado' || tipo === 'sob_consulta') return tipo;
+  // produto/item sem preco_tipo gravado: deduz pelos campos antigos
+  if (p.sob_consulta === 1) return 'sob_consulta';
+  if ((p.unidade || '').toLowerCase() === 'kg') return 'estimado';
+  return 'fixo';
+}
+
+// Campos de preço que o agente recebe, para produto ou item de carrinho
+export function camposPreco(p: { preco_tipo?: string | null; sob_consulta?: number; unidade?: string | null }) {
+  const tipo = classificarPreco(p);
+  const porKg = (p.unidade || '').toLowerCase() === 'kg';
+  return {
+    preco_tipo: tipo,
+    preco_estimado: tipo === 'estimado',
+    preco_sob_consulta: tipo === 'sob_consulta',
+    aviso_preco: tipo === 'sob_consulta'
+      ? AVISO_PRECO_SOB_CONSULTA
+      : tipo === 'estimado'
+        ? (porKg ? AVISO_PRECO_KG : AVISO_PRECO_MONTAGEM)
+        : null
+  };
+}
+
+// Produto como o chatbot deve ver: sem preço definido vira preco null
+export function apresentarProduto<T extends Record<string, any>>(p: T) {
+  const campos = camposPreco(p);
+  const semPreco = campos.preco_sob_consulta || p.sob_consulta === 1 || !(Number(p.preco_numerico) > 0);
+  return {
+    ...p,
+    preco: semPreco ? null : p.preco,
+    preco_numerico: semPreco ? null : p.preco_numerico,
+    ...campos,
+    necessita_atendimento_humano: p.personalizado === 1 || semPreco
+  };
+}
+
+// Resumo do total de um carrinho/pedido: se é estimado e se há item sem preço
+export function resumoPrecoItens(itens: any[]) {
+  const tipos = itens.map(i => classificarPreco(i));
+  const possuiItemSemPreco = itens.some((i, idx) => tipos[idx] === 'sob_consulta' || !(Number(i.preco_numerico) > 0));
+  const totalEstimado = possuiItemSemPreco || tipos.some(t => t === 'estimado');
+  return {
+    total_estimado: totalEstimado,
+    possui_item_sem_preco: possuiItemSemPreco,
+    aviso_total: possuiItemSemPreco
+      ? 'Total parcial: há item sem preço definido, que será orçado pela equipe comercial. Itens por kg podem ter o valor ajustado na pesagem.'
+      : totalEstimado
+        ? 'Total estimado: itens vendidos por kg (ou montados) podem ter o valor final ajustado na pesagem do dia da retirada/entrega.'
+        : null
+  };
+}
 
 // Algoritmo de Páscoa e Datas Comemorativas Sazonais
 function calcularDomingoPascoa(ano: number): Date {

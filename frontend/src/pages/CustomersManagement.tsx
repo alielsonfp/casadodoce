@@ -163,6 +163,7 @@ export const CustomersManagement: React.FC = () => {
     bloco: ''
   });
 
+  const [telefonesExtras, setTelefonesExtras] = useState<string[]>([]);
   const [buscandoCep, setBuscandoCep] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -242,6 +243,7 @@ export const CustomersManagement: React.FC = () => {
       apartamento: '',
       bloco: ''
     });
+    setTelefonesExtras([]);
     setFormError('');
   };
 
@@ -277,6 +279,7 @@ export const CustomersManagement: React.FC = () => {
       apartamento: cli.apartamento || '',
       bloco: cli.bloco || ''
     });
+    setTelefonesExtras((cli.telefones_extras || []).map(maskPhone));
     setFormError('');
     setModalOpen(true);
   };
@@ -320,6 +323,16 @@ export const CustomersManagement: React.FC = () => {
     const telLimpo = formData.telefone.replace(/\D/g, '');
     if (!telLimpo || (telLimpo.length !== 10 && telLimpo.length !== 11)) {
       setFormError('Telefone inválido. Informe um número com DDD válido (10 ou 11 dígitos).');
+      return;
+    }
+
+    const extrasPreenchidos = telefonesExtras.map(t => t.trim()).filter(Boolean);
+    const extraInvalido = extrasPreenchidos.find(t => {
+      const n = t.replace(/\D/g, '').length;
+      return n !== 10 && n !== 11;
+    });
+    if (extraInvalido) {
+      setFormError(`Telefone adicional inválido: ${extraInvalido}. Informe com DDD (10 ou 11 dígitos).`);
       return;
     }
 
@@ -369,7 +382,8 @@ export const CustomersManagement: React.FC = () => {
       uf: formData.uf.trim().toUpperCase(),
       edificio: formData.edificio.trim(),
       apartamento: formData.apartamento.trim(),
-      bloco: formData.bloco.trim()
+      bloco: formData.bloco.trim(),
+      telefones_extras: extrasPreenchidos
     };
 
     saveMutation.mutate(payload);
@@ -546,6 +560,11 @@ export const CustomersManagement: React.FC = () => {
                             </a>
                           )}
                         </div>
+                        {(cli.telefones_extras || []).map(tel => (
+                          <div key={tel} className="font-mono text-slate-400 text-[11px] mt-1">
+                            + {maskPhone(tel)}
+                          </div>
+                        ))}
                       </td>
 
                       {/* Cidade / UF */}
@@ -557,6 +576,15 @@ export const CustomersManagement: React.FC = () => {
                           </span>
                         ) : (
                           <span className="text-slate-500 italic">Não informada</span>
+                        )}
+                        {!!cli.endereco_pendente && (
+                          <button
+                            onClick={() => handleOpenEdit(cli)}
+                            title="Cadastrado sem validar o CEP — clique para completar o endereço"
+                            className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 transition"
+                          >
+                            Endereço pendente
+                          </button>
                         )}
                       </td>
 
@@ -799,6 +827,54 @@ export const CustomersManagement: React.FC = () => {
                     className="w-full px-3.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-slate-100 text-xs focus:outline-none focus:border-amber-400"
                   />
                 </div>
+              </div>
+
+              {/* Telefones adicionais */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-medium text-slate-300 flex items-center gap-1">
+                    <Phone className="w-3.5 h-3.5 text-amber-400" />
+                    Telefones adicionais
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setTelefonesExtras([...telefonesExtras, ''])}
+                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-[11px] font-medium transition"
+                  >
+                    + Adicionar número
+                  </button>
+                </div>
+                {telefonesExtras.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">
+                    Nenhum. O cliente também é identificado por qualquer número adicional cadastrado aqui.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {telefonesExtras.map((tel, idx) => (
+                      <div key={idx} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={tel}
+                          onChange={e => {
+                            const lista = [...telefonesExtras];
+                            lista[idx] = maskPhone(e.target.value);
+                            setTelefonesExtras(lista);
+                          }}
+                          placeholder="(48) 99999-9999"
+                          className="w-full px-3.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-slate-100 text-xs font-mono focus:outline-none focus:border-amber-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setTelefonesExtras(telefonesExtras.filter((_, i) => i !== idx))}
+                          title="Remover número"
+                          className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 transition"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Endereço Completo com ViaCEP */}

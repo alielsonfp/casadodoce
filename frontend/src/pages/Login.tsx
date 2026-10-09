@@ -4,8 +4,8 @@ import { Lock, Mail, Sparkles, UtensilsCrossed } from 'lucide-react';
 
 export const Login: React.FC = () => {
   const { login } = useAuth();
-  const [email, setEmail] = useState('admin@casadodoce.com.br');
-  const [senha, setSenha] = useState('SenhaForteSegura123!');
+  const [email, setEmail] = useState('');
+  const [senha, setSenha] = useState('');
   const [lembrarMe, setLembrarMe] = useState(true);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState('');
