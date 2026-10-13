@@ -148,7 +148,12 @@ const CAMPOS_DISTINTIVOS = ['classe', 'recheio', 'massa', 'cobertura', 'catalogo
 function rotularMembros(membros: Produto[], porNome: boolean): Map<number, string> {
   const rotulos = new Map<number, string>();
   if (porNome) {
-    for (const p of membros) rotulos.set(p.id, p.nome);
+    // nomes que só diferem no plural ("QUICHES (Frango)" x "QUICHE (Frango)") ganham preço e unidade
+    const chaves = membros.map(p => chaveNome(p.nome));
+    for (const p of membros) {
+      const repetido = chaves.filter(c => c === chaveNome(p.nome)).length > 1;
+      rotulos.set(p.id, repetido ? `${p.nome} - ${p.preco}${p.unidade === 'kg' ? '/kg' : ' a unidade'}` : p.nome);
+    }
     return rotulos;
   }
   const semTamanho = membros.filter(p => !p.tamanho && !p.valor_variacao);
@@ -350,6 +355,19 @@ async function gruposDoCanal(db: D1Database, canal: Canal, ctx: ContextoCatalogo
   return ctx.grupos.get(canal)!;
 }
 
+// Versão "sem lactose / sem trigo" só quando o pedido fala nisso: sem isso vale a
+// tradicional. Se só existe a versão com restrição, ela continua valendo.
+const RESTRICOES = ['lactose', 'trigo', 'gluten'];
+function temRestricao(texto: string): boolean {
+  const tokens = chaveNome(texto).split(' ');
+  return RESTRICOES.some(r => tokens.includes(r));
+}
+function preferirSemRestricao(candidatos: Produto[], pedido: string): Produto[] {
+  if (temRestricao(pedido)) return candidatos;
+  const tradicionais = candidatos.filter(p => !temRestricao(p.nome));
+  return tradicionais.length ? tradicionais : candidatos;
+}
+
 function naoEncontrado(nome: string): Resolucao {
   return {
     ok: false,
@@ -370,7 +388,8 @@ export async function resolverProduto(
   permitirTamanhoNoNome = true
 ): Promise<Resolucao> {
   const nome = (entrada.nome || '').trim();
-  const { tamanho, variacao } = entrada;
+  const { tamanho } = entrada;
+  let { variacao } = entrada;
 
   // produto_id: exato, mas precisa bater com canal, nome e tamanho pedidos
   if (entrada.produto_id) {
@@ -417,7 +436,27 @@ export async function resolverProduto(
   const grupo = (await gruposDoCanal(db, canal, ctx)).filter(p => chaveNome(p.grupo_variacao || '') === chaveTermo);
   if (grupo.length) return escolherNaFamilia(grupo, tamanho, variacao, grupo[0].grupo_variacao!.toUpperCase(), 'grupo');
 
-  const candidatos = await buscarCandidatosProduto(db, nome, canal);
+  let candidatos = preferirSemRestricao(await buscarCandidatosProduto(db, nome, canal), `${nome} ${variacao}`);
+  // Prioridade: "NOME (variação)" igual ao catálogo ("QUICHES" + "Frango" = QUICHES (Frango),
+  // não a QUICHE (Frango) por kg) > variação contida no nome do cadastro ("FUDGES (a unidade)")
+  // > nome igual ao catálogo. Variação já usada para escolher o cadastro não é conferida de novo.
+  const nomeNorm = (p: Produto) => p.nome_normalizado || normalizeText(p.nome);
+  const comParenteses = variacao ? candidatos.filter(p => nomeNorm(p) === normalizeText(`${nome} (${variacao})`)) : [];
+  if (comParenteses.length) {
+    candidatos = comParenteses;
+    variacao = '';
+  } else {
+    if (variacao) {
+      const chaveCompleta = chaveNome(`${nome} ${variacao}`);
+      const comVariacao = candidatos.filter(p => contemTokens(chaveNome(p.nome), chaveCompleta));
+      if (comVariacao.length) {
+        candidatos = comVariacao;
+        variacao = '';
+      }
+    }
+    const literais = candidatos.filter(p => nomeNorm(p) === normalizeText(nome));
+    if (literais.length) candidatos = literais;
+  }
   const exatos = candidatos.filter(p => pontuar(p, chaveTermo) === 0);
 
   // "beijinho m": tamanho escrito junto do nome

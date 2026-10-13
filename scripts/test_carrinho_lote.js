@@ -289,6 +289,28 @@ teste('18. Nome genérico com vários produtos ("nozes") não escolhe o primeiro
   assert.equal(escolhido.itens[0].nome, 'NOZES AO LEITE');
 });
 
+teste('19. Mini quiche: sem "sem lactose" é a tradicional; plural e nome exato do catálogo resolvem', async () => {
+  const nomeDe = async (item) => {
+    const r = await validar(novaConversa(), [{ quantidade: 10, ...item }]);
+    assert.equal(r.sucesso, true, JSON.stringify(r));
+    return r.itens[0].nome;
+  };
+  assert.equal(await nomeDe({ nome: 'MINI QUICHE', variacao: 'Frango' }), 'MINI QUICHES (Frango)');
+  assert.equal(await nomeDe({ nome: 'mini quiche frango' }), 'MINI QUICHES (Frango)');
+  assert.equal(await nomeDe({ nome: 'MINI QUICHE SEM LACTOSE', variacao: 'Frango' }), 'MINI QUICHE SEM LACTOSE E SEM TRIGO (Frango)');
+  assert.equal(await nomeDe({ nome: 'QUICHES (Frango)' }), 'QUICHES (Frango)');
+  assert.equal(await nomeDe({ nome: 'FUDGES', variacao: 'a unidade' }), 'FUDGES (a unidade)');
+  // sem sabor: só as 5 tradicionais
+  const p = pendencia(await validar(novaConversa(), [{ nome: 'MINI QUICHE', quantidade: 10 }]));
+  assert.equal(p.codigo, 'VARIACAO_OBRIGATORIA');
+  assert.equal(p.opcoes.length, 5);
+  assert.ok(p.opcoes.every(o => !/lactose/i.test(o)), JSON.stringify(p.opcoes));
+  // unidade x kg com o mesmo sabor: pergunta, com preço no rótulo
+  const q = pendencia(await validar(novaConversa(), [{ nome: 'quiche de frango', quantidade: 1 }]));
+  assert.equal(q.codigo, 'VARIACAO_OBRIGATORIA');
+  assert.deepEqual(q.opcoes, ['QUICHES (Frango) - R$ 10,00 a unidade', 'QUICHE (Frango) - R$ 75,00/kg']);
+});
+
 let ok = 0;
 const falhas = [];
 for (const t of testes) {

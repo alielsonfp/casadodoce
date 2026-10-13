@@ -310,6 +310,8 @@ Fluxo recomendado para o Worker: valida a lista inteira e só então grava. A AP
 * **Itens**: `nome` (ou `produto_id`), `tamanho` (só `P`/`M`/`G`), `variacao` (opção quando não é tamanho, ex.: `"6"` para Caixa com 6 doces), `quantidade`, `unidade` (`unidade` ou `kg`; `g` é convertido), `observacao`.
 * **Peso**: produto vendido por kg exige `unidade: "kg"` e a quantidade em kg. "1 bolo de laranja de 2 kg" = `{"nome": "BOLO DE LARANJA", "quantidade": 2, "unidade": "kg"}`. Peso nunca vai em `tamanho` nem só na observação.
 * **`produto_id`**: aceito, mas precisa corresponder ao nome, canal e tamanho pedidos (`PRODUTO_DIVERGENTE`).
+* **Sem lactose / sem trigo**: a versão com restrição só é escolhida quando o `nome` ou a `variacao` falam nisso. `{"nome": "MINI QUICHE", "variacao": "Frango"}` = `MINI QUICHES (Frango)` (tradicional). Se só existe a versão com restrição, ela vale.
+* **Nome do catálogo**: `nome` + `variacao` no formato do cadastro (`"QUICHES"` + `"Frango"` = `QUICHES (Frango)`) ou o nome completo (`"QUICHES (Frango)"`) resolvem direto. Cadastros cujo nome só difere no plural (`QUICHES (Frango)` a unidade x `QUICHE (Frango)` por kg) viram `VARIACAO_OBRIGATORIA` com preço e unidade no rótulo.
 * **Dados da encomenda** (`data_encomenda`, `retirada_ou_entrega`, `loja`, `periodo_entrega`, `horario_entrega`): validados quando enviados e gravados nos campos do carrinho. O fechamento usa esses valores quando a chamada não os repete.
 
 ##### 💻 cURL:

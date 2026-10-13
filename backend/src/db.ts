@@ -105,10 +105,14 @@ export function sanitizarTermoBusca(termo: string): string {
   return limpo;
 }
 
+const COLUNAS_NOME = `(IFNULL(nome_normalizado, '') || ' ' || LOWER(IFNULL(nome, '')))`;
+const COLUNAS_BUSCA = `(IFNULL(nome_normalizado, '') || ' ' || LOWER(IFNULL(nome, '')) || ' ' || IFNULL(recheio_normalizado, '') || ' ' || IFNULL(classe_normalizada, ''))`;
+
 export function singularizarToken(token: string): string {
   if (token.endsWith('oes')) return token.slice(0, -3) + 'ao';
   if (token.endsWith('ns')) return token.slice(0, -2) + 'm';
-  if (token.endsWith('es') && token.length > 4) return token.slice(0, -2);
+  // "-es" sai inteiro só depois de r/z/s (flores, nozes); quiches, doces, croquetes e mousses perdem só o "s"
+  if (/[rzs]es$/.test(token) && !token.endsWith('sses') && token.length > 4) return token.slice(0, -2);
   if (token.endsWith('s') && !token.endsWith('ss') && token.length > 3) return token.slice(0, -1);
   return token;
 }
@@ -230,49 +234,48 @@ export async function buscarProdutos(
       whereClauses.push('(nome_normalizado LIKE ? OR LOWER(nome) LIKE ? OR classe_normalizada LIKE ? OR recheio_normalizado LIKE ?)');
       params.push(`%${termoNorm}%`, `%${termoNorm}%`, `%${termoNorm}%`, `%${termoNorm}%`);
 
+      // instr em vez de LIKE com o termo inteiro: o D1 recusa padrão de LIKE com mais de 50 bytes
       orderByRelevance = `
-        ORDER BY 
-          (CASE 
+        ORDER BY
+          (CASE
             WHEN nome_normalizado = ? THEN 0
-            WHEN nome_normalizado LIKE ? || '%' THEN 1
-            WHEN nome_normalizado LIKE '%' || ? || '%' THEN 2
-            WHEN recheio_normalizado LIKE '%' || ? || '%' THEN 3
+            WHEN instr(nome_normalizado, ?) = 1 THEN 1
+            WHEN instr(nome_normalizado, ?) > 0 THEN 2
+            WHEN instr(recheio_normalizado, ?) > 0 THEN 3
             ELSE 4 
           END) ASC,
           catalogo ASC, classe ASC, nome ASC, tamanho ASC
       `;
       orderParams.push(termoNorm, termoNorm, termoNorm, termoNorm);
     } else {
+      // Um parâmetro por variante sobre as colunas concatenadas (o D1 aceita no
+      // máximo 100 por consulta). A variante não tem espaço, então não casa
+      // atravessando a emenda entre colunas.
       for (const palavra of palavras) {
         const variantes = gerarVariantesToken(palavra);
-        const orClauses: string[] = [];
-        for (const v of variantes) {
-          orClauses.push('nome_normalizado LIKE ? OR LOWER(nome) LIKE ? OR recheio_normalizado LIKE ? OR classe_normalizada LIKE ?');
-          params.push(`%${v}%`, `%${v}%`, `%${v}%`, `%${v}%`);
-        }
-        whereClauses.push(`(${orClauses.join(' OR ')})`);
+        whereClauses.push(`(${variantes.map(() => `${COLUNAS_BUSCA} LIKE ?`).join(' OR ')})`);
+        params.push(...variantes.map(v => `%${v}%`));
       }
 
       // Relevância: priorizar exato > prefixo > frase contida > todas as palavras > recheio
       const condicoesPalavras = palavras.map(p => {
         const vars = gerarVariantesToken(p);
-        return `(${vars.map(() => '(nome_normalizado LIKE ? OR LOWER(nome) LIKE ?)').join(' OR ')})`;
+        return `(${vars.map(() => `${COLUNAS_NOME} LIKE ?`).join(' OR ')})`;
       }).join(' AND ');
 
       const paramsPalavras: string[] = [];
       for (const p of palavras) {
-        const vars = gerarVariantesToken(p);
-        paramsPalavras.push(...vars.flatMap(v => [`%${v}%`, `%${v}%`]));
+        paramsPalavras.push(...gerarVariantesToken(p).map(v => `%${v}%`));
       }
 
       orderByRelevance = `
         ORDER BY 
           (CASE 
             WHEN nome_normalizado = ? THEN 0
-            WHEN nome_normalizado LIKE ? || '%' THEN 1
-            WHEN nome_normalizado LIKE '%' || ? || '%' THEN 2
+            WHEN instr(nome_normalizado, ?) = 1 THEN 1
+            WHEN instr(nome_normalizado, ?) > 0 THEN 2
             WHEN (${condicoesPalavras}) THEN 3
-            WHEN (recheio_normalizado LIKE '%' || ? || '%' OR classe_normalizada LIKE '%' || ? || '%') THEN 4
+            WHEN (instr(recheio_normalizado, ?) > 0 OR instr(classe_normalizada, ?) > 0) THEN 4
             ELSE 5 
           END) ASC,
           catalogo ASC, classe ASC, nome ASC, tamanho ASC
@@ -900,19 +903,16 @@ export async function buscarCandidatosProduto(
     params.push(`%${termoNorm}%`, `%${termoNorm}%`);
   } else {
     for (const palavra of palavras) {
-      const orClauses: string[] = [];
-      for (const v of gerarVariantesToken(palavra)) {
-        orClauses.push('nome_normalizado LIKE ? OR LOWER(nome) LIKE ?');
-        params.push(`%${v}%`, `%${v}%`);
-      }
-      whereClauses.push(`(${orClauses.join(' OR ')})`);
+      const variantes = gerarVariantesToken(palavra);
+      whereClauses.push(`(${variantes.map(() => `${COLUNAS_NOME} LIKE ?`).join(' OR ')})`);
+      params.push(...variantes.map(v => `%${v}%`));
     }
   }
 
   const { results } = await db.prepare(`
     SELECT * FROM produtos
     WHERE ${whereClauses.join(' AND ')}
-    ORDER BY (CASE WHEN nome_normalizado = ? THEN 0 WHEN nome_normalizado LIKE ? || '%' THEN 1 ELSE 2 END) ASC, id ASC
+    ORDER BY (CASE WHEN nome_normalizado = ? THEN 0 WHEN instr(nome_normalizado, ?) = 1 THEN 1 ELSE 2 END) ASC, id ASC
     LIMIT 40
   `).bind(...params, termoNorm, termoNorm).all<Produto>();
   return results || [];
