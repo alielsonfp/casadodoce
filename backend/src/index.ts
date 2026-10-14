@@ -88,7 +88,7 @@ import {
   validarLote
 } from './carrinhoLote.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
-import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt } from './chatvolt.js';
+import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt } from './chatvolt.js';
 
 // Inicialização do Hono com contexto tipado
 const app = new Hono<{
@@ -569,7 +569,7 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
   `).bind(JSON.stringify(itensProcessados), totalFinal, chave).run();
 
   // Atualizar Chatvolt CRM para a etapa de venda fechada ('cmt1oux6g0338bzi7vknnfv00')
-  if (c.env.CHATVOLT_API_KEY && conversationId && conversationId.startsWith('cmu')) {
+  if (c.env.CHATVOLT_API_KEY && ehConversaChatvolt(conversationId)) {
     c.executionCtx.waitUntil((async () => {
       try {
         await fetch('https://api.chatvolt.ai/crm/step/move', {
@@ -1028,7 +1028,7 @@ async function sincronizarChatvoltCliente(
   conversationId: string | undefined,
   cliente: { nome: string; telefone: string; endereco?: string; tipo_pessoa?: string | null }
 ): Promise<void> {
-  if (!apiKey || !conversationId || !conversationId.startsWith('cmu')) return;
+  if (!apiKey || !ehConversaChatvolt(conversationId)) return;
 
   const urlBase = 'https://api.chatvolt.ai';
   const headers = {
@@ -1911,7 +1911,7 @@ const handleChatbotPedido = async (c: any) => {
   });
 
   // Salvar variável na conversa do Chatvolt
-  if (c.env.CHATVOLT_API_KEY && chave.startsWith('cmu')) {
+  if (c.env.CHATVOLT_API_KEY && ehConversaChatvolt(chave)) {
     await salvarVariavelChatvolt(chave, 'ultimo_pedido_id', idPedido, c.env.CHATVOLT_API_KEY);
     await salvarVariavelChatvolt(chave, 'total_pedido', formatarMoeda(totalFinal), c.env.CHATVOLT_API_KEY);
   }

@@ -58,6 +58,13 @@ export async function dispararEnvioChatvolt(
   }
 }
 
+// ID de conversa do Chatvolt (cuid: "c" + data em base 36 + aleatório). O prefixo
+// muda com o tempo ("cmu..." até 08/10/2026, depois "cmv..."), por isso não fixar.
+// Telefone e IDs de teste ("teste-lote-...") ficam de fora.
+export function ehConversaChatvolt(id: string | undefined | null): id is string {
+  return /^c[a-z0-9]{20,31}$/.test(String(id || ''));
+}
+
 export async function salvarVariavelChatvolt(
   conversationId: string,
   varName: string,
