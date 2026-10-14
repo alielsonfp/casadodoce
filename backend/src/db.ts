@@ -1354,7 +1354,9 @@ export async function salvarOuAtualizarCliente(
   const cnpjLimpo = (dados.cnpj || '').replace(/\D/g, '');
   const documentoLimpo = (dados.documento || '').replace(/\D/g, '') || cpfLimpo || cnpjLimpo;
   const cepLimpo = (dados.cep || '').replace(/\D/g, '');
-  const tipoPessoa = (dados.tipo_pessoa || (cnpjLimpo ? 'PJ' : 'PF')).toUpperCase();
+  // tipo só vem do que foi informado agora (ou do CNPJ); senão o cadastro mantém o que tinha
+  const tipoInformado = (dados.tipo_pessoa || (cnpjLimpo ? 'PJ' : '')).toUpperCase();
+  const tipoPessoa = tipoInformado || 'PF';
 
   // Validação de PF
   if (tipoPessoa === 'PF') {
@@ -1455,7 +1457,7 @@ export async function salvarOuAtualizarCliente(
   };
 
   // Validação de obrigatoriedade de nascimento se PF novo ou existente sem data
-  if (tipoPessoa === 'PF') {
+  if ((tipoInformado || existente?.tipo_pessoa || 'PF').toUpperCase() === 'PF') {
     const nascimentoFinal = (dados.data_nascimento !== undefined && dados.data_nascimento !== null && String(dados.data_nascimento).trim() !== '')
       ? String(dados.data_nascimento).trim()
       : (existente?.data_nascimento || '');
@@ -1476,7 +1478,7 @@ export async function salvarOuAtualizarCliente(
       telefone_clean: telLimpo || existente.telefone_clean,
       telefone_sufixo8: sufixo8 || existente.telefone_sufixo8,
       endereco: manter(enderecoFinal, existente.endereco),
-      tipo_pessoa: tipoPessoa || existente.tipo_pessoa || 'PF',
+      tipo_pessoa: tipoInformado || existente.tipo_pessoa || 'PF',
       razao_social: manter(razaoSocialFinal, existente.razao_social),
       nome_fantasia: manter(nomeFantasiaFinal, existente.nome_fantasia),
       documento: manter(documentoLimpo, existente.documento),

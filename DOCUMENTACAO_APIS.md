@@ -552,6 +552,8 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/pe
 
 #### `GET / POST /api/chatbot/cliente`
 Verifica se o cliente já está cadastrado ou realiza o cadastro/atualização.
+* **Variáveis no Chatvolt**: com `conversationId` (`cmu...`) e cliente encontrado ou salvo, grava na conversa `cliente_nome`, `cliente_telefone`, `cliente_endereco` e, **só se a conversa ainda não tiver `canal`**, `canal` = `Revenda` (cadastro PJ) ou `Cliente` (o resto). Troca de canal durante a conversa fica com o Worker.
+* **`tipo_pessoa`**: só muda quando é informado (ou vem CNPJ). Atualização sem tipo mantém o do cadastro.
 * **Deduplicação Inteligente**: Compara pelos **últimos 8 dígitos** do telefone, dispensando inconsistências de DDI (`55`), DDD ou 9º dígito.
 * **Sincronização com Chatvolt CRM**: Dispara em background (`c.executionCtx.waitUntil`) a gravação das variáveis (`cliente_nome`, `cliente_telefone`, `cliente_endereco`) e transfere a conversa para a etapa **"Cliente Cadastrado"** (`cmt1oux6g0338bzi7vknnfv00`).
 

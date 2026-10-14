@@ -88,7 +88,7 @@ import {
   validarLote
 } from './carrinhoLote.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
-import { dispararEnvioChatvolt, salvarVariavelChatvolt } from './chatvolt.js';
+import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt } from './chatvolt.js';
 
 // Inicialização do Hono com contexto tipado
 const app = new Hono<{
@@ -1026,7 +1026,7 @@ app.patch('/api/admin/usuarios/:id', authMiddleware, rbacMiddleware(['admin']), 
 async function sincronizarChatvoltCliente(
   apiKey: string | undefined,
   conversationId: string | undefined,
-  cliente: { nome: string; telefone: string; endereco?: string }
+  cliente: { nome: string; telefone: string; endereco?: string; tipo_pessoa?: string | null }
 ): Promise<void> {
   if (!apiKey || !conversationId || !conversationId.startsWith('cmu')) return;
 
@@ -1043,6 +1043,15 @@ async function sincronizarChatvoltCliente(
       { varName: 'cliente_telefone', varValue: cliente.telefone },
       { varName: 'cliente_endereco', varValue: cliente.endereco || '' }
     ];
+
+    // Canal padrão do cadastro: PJ = Revenda; o resto = Cliente (a importação de
+    // 30/09 só marcou as PJ). Só grava se a conversa ainda não tem canal: troca
+    // no meio da conversa é com o Worker. Sem conseguir ler as variáveis, não grava.
+    const existentes = await obterVariaveisChatvolt(conversationId, apiKey);
+    const temCanal = existentes?.some(v => v.varName === 'canal' && String(v.varValue || '').trim());
+    if (Array.isArray(existentes) && !temCanal) {
+      vars.push({ varName: 'canal', varValue: String(cliente.tipo_pessoa || '').toUpperCase() === 'PJ' ? 'Revenda' : 'Cliente' });
+    }
 
     await Promise.all(vars.map(v =>
       fetch(`${urlBase}/variables`, {
@@ -2085,7 +2094,12 @@ const handleChatbotCliente = async (c: any) => {
       return c.json({ sucesso: false, erro: 'Nome e telefone são obrigatórios para cadastro.' }, 400);
     }
 
-    const res = await salvarOuAtualizarCliente(c.env.DB, { nome, telefone, endereco });
+    let res: Awaited<ReturnType<typeof salvarOuAtualizarCliente>>;
+    try {
+      res = await salvarOuAtualizarCliente(c.env.DB, { nome, telefone, endereco });
+    } catch (err: any) {
+      return c.json({ sucesso: false, erro: err.message || 'Falha ao salvar cliente.' }, 400);
+    }
 
     if (conversationId && c.executionCtx) {
       c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
