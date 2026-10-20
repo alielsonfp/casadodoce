@@ -644,7 +644,7 @@ export function stmtSalvarCarrinho(db: D1Database, carrinho: DadosCarrinho): D1P
     carrinho.itens_json,
     carrinho.total_parcial,
     carrinho.data_encomenda || null,
-    carrinho.retirada_ou_entrega || null,
+    formaDeEntrega(carrinho.retirada_ou_entrega),
     carrinho.loja || null,
     carrinho.periodo_entrega || null,
     carrinho.horario_entrega || null,
@@ -742,6 +742,15 @@ export async function buscarPedidoPorId(db: D1Database, id: string): Promise<Ped
     .first<Pedido>();
 }
 
+// Forma única no banco: o chatbot manda "entrega"/"retirada" em minúsculo e o
+// painel (Kanban, cupom, carrinhos) compara com "Entrega"/"Retirada"
+export function formaDeEntrega(valor?: string | null): string | null {
+  const v = normalizeText(String(valor || ''));
+  if (v === 'entrega') return 'Entrega';
+  if (v === 'retirada') return 'Retirada';
+  return valor || null;
+}
+
 export async function criarPedido(db: D1Database, pedido: Pedido): Promise<void> {
   const sql = `
     INSERT INTO pedidos (
@@ -760,7 +769,7 @@ export async function criarPedido(db: D1Database, pedido: Pedido): Promise<void>
     pedido.total_final,
     pedido.status || 'Aguardando Pagamento',
     pedido.data_encomenda || null,
-    pedido.retirada_ou_entrega || 'Retirada',
+    formaDeEntrega(pedido.retirada_ou_entrega) || 'Retirada',
     pedido.periodo_entrega || '',
     pedido.horario_entrega || '',
     pedido.loja || 'Loja Centro',

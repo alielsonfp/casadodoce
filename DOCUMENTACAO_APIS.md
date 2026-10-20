@@ -538,6 +538,8 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/en
 Finaliza o carrinho e gera um novo pedido registrado no D1.
 * **Proteção contra Duplicidade**: Se o robô repetir a chamada nos últimos 5 minutos, o sistema devolve o pedido já existente com `"duplicado": true`.
 * **Revenda**: carrinho de Revenda só fecha se o cliente (pelo `telefone` da chamada ou do carrinho) ainda tiver `revenda_aprovada`; senão `REVENDA_NAO_AUTORIZADA` e o carrinho precisa ser limpo e montado como Cliente.
+* **Horário de entrega aproximado**: na **entrega por motoboy**, `horario_entrega` (HH:mm) é a preferência do cliente para a rota, não garantia; a validação de data/expediente continua igual. A resposta traz `"horario_aproximado": true` e `mensagem_agente` orienta a não confirmar horário exato. Na **retirada**, é o horário combinado na loja. No painel (Kanban e cupom) o horário de entrega aparece como aproximado.
+* **`retirada_ou_entrega`**: gravado sempre como `Entrega` ou `Retirada` (aceita minúsculo na chamada), em pedidos e carrinhos.
 * **Validação de Entrega**: Se o pedido for do tipo `"entrega"` e faltarem o nome ou endereço do cliente, o sistema recusa com mensagem explicativa para o bot solicitar os dados faltantes.
 
 ##### 💻 cURL:

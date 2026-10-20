@@ -5,6 +5,7 @@ import { Order, OrderStatus } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge } from '../components/StatusBadge';
 import { ThermalReceiptModal } from '../components/ThermalReceiptModal';
+import { quandoDoPedido } from '../utils/pedido';
 import {
   ArrowRight,
   Calendar,
@@ -320,6 +321,20 @@ export const OrdersKanban: React.FC = () => {
                               </>
                             )}
                           </div>
+
+                          {(() => {
+                            const quando = quandoDoPedido(pedido);
+                            return quando.texto && (
+                              <div
+                                className="flex items-center gap-1.5"
+                                title={quando.aproximado ? 'Horário aproximado: preferência do cliente para a rota do motoboy, pode variar' : undefined}
+                              >
+                                <Clock className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                                <span>{quando.texto}</span>
+                                {quando.aproximado && <span className="text-[10px] text-orange-300/80">(aprox.)</span>}
+                              </div>
+                            );
+                          })()}
 
                           <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1">
                             <span className="flex items-center gap-1">

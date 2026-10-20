@@ -21,6 +21,7 @@ import {
   buscarClientePorTelefone,
   buscarEnderecoPorCep,
   definirRevendaAprovada,
+  formaDeEntrega,
   registrarConversaCliente,
   buscarPedidoPorId,
   buscarProdutoPorId,
@@ -473,7 +474,7 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
 
   totalFinal = Math.round(totalFinal * 100) / 100;
 
-  const retiradaOuEntrega = body.retirada_ou_entrega || carrinho.retirada_ou_entrega || 'Retirada';
+  const retiradaOuEntrega = formaDeEntrega(body.retirada_ou_entrega || carrinho.retirada_ou_entrega) || 'Retirada';
   const loja = body.loja || carrinho.loja || (retiradaOuEntrega === 'Retirada' ? 'Loja Centro' : '');
   const endereco = body.endereco || carrinho.endereco || '';
   const dataEncomenda = body.data_encomenda || carrinho.data_encomenda || '';
@@ -1922,7 +1923,7 @@ const handleChatbotPedido = async (c: any) => {
     }
   }
 
-  const retiradaOuEntrega = body.retirada_ou_entrega || carrinho?.retirada_ou_entrega || 'Retirada';
+  const retiradaOuEntrega = formaDeEntrega(body.retirada_ou_entrega || carrinho?.retirada_ou_entrega) || 'Retirada';
 
   // 4. Validação de Entrega (Recusa de Negócio conforme log real)
   if (retiradaOuEntrega.toLowerCase() === 'entrega' && (!clienteNome || !clienteEndereco)) {
@@ -2033,11 +2034,17 @@ const handleChatbotPedido = async (c: any) => {
   if (resumoPreco.total_estimado) {
     orientacoes.push('Informe que o total é estimado: itens vendidos por kg têm o valor final ajustado na pesagem do dia da retirada/entrega.');
   }
+  // entrega por motoboy: horario_entrega é preferência para a rota, não garantia
+  const entrega = retiradaOuEntrega === 'Entrega';
+  if (entrega) {
+    orientacoes.push(`O horário de entrega (${horarioEntrega}) é aproximado: depende da rota do motoboy e pode variar um pouco. Não confirme horário exato ao cliente.`);
+  }
 
   return c.json({
     sucesso: true,
     mensagem: 'Pedido finalizado e registrado com sucesso!',
     pedido: novoPedido,
+    ...(entrega ? { horario_aproximado: true } : {}),
     requer_atendimento_humano: requerAtendimentoHumano,
     pendencias,
     ...resumoPreco,

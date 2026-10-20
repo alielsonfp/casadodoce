@@ -234,7 +234,7 @@ teste('12. Lote soma ao carrinho existente e persiste data, período, horário, 
   assert.equal(c.itens.find(i => i.nome === 'BEIJINHO').tamanho, 'M');
   assert.equal(c.total_parcial, 15 * 1.7 + 20 * 1.9);
   assert.equal(c.data_encomenda, '2026-12-15');
-  assert.equal(c.retirada_ou_entrega, 'retirada');
+  assert.equal(c.retirada_ou_entrega, 'Retirada'); // gravado padronizado (o painel compara com Retirada/Entrega)
   assert.equal(c.loja, 'Cocal do Sul');
   assert.equal(c.periodo_entrega, 'tarde');
   assert.equal(c.horario_entrega, '15:00');
@@ -383,6 +383,25 @@ teste('Nome desconhecido com sabor: não adiciona, sugere parecidos com produto_
   assert.equal(p.codigo, 'PRODUTO_NAO_ENCONTRADO');
   assert.deepEqual(p.opcoes_detalhe.map(o => o.produto_id), [220]);
   assert.equal((await carrinho(conv)).itens.length, 0);
+});
+
+teste('Entrega: grava "Entrega" padronizado e avisa que o horário é aproximado; retirada não', async () => {
+  const conv = novaConversa();
+  const r = await adicionar(conv, [{ nome: 'beijinho', tamanho: 'P', quantidade: 10 }], { retirada_ou_entrega: 'entrega' });
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  const p = await post('/api/chatbot/pedido', { conversationId: conv, cliente: 'Teste Entrega', endereco: 'Rua Teste, 1 - Centro' });
+  assert.equal(p.sucesso, true, JSON.stringify(p));
+  assert.equal(p.pedido.retirada_ou_entrega, 'Entrega');
+  assert.equal(p.horario_aproximado, true);
+  assert.match(p.mensagem_agente, /aproximado/);
+  assert.match(p.mensagem_agente, /15:00/);
+
+  const conv2 = novaConversa();
+  await adicionar(conv2, [{ nome: 'beijinho', tamanho: 'P', quantidade: 10 }]);
+  const ret = await post('/api/chatbot/pedido', { conversationId: conv2 });
+  assert.equal(ret.sucesso, true, JSON.stringify(ret));
+  assert.equal(ret.pedido.retirada_ou_entrega, 'Retirada');
+  assert.equal(ret.horario_aproximado, undefined);
 });
 
 teste('Inexistente continua PRODUTO_NAO_ENCONTRADO sem sugestão inventada', async () => {

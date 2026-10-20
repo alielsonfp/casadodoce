@@ -1,6 +1,7 @@
 import React from 'react';
 import { Order } from '../types';
 import { Printer, X } from 'lucide-react';
+import { quandoDoPedido } from '../utils/pedido';
 
 interface ThermalReceiptModalProps {
   order: Order | null;
@@ -9,6 +10,7 @@ interface ThermalReceiptModalProps {
 
 export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({ order, onClose }) => {
   if (!order) return null;
+  const quando = quandoDoPedido(order);
 
   const handlePrint = () => {
     window.print();
@@ -58,7 +60,8 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({ order,
                 TIPO: {order.retirada_ou_entrega === 'Entrega' ? '🛵 ENTREGA' : '🏪 RETIRADA EM LOJA'}
               </div>
               {order.loja && <div>LOJA: {order.loja}</div>}
-              {order.data_encomenda && <div>PARA: {order.data_encomenda}</div>}
+              {quando.texto && <div>PARA: {quando.texto}</div>}
+              {quando.aproximado && <div className="text-[10px]">HORÁRIO APROXIMADO (ROTA DO MOTOBOY)</div>}
             </div>
 
             {/* Dados do Cliente */}
