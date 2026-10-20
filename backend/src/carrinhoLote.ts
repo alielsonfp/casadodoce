@@ -8,6 +8,7 @@ import {
   classificarPreco,
   normalizeText,
   parseQuantidadeItem,
+  periodoDoHorario,
   validarDataHorarioPedido
 } from './business.js';
 import {
@@ -16,6 +17,7 @@ import {
   buscarProdutoPorId,
   buscarProdutosPorAlgumaPalavra,
   listarProdutosComGrupo,
+  listarProdutosDoCatalogo,
   listarProdutosPorNomes,
   sanitizarTermoBusca,
   singularizarToken
@@ -31,6 +33,7 @@ export interface OpcaoProduto {
   preco: string;
   preco_numerico: number;
   unidade: string;
+  catalogo: string;
 }
 
 export interface Pendencia {
@@ -41,6 +44,7 @@ export interface Pendencia {
   codigo: string;
   opcoes?: string[];
   opcoes_detalhe?: OpcaoProduto[];
+  categoria?: string; // catálogo da categoria pedida (CATEGORIA_INCOMPLETA), para enviar o PDF
   termos_buscados?: string[];
   mensagem: string;
   atendimento_humano?: boolean;
@@ -58,6 +62,7 @@ export interface EntradaItem {
   quantidade?: number | string;
   unidade?: string;
   observacao?: string;
+  modo_atualizacao?: string;
 }
 
 const ORDEM_TAMANHO = ['P', 'M', 'G'];
@@ -231,7 +236,8 @@ function opcoesDetalhe(membros: Produto[], rotulos: Map<number, string>): OpcaoP
     tamanho: p.tamanho || '',
     preco: p.preco,
     preco_numerico: Number(p.preco_numerico) || 0,
-    unidade: p.unidade || ''
+    unidade: p.unidade || '',
+    catalogo: p.catalogo || ''
   }));
 }
 
@@ -261,6 +267,35 @@ function conferirTamanhoUnico(p: Produto, tamanho: string, nomeExibicao: string)
   };
 }
 
+// A variação que não serviu para escolher o cadastro precisa existir nele:
+// "torta quatro leites" + "bombom" não vira a TORTA QUATRO LEITES sem o bombom.
+// Tamanho, número e "tradicional" não pedem nada do cadastro.
+const VARIACAO_NEUTRA = new Set(['tradicional', 'normal', 'comum', 'p', 'm', 'g', ...Object.keys(TAMANHO_DESCRITOR)]);
+
+function variacaoNoProduto(p: Produto, variacao: string): boolean {
+  const pedidos = tokensComparaveis(variacao).filter(t => !VARIACAO_NEUTRA.has(t) && !/^\d+$/.test(t));
+  if (!pedidos.length) return true;
+  const campos = [p.nome, p.classe, p.recheio, p.massa, p.cobertura, p.valor_variacao].filter(Boolean).join(' ');
+  const doProduto = new Set(tokensComparaveis(campos));
+  return pedidos.every(t => doProduto.has(t));
+}
+
+function conferirVariacao(r: Resolucao, variacao: string): Resolucao {
+  if (!r.ok || !variacao || variacaoNoProduto(r.produto, variacao)) return r;
+  const p = r.produto;
+  return {
+    ok: false,
+    pendencia: {
+      item: p.nome,
+      campo: 'variacao',
+      codigo: 'VARIACAO_INVALIDA',
+      opcoes: [p.nome],
+      opcoes_detalhe: opcoesDetalhe([p], new Map([[p.id, p.nome]])),
+      mensagem: `"${variacao}" não existe para ${p.nome} no catálogo. Não adicione sem confirmar com o cliente: ${p.nome} sem "${variacao}", outro produto ou, se for um pedido personalizado, atendimento humano. Detalhe de decoração/personalização vai em observacao, não em variacao.`
+    }
+  };
+}
+
 // Escolhe um cadastro dentro da família (mesmo nome, mesmo grupo ou nomes
 // parecidos). Sem informação suficiente devolve a pendência com as opções.
 function escolherNaFamilia(
@@ -278,7 +313,7 @@ function escolherNaFamilia(
   }
   const porNome = origem === 'nomes_parecidos';
 
-  if (membros.length === 1) return conferirTamanhoUnico(membros[0], tamanho, nomeExibicao);
+  if (membros.length === 1) return conferirVariacao(conferirTamanhoUnico(membros[0], tamanho, nomeExibicao), variacao);
 
   // cadastros repetidos idênticos (mesmo tamanho, preço e unidade): tanto faz qual
   const primeiro = membros[0];
@@ -289,7 +324,7 @@ function escolherNaFamilia(
     (p.classe || '') === (primeiro.classe || '') &&
     (p.recheio || '') === (primeiro.recheio || '')
   );
-  if (identicos) return conferirTamanhoUnico([...membros].sort((a, b) => a.id - b.id)[0], tamanho, nomeExibicao);
+  if (identicos) return conferirVariacao(conferirTamanhoUnico([...membros].sort((a, b) => a.id - b.id)[0], tamanho, nomeExibicao), variacao);
 
   const rotulos = rotularMembros(membros, porNome);
   const rotulosLista = unicos(membros.map(p => rotulos.get(p.id)!));
@@ -300,7 +335,7 @@ function escolherNaFamilia(
 
   if (tamanho) {
     const comTamanho = membros.filter(p => tamanhoDoProduto(p) === tamanho);
-    if (comTamanho.length === 1) return { ok: true, produto: comTamanho[0] };
+    if (comTamanho.length === 1) return conferirVariacao({ ok: true, produto: comTamanho[0] }, variacao);
     if (comTamanho.length > 1) return escolherNaFamilia(comTamanho, '', variacao, nomeExibicao, origem);
     if (tamanhos.length) {
       return {
@@ -648,6 +683,103 @@ async function resolverPeloNucleo(
   };
 }
 
+// --- categorias genéricas ---
+
+// Palavras que nomeiam uma categoria, não um produto ("20 salgadinhos", "doces
+// variados", "uma torta"): sozinhas nunca escolhem cadastro, a API pergunta o
+// tipo com as opções do catálogo. parteDoNome: a palavra está no nome dos
+// produtos ("TORTA BOMBOM"), então "torta" + variação segue a busca normal; nas
+// outras a variação é o produto ("salgadinho" + "quiche de queijo").
+interface Categoria {
+  catalogo: string;
+  palavra: string;
+  parteDoNome: boolean;
+  agruparPor: 'familia' | 'classe';
+  mini?: boolean;
+}
+const CATEGORIAS: Record<string, Categoria> = {
+  salgado: { catalogo: 'Salgados', palavra: 'salgado', parteDoNome: false, agruparPor: 'familia' },
+  salgadinho: { catalogo: 'Salgados', palavra: 'salgadinho', parteDoNome: false, agruparPor: 'familia', mini: true },
+  doce: { catalogo: 'Doces', palavra: 'doce', parteDoNome: false, agruparPor: 'classe' },
+  docinho: { catalogo: 'Doces', palavra: 'docinho', parteDoNome: false, agruparPor: 'classe' },
+  bolo: { catalogo: 'Bolos', palavra: 'bolo', parteDoNome: true, agruparPor: 'familia' },
+  torta: { catalogo: 'Tortas', palavra: 'torta', parteDoNome: true, agruparPor: 'familia' }
+};
+// acompanham a categoria sem dizer qual produto ("salgados variados para festa")
+const ACOMPANHAM_CATEGORIA = new Set([
+  'variado', 'variada', 'sortido', 'sortida', 'diverso', 'diversa', 'misto', 'mista', 'sabor', 'tamanho',
+  'unidade', 'un', 'und', 'unid', 'kg', 'g', 'quilo', 'kilo', 'festa', 'tradicional', ...Object.keys(TAMANHO_DESCRITOR)
+]);
+
+type PedidoCategoria = { categorias: Categoria[]; mini: boolean; parteDoNome: boolean };
+
+const semAcompanhantes = (texto: string) =>
+  chaveNome(texto).split(' ').filter(t => t && !ACOMPANHAM_CATEGORIA.has(t) && !/^\d+(kg|g)?$/.test(t));
+
+// Categoria do nome pedido, ou null quando o nome diz qual produto é. Um
+// cadastro com o nome exato ("DOCES" no catálogo, se existir) tem prioridade.
+async function categoriaDoPedido(db: D1Database, canal: Canal, nome: string): Promise<PedidoCategoria | null> {
+  const resto = semAcompanhantes(nome);
+  if (!resto.length || !resto.every(t => CATEGORIAS[t])) return null;
+  if ((await listarProdutosPorNomes(db, canal, [normalizeText(nome)])).length) return null;
+  const categorias = Array.from(new Map(resto.map(t => [CATEGORIAS[t].catalogo, CATEGORIAS[t]])).values());
+  return {
+    categorias,
+    mini: chaveNome(nome).split(' ').includes('mini') || categorias.some(c => c.mini),
+    parteDoNome: categorias.every(c => c.parteDoNome)
+  };
+}
+
+// "MINI QUICHES (Alho poró)", "QUICHE ... - kg" e "TORTA DECORADA P" viram a família
+const familiaDoNome = (nome: string) =>
+  nome.replace(/\s*\(.*$/, '').replace(/\s+-\s+.*$/, '').replace(/\s+[PMG]$/i, '').trim().toUpperCase();
+
+async function opcoesDaCategoria(db: D1Database, canal: Canal, pedido: PedidoCategoria, texto: string): Promise<string[]> {
+  const opcoes: string[] = [];
+  for (const cat of pedido.categorias) {
+    // palavra do nome: busca em todos os catálogos ("BOLO DE POTE" está no de Tortas)
+    const brutos = cat.parteDoNome
+      ? await buscarProdutosPorAlgumaPalavra(db, [cat.palavra], canal)
+      : await listarProdutosDoCatalogo(db, canal, cat.catalogo);
+    const produtos = brutos.filter(p =>
+      // linha de cabeçalho da classe cadastrada como produto ("DOCES ESPECIAIS")
+      normalizeText(p.nome) !== normalizeText(p.classe || '') &&
+      (!cat.parteDoNome || chaveNome(p.nome).split(' ').includes(cat.palavra))
+    );
+    let nomes = unicos(preferirSemRestricao(produtos, texto).map(p =>
+      cat.agruparPor === 'classe'
+        ? String(p.classe || '').trim().toUpperCase()
+        : (p.grupo_variacao || familiaDoNome(p.nome)).toUpperCase()
+    ));
+    if (pedido.mini && nomes.some(n => n.startsWith('MINI '))) nomes = nomes.filter(n => n.startsWith('MINI '));
+    opcoes.push(...nomes.sort((a, b) => a.localeCompare(b, 'pt-BR')));
+  }
+  return unicos(opcoes);
+}
+
+async function pendenciaCategoria(
+  db: D1Database,
+  canal: Canal,
+  pedido: PedidoCategoria,
+  nome: string,
+  variacao: string
+): Promise<PendenciaItem> {
+  const opcoes = await opcoesDaCategoria(db, canal, pedido, `${nome} ${variacao}`);
+  const exemplos = opcoes.slice(0, 10).map(tituloProduto);
+  const tipo = listaOu(pedido.categorias.map(c => c.palavra));
+  const naoAchou = variacao ? `"${variacao}" não foi encontrado entre os produtos de ${listaOu(pedido.categorias.map(c => c.catalogo))}. ` : '';
+  return {
+    item: nome,
+    campo: 'produto',
+    codigo: 'CATEGORIA_INCOMPLETA',
+    categoria: pedido.categorias.map(c => c.catalogo).join(', '),
+    opcoes,
+    mensagem: `${naoAchou}"${nome}" é uma categoria, não um produto: pergunte ao cliente qual ${tipo} deseja` +
+      (exemplos.length ? ` (ex.: ${exemplos.join(', ')}${opcoes.length > exemplos.length ? ', entre outros' : ''})` : '') +
+      ' e mantenha a quantidade pedida. Nada foi adicionado.'
+  };
+}
+
 // Resolve produto + quantidade e monta o item. Falha = pendência (nada gravado).
 export async function resolverItem(
   db: D1Database,
@@ -674,16 +806,38 @@ export async function resolverItem(
     };
   }
 
-  const produtoId = entrada.produto_id ? parseInt(String(entrada.produto_id), 10) : null;
+  const produtoIdBruto = entrada.produto_id ? parseInt(String(entrada.produto_id), 10) : null;
+  const produtoId = produtoIdBruto && !isNaN(produtoIdBruto) ? produtoIdBruto : null;
   const variacao = String(entrada.variacao || '').trim();
-  let resolucao = await resolverProduto(db, canal, {
-    nome,
-    produto_id: produtoId && !isNaN(produtoId) ? produtoId : null,
-    tamanho,
-    variacao
-  }, ctx);
-  if (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' && !produtoId && nome) {
-    resolucao = await resolverPeloNucleo(db, canal, nome, tamanho, variacao, ctx);
+
+  // nome que é só categoria: sem variação pergunta o tipo; com ela, a variação diz o produto
+  let nomeBusca = nome;
+  let variacaoBusca = variacao;
+  const categoria = !produtoId && nome ? await categoriaDoPedido(db, canal, nome) : null;
+  if (categoria) {
+    if (!semAcompanhantes(variacao).length) {
+      return { ok: false, pendencia: await pendenciaCategoria(db, canal, categoria, nome, '') };
+    }
+    if (!categoria.parteDoNome) {
+      nomeBusca = `${categoria.mini ? 'mini ' : ''}${variacao}`;
+      variacaoBusca = '';
+    }
+  }
+
+  let resolucao = await resolverProduto(db, canal, { nome: nomeBusca, produto_id: produtoId, tamanho, variacao: variacaoBusca }, ctx);
+  if (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' && !produtoId && nomeBusca) {
+    resolucao = await resolverPeloNucleo(db, canal, nomeBusca, tamanho, variacaoBusca, ctx);
+  }
+  // a variação levou a produto(s) de outra categoria ("salgadinho" + "coxinha" = só
+  // coxinhas doces) ou a nenhum: pergunta de novo dentro da categoria
+  if (categoria && !categoria.parteDoNome) {
+    const naCategoria = (catalogo?: string) =>
+      categoria.categorias.some(c => normalizeText(c.catalogo) === normalizeText(catalogo || ''));
+    const fora = resolucao.ok
+      ? !naCategoria(resolucao.produto.catalogo)
+      : resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' ||
+        (!!resolucao.pendencia.opcoes_detalhe?.length && !resolucao.pendencia.opcoes_detalhe.some(o => naCategoria(o.catalogo)));
+    if (fora) return { ok: false, pendencia: await pendenciaCategoria(db, canal, categoria, nome, variacao) };
   }
   if (!resolucao.ok) return resolucao;
   const p = resolucao.produto;
@@ -766,6 +920,30 @@ export function mesclarItens(itensAtuais: any[], novos: ItemMontado[], modo: 'so
   return itens;
 }
 
+export type ModoAtualizacao = 'somar' | 'substituir';
+export type OperacaoItem = 'adicionado' | 'somado' | 'substituido';
+
+// "somar" (padrão) acumula com o item igual do carrinho; "substituir" troca a
+// quantidade/peso dele ("a torta queria de 1,5 kg"). null = valor desconhecido.
+export function normalizarModo(valor: any): ModoAtualizacao | null {
+  const v = normalizeText(String(valor || ''));
+  if (!v || v === 'somar' || v === 'adicionar') return 'somar';
+  if (v === 'substituir' || v === 'alterar' || v === 'atualizar') return 'substituir';
+  return null;
+}
+
+// Aplica os itens na ordem, cada um com o seu modo, e diz o que houve com cada um
+export function aplicarItens(itensAtuais: any[], novos: ItemMontado[], modos: ModoAtualizacao[]) {
+  let itens = itensAtuais;
+  const operacoes: OperacaoItem[] = novos.map((novo, i) => {
+    const existia = itens.some(item => mesmoItem(item, novo));
+    const modo = modos[i] || 'somar';
+    itens = mesclarItens(itens, [novo], modo);
+    return !existia ? 'adicionado' : modo === 'substituir' ? 'substituido' : 'somado';
+  });
+  return { itens, operacoes };
+}
+
 export function totalItens(itens: any[]): number {
   return arred(itens.reduce((soma, i) => soma + (Number(i.subtotal) || 0), 0));
 }
@@ -827,12 +1005,14 @@ function campoDoCodigoHorario(codigo?: string): string {
 
 export function dadosEncomendaDoCorpo(body: any): DadosEncomenda {
   const texto = (v: any) => (v === undefined || v === null ? '' : String(v).trim());
+  const horario = texto(body.horario_entrega);
   return {
     data_encomenda: texto(body.data_encomenda),
     retirada_ou_entrega: texto(body.retirada_ou_entrega),
     loja: texto(body.loja),
-    periodo_entrega: texto(body.periodo_entrega),
-    horario_entrega: texto(body.horario_entrega)
+    // só o horário ("às 14h"): o período sai dele
+    periodo_entrega: texto(body.periodo_entrega) || periodoDoHorario(horario),
+    horario_entrega: horario
   };
 }
 
@@ -870,7 +1050,9 @@ export function validarDadosEncomenda(dados: DadosEncomenda): Pendencia[] {
 
 export type ResultadoLote =
   | { ok: false; resposta: Record<string, any> }
-  | { ok: true; canal: Canal; itens: ItemMontado[]; avisos: any[]; dados: DadosEncomenda };
+  | { ok: true; canal: Canal; itens: ItemMontado[]; modos: ModoAtualizacao[]; avisos: any[]; dados: DadosEncomenda };
+
+const OPCOES_MODO = ['somar', 'substituir'];
 
 // Valida a lista inteira. Não grava nada. Devolve TODAS as pendências de uma vez.
 export async function validarLote(db: D1Database, body: any, carrinho: Carrinho | null): Promise<ResultadoLote> {
@@ -885,14 +1067,42 @@ export async function validarLote(db: D1Database, body: any, carrinho: Carrinho 
     return { ok: false, resposta: { sucesso: false, codigo: 'LOTE_MUITO_GRANDE', mensagem: `Envie no máximo ${LIMITE_ITENS_LOTE} itens por lote.` } };
   }
 
+  // modo do lote inteiro; cada item pode ter o seu
+  const modoLote = normalizarModo(body.modo_atualizacao);
+  if (!modoLote) {
+    return {
+      ok: false,
+      resposta: {
+        sucesso: false,
+        codigo: 'MODO_ATUALIZACAO_INVALIDO',
+        campo: 'modo_atualizacao',
+        opcoes: OPCOES_MODO,
+        mensagem: 'modo_atualizacao deve ser "somar" (padrão) ou "substituir".'
+      }
+    };
+  }
+
   const dados = dadosEncomendaDoCorpo(body);
   const pendencias: Pendencia[] = validarDadosEncomenda(dados);
   const itens: ItemMontado[] = [];
+  const modos: ModoAtualizacao[] = [];
   const avisos: any[] = [];
   const ctx = novoContextoCatalogo();
 
   for (let indice = 0; indice < entradas.length; indice++) {
     const entrada = entradas[indice] || {};
+    const modo = String(entrada.modo_atualizacao ?? '').trim() ? normalizarModo(entrada.modo_atualizacao) : modoLote;
+    if (!modo) {
+      pendencias.push({
+        indice,
+        item: String(entrada.nome || entrada.produto || ''),
+        campo: 'modo_atualizacao',
+        codigo: 'MODO_ATUALIZACAO_INVALIDO',
+        opcoes: OPCOES_MODO,
+        mensagem: 'modo_atualizacao deve ser "somar" (padrão) ou "substituir".'
+      });
+      continue;
+    }
     const r = await resolverItem(db, canal, entrada, ctx, true);
     if (!r.ok) {
       const qtd = parseQuantidadeItem(entrada.quantidade);
@@ -905,6 +1115,7 @@ export async function validarLote(db: D1Database, body: any, carrinho: Carrinho 
       continue;
     }
     itens.push(r.item);
+    modos.push(modo);
     const aviso = avisoProduto(r.produto);
     if (aviso) avisos.push({ indice, ...aviso });
   }
@@ -922,7 +1133,7 @@ export async function validarLote(db: D1Database, body: any, carrinho: Carrinho 
       }
     };
   }
-  return { ok: true, canal, itens, avisos, dados };
+  return { ok: true, canal, itens, modos, avisos, dados };
 }
 
 // --- idempotência ---

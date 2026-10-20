@@ -59,6 +59,7 @@ import {
 } from './db.js';
 import {
   apresentarProduto,
+  avisoHorarioEntrega,
   calcularStatusAtendimento,
   camposPreco,
   classificarPreco,
@@ -70,10 +71,12 @@ import {
   parsePreco,
   parseQuantidade,
   parseQuantidadeItem,
+  periodoDoHorario,
   resumoPrecoItens,
   validarDataHorarioPedido
 } from './business.js';
 import {
+  aplicarItens,
   avisoProduto,
   conferirCanal,
   dadosEncomendaDoCorpo,
@@ -1387,7 +1390,8 @@ const handleChatbotCarrinho = async (c: any) => {
       ...carrinho,
       itens: itensCarrinho.map(i => ({ ...i, ...camposPreco(i) })),
       itens_count: itensCarrinho.length,
-      ...resumoPrecoItens(itensCarrinho)
+      ...resumoPrecoItens(itensCarrinho),
+      ...avisoHorarioEntrega(carrinho.retirada_ou_entrega, carrinho.horario_entrega)
     } : {
       chave,
       itens: [],
@@ -1423,19 +1427,24 @@ const completarCliente = async (db: D1Database, body: any, carrinhoAtual: any, c
 };
 
 // Carrinho como o chatbot recebe nas respostas de item/lote
-const resumoCarrinho = (chave: string, canal: string, itens: any[], dados: any, carrinhoAtual: any) => ({
-  chave,
-  canal,
-  itens: itens.map(i => ({ ...i, ...camposPreco(i) })),
-  total_parcial: totalItens(itens),
-  itens_count: itens.length,
-  ...resumoPrecoItens(itens),
-  data_encomenda: dados.data_encomenda || carrinhoAtual?.data_encomenda || '',
-  retirada_ou_entrega: dados.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega || '',
-  loja: dados.loja || carrinhoAtual?.loja || '',
-  periodo_entrega: dados.periodo_entrega || carrinhoAtual?.periodo_entrega || '',
-  horario_entrega: dados.horario_entrega || carrinhoAtual?.horario_entrega || ''
-});
+const resumoCarrinho = (chave: string, canal: string, itens: any[], dados: any, carrinhoAtual: any) => {
+  const retiradaOuEntrega = dados.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega || '';
+  const horarioEntrega = dados.horario_entrega || carrinhoAtual?.horario_entrega || '';
+  return {
+    chave,
+    canal,
+    itens: itens.map(i => ({ ...i, ...camposPreco(i) })),
+    total_parcial: totalItens(itens),
+    itens_count: itens.length,
+    ...resumoPrecoItens(itens),
+    data_encomenda: dados.data_encomenda || carrinhoAtual?.data_encomenda || '',
+    retirada_ou_entrega: retiradaOuEntrega,
+    loja: dados.loja || carrinhoAtual?.loja || '',
+    periodo_entrega: dados.periodo_entrega || carrinhoAtual?.periodo_entrega || '',
+    horario_entrega: horarioEntrega,
+    ...avisoHorarioEntrega(retiradaOuEntrega, horarioEntrega)
+  };
+};
 
 // Adicionar Item no Carrinho (um item por chamada; o lote fica em /carrinho/adicionar-lote).
 // Mesmas regras do lote: produto e preço sempre do catálogo, tamanho/variação e
@@ -1599,7 +1608,7 @@ const handleChatbotLote = (gravar: boolean) => async (c: any) => {
     return c.json(validacao.resposta);
   }
 
-  const { canal, itens: novos, avisos, dados } = validacao;
+  const { canal, itens: novos, modos, avisos, dados } = validacao;
   if (!gravar) {
     logChatbot(rota, conversationId, 'LOTE_VALIDO', 200, inicioMs);
     return c.json({
@@ -1614,15 +1623,23 @@ const handleChatbotLote = (gravar: boolean) => async (c: any) => {
     });
   }
 
-  const itens = mesclarItens(itensDoCarrinho(carrinhoAtual), novos, 'somar');
+  const { itens, operacoes } = aplicarItens(itensDoCarrinho(carrinhoAtual), novos, modos);
   const { cliente, endereco } = await completarCliente(c.env.DB, body, carrinhoAtual, conversationId);
+  const contagem = (op: string) => operacoes.filter(o => o === op).length;
+  const partes = [
+    [contagem('adicionado'), 'adicionado(s)'],
+    [contagem('somado'), 'somado(s) ao que já havia'],
+    [contagem('substituido'), 'com quantidade substituída']
+  ].filter(([n]) => n).map(([n, texto]) => `${n} ${texto}`);
   const resposta = {
     sucesso: true,
     codigo: 'ITENS_ADICIONADOS',
-    mensagem: `${novos.length} ${novos.length === 1 ? 'item adicionado' : 'itens adicionados'} ao carrinho.`,
+    mensagem: operacoes.every(o => o === 'adicionado')
+      ? `${novos.length} ${novos.length === 1 ? 'item adicionado' : 'itens adicionados'} ao carrinho.`
+      : `Carrinho atualizado: ${partes.join(', ')}.`,
     sourceMessageId: origem,
     requestId,
-    itens_adicionados: novos.map(i => ({ ...i, ...camposPreco(i) })),
+    itens_adicionados: novos.map((i, idx) => ({ ...i, ...camposPreco(i), operacao: operacoes[idx] })),
     avisos,
     carrinho: resumoCarrinho(conversationId, canal, itens, dados, carrinhoAtual)
   };
@@ -1674,11 +1691,12 @@ const handleChatbotRemoverItem = async (c: any) => {
   }
 
   const nome = params.nome || params.produto || '';
+  const produtoId = parseInt(String(params.produto_id || ''), 10) || null;
   const tamanho = params.tamanho || '';
   const quantidadeRemover = parseQuantidade(params.quantidade, 0);
 
-  if (!nome) {
-    return c.json({ sucesso: false, erro: 'Nome do produto a remover é obrigatório.' }, 400);
+  if (!nome && !produtoId) {
+    return c.json({ sucesso: false, erro: 'Informe o produto_id ou o nome do produto a remover.' }, 400);
   }
 
   const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
@@ -1689,15 +1707,18 @@ const handleChatbotRemoverItem = async (c: any) => {
   let itens: any[] = [];
   try { itens = JSON.parse(carrinhoAtual.itens_json); } catch {}
 
-  const itemIndex = itens.findIndex(i =>
-    normalizeText(i.nome) === normalizeText(nome) &&
-    (!tamanho || (i.tamanho || '').toUpperCase() === tamanho.toUpperCase())
-  );
+  // produto_id é exato; pelo nome, o tamanho desempata
+  const itemIndex = produtoId
+    ? itens.findIndex(i => Number(i.produto_id) === produtoId)
+    : itens.findIndex(i =>
+      normalizeText(i.nome) === normalizeText(nome) &&
+      (!tamanho || (i.tamanho || '').toUpperCase() === tamanho.toUpperCase())
+    );
 
   if (itemIndex === -1) {
     return c.json({
       sucesso: false,
-      erro: `Item "${nome}" não encontrado no carrinho.`,
+      erro: `Item "${nome || `produto_id ${produtoId}`}" não encontrado no carrinho.`,
       carrinho: {
         chave,
         itens,
@@ -1734,7 +1755,7 @@ const handleChatbotRemoverItem = async (c: any) => {
 
   return c.json({
     sucesso: true,
-    mensagem: `Item "${nome}" removido/atualizado com sucesso!`,
+    mensagem: `Item "${itemAlvo.nome}" removido/atualizado com sucesso!`,
     item_removido: itemAlvo.nome,
     carrinho: {
       chave,
@@ -1816,7 +1837,8 @@ const handleChatbotEncomenda = async (c: any) => {
     data_encomenda: params.data_encomenda || carrinhoAtual?.data_encomenda,
     retirada_ou_entrega: params.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega,
     loja: params.loja || carrinhoAtual?.loja,
-    periodo_entrega: params.periodo_entrega || carrinhoAtual?.periodo_entrega,
+    // só o horário ("às 14h"): o período sai dele
+    periodo_entrega: params.periodo_entrega || periodoDoHorario(params.horario_entrega) || carrinhoAtual?.periodo_entrega,
     horario_entrega: params.horario_entrega || carrinhoAtual?.horario_entrega,
     status: 'aberto'
   });
@@ -1935,8 +1957,10 @@ const handleChatbotPedido = async (c: any) => {
   }
 
   const dataEncomenda = body.data_encomenda || carrinho?.data_encomenda || null;
-  const periodoEntrega = body.periodo_entrega || carrinho?.periodo_entrega || '';
   const horarioEntrega = body.horario_entrega || carrinho?.horario_entrega || '';
+  // sem período, vale o do horário ("às 14h" = tarde); horário novo nesta chamada manda no período
+  const periodoEntrega = body.periodo_entrega || periodoDoHorario(body.horario_entrega) ||
+    carrinho?.periodo_entrega || periodoDoHorario(horarioEntrega);
 
   // regra de horário/fechamento: a API é a autoridade, roda antes de gravar
   const validacaoHorario = validarDataHorarioPedido({

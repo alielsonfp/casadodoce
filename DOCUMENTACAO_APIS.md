@@ -324,7 +324,8 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
 #### `POST /api/chatbot/carrinho/validar-lote` e `POST /api/chatbot/carrinho/adicionar-lote` (Itens em Lote)
 Fluxo recomendado para o Worker: valida a lista inteira e só então grava. A API é a autoridade sobre produto, tamanho, peso, preço, canal e data/horário.
 * **`validar-lote`** (alias `validar-itens`): valida tudo e **não grava nada**. Devolve todas as pendências de uma vez.
-* **`adicionar-lote`** (alias `carrinho/itens`): valida de novo e grava **todos os itens numa transação**. Se qualquer item falhar, nenhum entra. O lote **soma** ao carrinho existente (nunca apaga itens).
+* **`adicionar-lote`** (alias `carrinho/itens`): valida de novo e grava **todos os itens numa transação**. Se qualquer item falhar, nenhum entra. Por padrão o lote **soma** ao carrinho existente (nunca apaga itens).
+* **Alterar um item já no carrinho** (`modo_atualizacao`): `"somar"` (padrão) acumula com o item igual; `"substituir"` troca a quantidade/peso (e a `observacao`, se vier) do item igual. Vale para o lote inteiro (no corpo) ou por item (em cada item, tem prioridade). "A torta queria de 1,5 kg" = `{"produto_id": 201, "quantidade": 1.5, "unidade": "kg", "modo_atualizacao": "substituir"}`: use o `produto_id` do item no carrinho para não trocar de produto. Cada item de `itens_adicionados` traz `operacao`: `adicionado` (não estava no carrinho), `somado` ou `substituido`. Valor desconhecido = `MODO_ATUALIZACAO_INVALIDO` (nada gravado). Para trocar de produto, remova o antigo (`remover-item` com `produto_id`) e adicione o novo.
 * **Obrigatórios**: `conversationId` e `canal` (`Cliente` ou `Revenda`) nos dois; em `adicionar-lote` também `sourceMessageId` (ou `sourceMessageIds`, lista com os IDs das mensagens humanas do lote, a ordem não importa) e `requestId`.
 * **Idempotência**: a mesma `conversationId` + `sourceMessageId` devolve o resultado anterior com `"duplicado": true`, sem gravar de novo. Mensagens diferentes do cliente são operações diferentes.
 * **Preço**: sempre do catálogo. `preco`, `preco_numerico` e `subtotal` enviados pelo bot são ignorados.
@@ -335,7 +336,9 @@ Fluxo recomendado para o Worker: valida a lista inteira e só então grava. A AP
 * **Nome do catálogo**: `nome` + `variacao` no formato do cadastro (`"QUICHES"` + `"Frango"` = `QUICHES (Frango)`) ou o nome completo (`"QUICHES (Frango)"`) resolvem direto. Cadastros cujo nome só difere no plural (`QUICHES (Frango)` a unidade x `QUICHE (Frango)` por kg) viram `VARIACAO_OBRIGATORIA` com preço e unidade no rótulo.
 * **Nome com descritores**: se o nome inteiro não acha nada, a API tenta uma vez só o núcleo, sem palavras como doce/docinho, tamanho, sabor(es) variados/sortidos, unidade(s)/und, kg e números; mini/pequeno/médio/grande viram o tamanho. `"Doce (Tamanho Mini): Prestigio Branco"` = `PRESTÍGIO BRANCO` P. `Macaron`/`Macarons` = `MACARRONS`.
 * **Não encontrado com parecidos**: sem resultado nem pelo núcleo, `PRODUTO_NAO_ENCONTRADO` traz em `opcoes`/`opcoes_detalhe` os produtos com mais palavras em comum com `nome` + `variacao` (mín. 2), e `termos_buscados`. A API **não escolhe** por eles: `"Bolo para corte"` + `"Quatro Leites e Morango"` sugere `TORTA DE QUATRO LEITES COM MORANGO`, e o agente confirma com o cliente e reenvia com o `produto_id`.
-* **Dados da encomenda** (`data_encomenda`, `retirada_ou_entrega`, `loja`, `periodo_entrega`, `horario_entrega`): validados quando enviados e gravados nos campos do carrinho. O fechamento usa esses valores quando a chamada não os repete.
+* **Categoria não é produto**: nome que é só categoria (`salgadinho(s)`, `salgados variados`, `doce(s)`, `docinhos`, `bolo`, `torta`, `bolo para corte`, com ou sem "variados/sortidos/para festa/mini") nunca escolhe cadastro: volta `CATEGORIA_INCOMPLETA` com os tipos reais do banco em `opcoes`, o catálogo em `categoria` (para enviar o PDF) e a `quantidade` preservada. Salgadinho = mini (`MINI QUICHES`, `MINI EMPADAS`, `MINI PASTÉIS DE FORNO`...); doce lista as classes (Doces Simples, Gourmet, Trufas...). Com o tipo em `variacao` a API resolve dentro da categoria: `"salgadinho"` + `"quiche de queijo"` = `MINI QUICHES (Queijo)`; `"doce"` + `"prestigio branco"` = `PRESTÍGIO BRANCO`; tipo que não existe na categoria (`"salgadinho"` + `"coxinha"`, que só existe doce) volta `CATEGORIA_INCOMPLETA` de novo.
+* **Variação conferida**: a `variacao` que não serviu para escolher o cadastro precisa existir nele (nome, classe, recheio, massa, cobertura). `"torta quatro leites"` + `"bombom"` = `VARIACAO_INVALIDA` (não vira a TORTA QUATRO LEITES sem o bombom). "Tradicional", tamanho e números não contam. Tema/decoração vai em `observacao`, não em `variacao`.
+* **Dados da encomenda** (`data_encomenda`, `retirada_ou_entrega`, `loja`, `periodo_entrega`, `horario_entrega`): validados quando enviados e gravados nos campos do carrinho. O fechamento usa esses valores quando a chamada não os repete. Sem `periodo_entrega`, o período sai do horário (antes das 12:00 = manhã, depois = tarde). Na entrega, o `carrinho` da resposta traz `"horario_aproximado": true` e `aviso_horario` (rota do motoboy; não confirmar horário exato).
 
 ##### 💻 cURL:
 ```bash
@@ -403,7 +406,9 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
 | `TAMANHO_OBRIGATORIO` | `tamanho` | Produto com mais de um tamanho no catálogo e `tamanho` vazio. `opcoes` vem do banco (ex.: Ameixa só P, M). |
 | `TAMANHO_INVALIDO` | `tamanho` | Tamanho que o produto não tem, ou valor que não é P/M/G (ex.: `"2kg"`). |
 | `VARIACAO_OBRIGATORIA` | `variacao` / `produto` | Mesmo nome com opções que não são tamanho (Caixa de Doces 2/4/6/9/12, Rosado doce x copinho) ou nome genérico que casa com vários produtos ("torta decorada", "nozes"). Nunca escolhe o primeiro cadastro. |
-| `VARIACAO_INVALIDA` | `variacao` | A opção enviada não existe. |
+| `VARIACAO_INVALIDA` | `variacao` | A opção enviada não existe, ou não existe no cadastro escolhido ("torta quatro leites" + "bombom"). Nada é adicionado sem confirmar com o cliente. |
+| `CATEGORIA_INCOMPLETA` | `produto` | Nome é só uma categoria (salgadinho, doce, bolo, torta). `opcoes` = tipos do catálogo, `categoria` = catálogo. Pergunte o tipo e mantenha a quantidade. |
+| `MODO_ATUALIZACAO_INVALIDO` | `modo_atualizacao` | Use `somar` ou `substituir`. |
 | `PESO_OBRIGATORIO` | `peso` | Produto por kg sem `quantidade` + `unidade: "kg"`. Nunca assume 1 kg. |
 | `UNIDADE_INVALIDA` | `unidade` | Unidade desconhecida, ou kg em produto vendido por unidade. |
 | `QUANTIDADE_OBRIGATORIA` / `QUANTIDADE_INVALIDA` | `quantidade` | Quantidade ausente (no lote), zero, negativa ou fracionada em produto por unidade. |
@@ -414,7 +419,7 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
 
 Produtos **personalizados** e **sob consulta** são válidos e não bloqueiam o lote; voltam em `avisos` com `mensagem_agente`.
 
-Erros gerais (fora de `pendencias`): `CANAL_OBRIGATORIO`, `CANAL_INVALIDO`, `CANAL_DIVERGENTE` (carrinho já tem itens de outro canal; limpar antes), `ITENS_OBRIGATORIOS`, `LOTE_MUITO_GRANDE` (máx. 50), e HTTP 400 para `CONVERSATION_ID_OBRIGATORIO`, `SOURCE_MESSAGE_ID_OBRIGATORIO`, `REQUEST_ID_OBRIGATORIO`.
+Erros gerais (fora de `pendencias`): `CANAL_OBRIGATORIO`, `CANAL_INVALIDO`, `CANAL_DIVERGENTE` (carrinho já tem itens de outro canal; limpar antes), `ITENS_OBRIGATORIOS`, `LOTE_MUITO_GRANDE` (máx. 50), `MODO_ATUALIZACAO_INVALIDO` (no corpo), e HTTP 400 para `CONVERSATION_ID_OBRIGATORIO`, `SOURCE_MESSAGE_ID_OBRIGATORIO`, `REQUEST_ID_OBRIGATORIO`.
 
 ---
 
@@ -425,7 +430,8 @@ Lista cadastros que deixam o pedido ambíguo, para revisão comercial: mesmo nom
 
 #### `POST / DELETE / ALL /api/chatbot/carrinho/remover-item` (Remover Item do Carrinho)
 Remove um item específico do carrinho ou decrementa a quantidade existente.
-* **Busca Inteligente**: Localiza o produto no carrinho ignorando maiúsculas/minúsculas e acentos (ex: `brigadeiro` encontra `BRIGADEIRO`).
+* **Por `produto_id`** (recomendado): remove exatamente o item com esse `produto_id`, sem depender do nome.
+* **Busca Inteligente**: sem `produto_id`, localiza o produto no carrinho pelo `nome` ignorando maiúsculas/minúsculas e acentos (ex: `brigadeiro` encontra `BRIGADEIRO`); `tamanho` desempata.
 * **Remoção Total vs Parcial**: Se `quantidade` for informada e for menor que a quantidade no carrinho, apenas decrementa e recalcula o subtotal. Se não for informada ou for maior/igual à quantidade existente, o item é completamente removido.
 * **Aliases aceitos**: `DELETE /api/chatbot/carrinho/item`, `/api/chatbot/remover-item`, `/api/chatbot/remover-carrinho-item`, ou na raiz `/?action=remover_item`.
 
@@ -538,7 +544,8 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/en
 Finaliza o carrinho e gera um novo pedido registrado no D1.
 * **Proteção contra Duplicidade**: Se o robô repetir a chamada nos últimos 5 minutos, o sistema devolve o pedido já existente com `"duplicado": true`.
 * **Revenda**: carrinho de Revenda só fecha se o cliente (pelo `telefone` da chamada ou do carrinho) ainda tiver `revenda_aprovada`; senão `REVENDA_NAO_AUTORIZADA` e o carrinho precisa ser limpo e montado como Cliente.
-* **Horário de entrega aproximado**: na **entrega por motoboy**, `horario_entrega` (HH:mm) é a preferência do cliente para a rota, não garantia; a validação de data/expediente continua igual. A resposta traz `"horario_aproximado": true` e `mensagem_agente` orienta a não confirmar horário exato. Na **retirada**, é o horário combinado na loja. No painel (Kanban e cupom) o horário de entrega aparece como aproximado.
+* **Horário de entrega aproximado**: na **entrega por motoboy**, `horario_entrega` (HH:mm) é a preferência do cliente para a rota, não garantia; a validação de data/expediente continua igual. A resposta traz `"horario_aproximado": true` e `mensagem_agente` orienta a não confirmar horário exato. Na **retirada**, é o horário combinado na loja. No painel (Kanban e cupom) o horário de entrega aparece como aproximado. O resumo do carrinho (consulta, item e lote) traz o mesmo `horario_aproximado` + `aviso_horario`.
+* **Período pelo horário**: `periodo_entrega` é opcional quando há `horario_entrega`: antes das 12:00 = manhã, a partir das 12:00 = tarde (também em `/encomenda`, item e lote).
 * **`retirada_ou_entrega`**: gravado sempre como `Entrega` ou `Retirada` (aceita minúsculo na chamada), em pedidos e carrinhos.
 * **Validação de Entrega**: Se o pedido for do tipo `"entrega"` e faltarem o nome ou endereço do cliente, o sistema recusa com mensagem explicativa para o bot solicitar os dados faltantes.
 

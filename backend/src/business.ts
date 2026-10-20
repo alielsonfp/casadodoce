@@ -205,9 +205,26 @@ export function validarJanelaRetirada(data_encomenda: string, horario_entrega: s
   return { valido: true };
 }
 
+// Período de um horário HH:mm: antes das 12:00 é manhã. '' se o horário não é válido.
+export function periodoDoHorario(horario?: string | null): string {
+  const m = /^([01]\d|2[0-3]):[0-5]\d$/.exec((horario || '').trim());
+  if (!m) return '';
+  return Number(m[1]) < 12 ? 'manhã' : 'tarde';
+}
+
+// Entrega por motoboy: horario_entrega é a preferência para a rota, não garantia
+export function avisoHorarioEntrega(retirada_ou_entrega?: string | null, horario_entrega?: string | null) {
+  const v = (retirada_ou_entrega || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+  if (v !== 'entrega' || !(horario_entrega || '').trim()) return {};
+  return {
+    horario_aproximado: true,
+    aviso_horario: `Horário de entrega aproximado (${horario_entrega}): depende da rota do motoboy e pode variar um pouco. Não confirme horário exato ao cliente.`
+  };
+}
+
 // Executar SEMPRE antes de gravar um pedido. Ela é a autoridade: o agente
 // não deve calcular nada disso sozinho, só repassar o que ela retornar.
-// Ordem: data -> feriado -> período -> horário HH:mm -> limite do mesmo dia
+// Ordem:data -> feriado -> período -> horário HH:mm -> limite do mesmo dia
 // (11h) -> janela de pedido/entrega/retirada -> horário no passado ->
 // limite do dia seguinte (18h).
 export function validarDataHorarioPedido({
@@ -240,15 +257,16 @@ export function validarDataHorarioPedido({
     return invalido('DATA_LOJA_FECHADA', 'A loja não funciona nessa data (feriado). Por favor, escolha outra data para retirada/entrega.');
   }
 
-  // período: só manhã/tarde (aceita "Manhã"/"Tarde"); qualquer outro valor é rejeitado, nunca convertido
-  const periodoBruto = (periodo_entrega || '').trim();
+  // período: só manhã/tarde (aceita "Manhã"/"Tarde"); qualquer outro valor é rejeitado, nunca convertido.
+  // Sem período, vale o do horário ("às 14h" = tarde).
+  const periodoBruto = (periodo_entrega || '').trim() || periodoDoHorario(horario_entrega);
   const periodo = periodoBruto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   if (periodoBruto && periodo !== 'manha' && periodo !== 'tarde') {
     return invalido('PERIODO_ENTREGA_INVALIDO', 'O período deve ser somente manhã ou tarde.');
   }
   const horarioValido = /^([01]\d|2[0-3]):[0-5]\d$/.test(horario_entrega || '');
   if (!periodo || !horarioValido) {
-    return invalido('HORARIO_ENTREGA_NECESSARIO', 'Informe o período manhã ou tarde e o horário no formato HH:mm.');
+    return invalido('HORARIO_ENTREGA_NECESSARIO', 'Informe o horário no formato HH:mm (o período manhã/tarde é deduzido do horário).');
   }
 
   const [hh, mm] = (horario_entrega as string).split(':').map(Number);

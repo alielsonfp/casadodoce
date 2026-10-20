@@ -411,6 +411,164 @@ teste('Inexistente continua PRODUTO_NAO_ENCONTRADO sem sugestão inventada', asy
   assert.ok(Array.isArray(p.termos_buscados));
 });
 
+// --- avaliação de 20/10/2026: categoria genérica, variação ignorada, alteração de item, horário ---
+
+teste('Categoria genérica nunca vira produto: CATEGORIA_INCOMPLETA com opções do banco e quantidade mantida', async () => {
+  const casos = [
+    ['SALGADINHO', 'Salgados'], ['salgadinhos', 'Salgados'], ['mini salgadinhos', 'Salgados'],
+    ['salgados variados', 'Salgados'], ['salgados para festa', 'Salgados'],
+    ['doce', 'Doces'], ['doces sortidos', 'Doces'], ['docinhos', 'Doces'],
+    ['bolo', 'Bolos'], ['torta', 'Tortas'], ['bolo para corte', 'Tortas']
+  ];
+  for (const [nome, categoria] of casos) {
+    const r = await validar(novaConversa(), [{ nome, quantidade: 20 }]);
+    assert.equal(r.sucesso, false, `${nome}: ${JSON.stringify(r)}`);
+    const p = pendencia(r);
+    assert.equal(p.codigo, 'CATEGORIA_INCOMPLETA', `${nome}: ${JSON.stringify(p)}`);
+    assert.equal(p.categoria, categoria, nome);
+    assert.equal(p.quantidade, 20, nome);
+    assert.ok(p.opcoes.length > 1, nome);
+  }
+  // "salgadinho" = mini; as opções são do catálogo (MINI PASTÉIS DE FORNO existe), nunca os palitos
+  const s = pendencia(await validar(novaConversa(), [{ nome: 'salgadinhos', quantidade: 20 }]));
+  for (const o of ['MINI QUICHES', 'MINI EMPADAS', 'MINI PASTÉIS DE FORNO']) assert.ok(s.opcoes.includes(o), o);
+  assert.ok(s.opcoes.every(o => o.startsWith('MINI ')), JSON.stringify(s.opcoes));
+  const sv = pendencia(await validar(novaConversa(), [{ nome: 'salgados variados', quantidade: 20 }]));
+  assert.ok(!sv.opcoes.some(o => /PALITOS/.test(o)), JSON.stringify(sv.opcoes));
+  // bolo pela palavra no nome, em qualquer catálogo; torta decorada aparece uma vez (grupo)
+  const b = pendencia(await validar(novaConversa(), [{ nome: 'bolo', quantidade: 1.5, unidade: 'kg' }]));
+  assert.ok(b.opcoes.includes('BOLO DE POTE BRIGADEIRO') && b.opcoes.includes('BOLO DE LARANJA'), JSON.stringify(b.opcoes));
+  const t = pendencia(await validar(novaConversa(), [{ nome: 'torta', quantidade: 1.5, unidade: 'kg' }]));
+  assert.equal(t.opcoes.filter(o => /DECORADA/.test(o)).length, 1, JSON.stringify(t.opcoes));
+  // endpoint de item: mesma regra, nada gravado
+  const conv = novaConversa();
+  const item = await post('/api/chatbot/carrinho/item', { conversationId: conv, canal: 'Cliente', nome: 'salgadinho', quantidade: 20 });
+  assert.equal(item.sucesso, false);
+  assert.equal(item.codigo, 'CATEGORIA_INCOMPLETA');
+  assert.equal((await carrinho(conv)).itens.length, 0);
+});
+
+teste('Categoria + tipo: a variação diz o produto, dentro da categoria', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'salgadinho', variacao: 'quiche de queijo', quantidade: 10 },
+    { nome: 'mini quiches de alho-poró', quantidade: 10 },
+    { nome: 'doce', variacao: 'prestigio branco', tamanho: 'P', quantidade: 50 }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.deepEqual(r.itens.map(i => i.nome), ['MINI QUICHES (Queijo)', 'MINI QUICHES (Alho poró)', 'PRESTÍGIO BRANCO']);
+  // fora da categoria (coxinha só existe doce) ou inexistente: pergunta de novo, não adiciona doce como salgado
+  for (const variacao of ['brigadeiro', 'coxinha', 'xyz inexistente']) {
+    const p = pendencia(await validar(novaConversa(), [{ nome: 'salgadinho', variacao, quantidade: 20 }]));
+    assert.equal(p.codigo, 'CATEGORIA_INCOMPLETA', `${variacao}: ${JSON.stringify(p)}`);
+    assert.match(p.mensagem, new RegExp(`"${variacao}" não foi encontrado`));
+  }
+  // torta + sabor segue a busca normal
+  const tb = pendencia(await validar(novaConversa(), [{ nome: 'torta', variacao: 'bombom', quantidade: 1.5, unidade: 'kg' }]));
+  assert.deepEqual(tb.opcoes, ['TORTA BOMBOM', 'TORTA BOMBOM COM MORANGO']);
+  // nomes de produto com palavra de categoria continuam normais
+  const n = await validar(novaConversa(), [{ nome: 'bolo de laranja', quantidade: 1, unidade: 'kg' }, { nome: 'caixa de doces', variacao: '6', quantidade: 1 }]);
+  assert.equal(n.sucesso, true, JSON.stringify(n));
+});
+
+teste('Variação que não existe no cadastro não some: "torta quatro leites" + "bombom" = VARIACAO_INVALIDA', async () => {
+  const conv = novaConversa();
+  const r = await adicionar(conv, [{ nome: 'torta quatro leites', variacao: 'bombom', quantidade: 1.5, unidade: 'kg' }]);
+  assert.equal(r.codigo, 'ITENS_PENDENTES', JSON.stringify(r));
+  const p = pendencia(r);
+  assert.equal(p.codigo, 'VARIACAO_INVALIDA');
+  assert.equal(p.campo, 'variacao');
+  assert.deepEqual(p.opcoes, ['TORTA QUATRO LEITES']);
+  assert.equal(p.opcoes_detalhe.length, 1);
+  assert.equal((await carrinho(conv)).itens.length, 0);
+  // também com tamanho escolhido e em cadastro único com tamanho
+  assert.equal(pendencia(await validar(novaConversa(), [{ nome: 'beijinho', tamanho: 'P', variacao: 'bombom', quantidade: 10 }])).codigo, 'VARIACAO_INVALIDA');
+  // personalização vai em observacao
+  const deco = pendencia(await validar(novaConversa(), [{ nome: 'torta decorada', tamanho: 'P', variacao: 'tema futebol', quantidade: 1 }]));
+  assert.equal(deco.codigo, 'VARIACAO_INVALIDA');
+  assert.match(deco.mensagem, /observacao/);
+  // variação que existe no cadastro, ou neutra, continua valendo
+  const ok = await validar(novaConversa(), [
+    { nome: 'beijinho', tamanho: 'P', variacao: 'tradicional', quantidade: 10 },
+    { nome: 'beijinho', tamanho: 'P', variacao: 'P', quantidade: 10 },
+    { nome: 'torta', variacao: 'quatro leites trufada', quantidade: 2, unidade: 'kg' }
+  ]);
+  assert.equal(ok.sucesso, true, JSON.stringify(ok));
+  // nome inexistente continua sem item e com parecidos
+  const inexistente = pendencia(await validar(novaConversa(), [{ nome: 'TORTA DE QUATRO LEITES COM BOMBOM', quantidade: 1.5, unidade: 'kg' }]));
+  assert.equal(inexistente.codigo, 'PRODUTO_NAO_ENCONTRADO');
+  assert.ok(inexistente.opcoes_detalhe.length > 0);
+});
+
+teste('Lote com modo_atualizacao: "a torta queria de 1,5 kg" substitui; padrão continua somando', async () => {
+  const conv = novaConversa();
+  const a = await adicionar(conv, [{ nome: 'torta quatro leites', quantidade: 1, unidade: 'kg' }]);
+  assert.equal(a.itens_adicionados[0].operacao, 'adicionado');
+  const id = a.itens_adicionados[0].produto_id;
+
+  const somado = await adicionar(conv, [{ produto_id: id, quantidade: 1.5, unidade: 'kg' }]);
+  assert.equal(somado.itens_adicionados[0].operacao, 'somado');
+  assert.equal(somado.carrinho.itens[0].quantidade, 2.5);
+
+  const subst = await adicionar(conv, [{ produto_id: id, quantidade: 1.5, unidade: 'kg', modo_atualizacao: 'substituir', observacao: 'escrever Parabéns' }]);
+  assert.equal(subst.sucesso, true, JSON.stringify(subst));
+  assert.equal(subst.itens_adicionados[0].operacao, 'substituido');
+  assert.match(subst.mensagem, /substituída/);
+  const c = await carrinho(conv);
+  assert.equal(c.itens.length, 1);
+  assert.equal(c.itens[0].quantidade, 1.5);
+  assert.equal(c.itens[0].observacao, 'escrever Parabéns');
+  assert.equal(c.total_parcial, c.itens[0].subtotal);
+
+  // modo do lote inteiro, item que não estava no carrinho entra como adicionado
+  const lote = await adicionar(conv, [
+    { produto_id: id, quantidade: 2, unidade: 'kg' },
+    { nome: 'beijinho', tamanho: 'P', quantidade: 10 }
+  ], { modo_atualizacao: 'substituir' });
+  assert.deepEqual(lote.itens_adicionados.map(i => i.operacao), ['substituido', 'adicionado']);
+  assert.equal(lote.carrinho.itens.find(i => i.produto_id === id).quantidade, 2);
+
+  // modo inválido: nada gravado
+  const inv = await adicionar(conv, [{ produto_id: id, quantidade: 3, unidade: 'kg', modo_atualizacao: 'trocar tudo' }]);
+  assert.equal(pendencia(inv).codigo, 'MODO_ATUALIZACAO_INVALIDO');
+  const invLote = await adicionar(conv, [{ produto_id: id, quantidade: 3, unidade: 'kg' }], { modo_atualizacao: 'x' });
+  assert.equal(invLote.codigo, 'MODO_ATUALIZACAO_INVALIDO');
+  assert.equal((await carrinho(conv)).itens.find(i => i.produto_id === id).quantidade, 2);
+
+  // remover pelo produto_id
+  const rem = await post('/api/chatbot/carrinho/remover-item', { conversationId: conv, produto_id: id });
+  assert.equal(rem.sucesso, true, JSON.stringify(rem));
+  assert.equal(rem.item_removido, 'TORTA QUATRO LEITES');
+  assert.deepEqual((await carrinho(conv)).itens.map(i => i.nome), ['BEIJINHO']);
+});
+
+teste('Horário: período sai do horário e a entrega aparece como aproximada no resumo do carrinho', async () => {
+  const conv = novaConversa();
+  const semPeriodo = { ...ENCOMENDA, periodo_entrega: undefined, horario_entrega: '14:00', retirada_ou_entrega: 'entrega' };
+  const r = await post('/api/chatbot/carrinho/adicionar-lote', {
+    conversationId: conv, canal: 'Cliente', sourceMessageId: `msg-${++seq}`, requestId: `req-${seq}`,
+    itens: [{ nome: 'beijinho', tamanho: 'P', quantidade: 10 }], ...semPeriodo
+  });
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.equal(r.carrinho.periodo_entrega, 'tarde');
+  assert.equal(r.carrinho.horario_aproximado, true);
+  assert.match(r.carrinho.aviso_horario, /aproximado \(14:00\)/);
+  const c = await carrinho(conv);
+  assert.equal(c.periodo_entrega, 'tarde');
+  assert.equal(c.horario_aproximado, true);
+  const p = await post('/api/chatbot/pedido', { conversationId: conv, cliente: 'Teste Horário', endereco: 'Rua Teste, 1 - Centro' });
+  assert.equal(p.sucesso, true, JSON.stringify(p));
+  assert.equal(p.pedido.periodo_entrega, 'tarde');
+  assert.equal(p.horario_aproximado, true);
+
+  // manhã pelo horário, e retirada sem aviso de aproximado
+  const ret = await validar(novaConversa(), [{ nome: 'beijinho', tamanho: 'P', quantidade: 10 }], { periodo_entrega: undefined, horario_entrega: '10:00' });
+  assert.equal(ret.sucesso, true, JSON.stringify(ret));
+  const conv2 = novaConversa();
+  const r2 = await adicionar(conv2, [{ nome: 'beijinho', tamanho: 'P', quantidade: 10 }], { periodo_entrega: undefined, horario_entrega: '10:00' });
+  assert.equal(r2.carrinho.periodo_entrega, 'manhã');
+  assert.equal(r2.carrinho.horario_aproximado, undefined);
+});
+
 let ok = 0;
 const falhas = [];
 for (const t of testes) {

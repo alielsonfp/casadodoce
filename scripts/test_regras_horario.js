@@ -1,7 +1,7 @@
 // Testes da regra de horário (hoje/amanhã, entrega/retirada, período capitalizado)
 // Uso: npx tsx scripts/test_regras_horario.js
 import assert from 'node:assert';
-import { validarDataHorarioPedido } from '../backend/src/business.ts';
+import { avisoHorarioEntrega, periodoDoHorario, validarDataHorarioPedido } from '../backend/src/business.ts';
 
 const RealDate = Date;
 // fixa "agora" (UTC == São Paulo+3h; obterDataSaoPaulo subtrai 3h do UTC). 2026-09-23 (quarta) 
@@ -51,7 +51,8 @@ comAgora(`${HOJE} 07:00`, () => {
     for (const tipo of ['Retirada', 'Entrega']) {
       assert.equal(v({ data_encomenda: data, retirada_ou_entrega: tipo }).codigo, 'HORARIO_ENTREGA_NECESSARIO');
       assert.equal(v({ data_encomenda: data, retirada_ou_entrega: tipo, periodo_entrega: 'tarde' }).codigo, 'HORARIO_ENTREGA_NECESSARIO');
-      assert.equal(v({ data_encomenda: data, retirada_ou_entrega: tipo, horario_entrega: '15:00' }).codigo, 'HORARIO_ENTREGA_NECESSARIO');
+      // só o horário: o período sai dele (15:00 = tarde)
+      assert.equal(v({ data_encomenda: data, retirada_ou_entrega: tipo, horario_entrega: '15:00' }).valido, true);
       assert.equal(v({ data_encomenda: data, retirada_ou_entrega: tipo, periodo_entrega: 'tarde', horario_entrega: '25:99' }).codigo, 'HORARIO_ENTREGA_NECESSARIO');
     }
   }
@@ -78,10 +79,23 @@ comAgora(`${HOJE} 10:00`, () => {
   assert.equal(base('2026-10-12', 'manha', '10:00').codigo, 'DATA_LOJA_FECHADA');
   assert.equal(base(TERCA, 'noite', '20:00').codigo, 'PERIODO_ENTREGA_INVALIDO');
   assert.equal(base(TERCA, 'Tarde/Noite', '15:00').codigo, 'PERIODO_ENTREGA_INVALIDO');
-  assert.equal(base(TERCA, undefined, '10:00').codigo, 'HORARIO_ENTREGA_NECESSARIO');
+  assert.equal(base(TERCA, undefined, '10:00').valido, true);
+  assert.equal(base(TERCA, '', '14:00').valido, true);
+  assert.equal(base(TERCA, undefined, '06:30').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
   assert.equal(base(TERCA, 'manha', undefined).codigo, 'HORARIO_ENTREGA_NECESSARIO');
   assert.equal(base('2026-09-31', 'manha', '10:00').codigo, 'DATA_INVALIDA');
   assert.equal(base('2026-09-22', 'manha', '10:00').codigo, 'HORARIO_PASSADO');
   assert.equal(base(HOJE, 'tarde', '09:00').codigo, 'HORARIO_PASSADO');
 });
+// período deduzido do horário e aviso de horário aproximado na entrega
+assert.equal(periodoDoHorario('07:00'), 'manhã');
+assert.equal(periodoDoHorario('11:59'), 'manhã');
+assert.equal(periodoDoHorario('12:00'), 'tarde');
+assert.equal(periodoDoHorario('20:15'), 'tarde');
+assert.equal(periodoDoHorario('14h'), '');
+assert.equal(periodoDoHorario(undefined), '');
+assert.equal(avisoHorarioEntrega('Entrega', '14:00').horario_aproximado, true);
+assert.match(avisoHorarioEntrega('entrega', '14:00').aviso_horario, /aproximado \(14:00\)/);
+assert.deepEqual(avisoHorarioEntrega('Retirada', '14:00'), {});
+assert.deepEqual(avisoHorarioEntrega('Entrega', ''), {});
 console.log('OK: regras de horário');

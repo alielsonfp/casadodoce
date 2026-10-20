@@ -105,7 +105,8 @@ const FRASES_SINONIMAS: Array<[RegExp, string]> = [
 ];
 
 export function sanitizarTermoBusca(termo: string): string {
-  let limpo = normalizeText(termo);
+  // "alho-poró" no texto do cliente, "alho poró" no catálogo
+  let limpo = normalizeText(termo).replace(/([a-z0-9])-(?=[a-z0-9])/g, '$1 ');
 
   for (const [frase, valor] of FRASES_SINONIMAS) {
     limpo = limpo.replace(frase, valor);
@@ -962,6 +963,16 @@ export async function listarProdutosPorNomes(db: D1Database, canal: string, nome
     WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND nome_normalizado IN (${nomesNormalizados.map(() => '?').join(', ')})
     ORDER BY id ASC
   `).bind(canal, ...nomesNormalizados).all<Produto>();
+  return results || [];
+}
+
+// Cadastros ativos do canal num catálogo ("Salgados", "Doces"...): opções de uma categoria pedida
+export async function listarProdutosDoCatalogo(db: D1Database, canal: string, catalogo: string): Promise<Produto[]> {
+  const { results } = await db.prepare(`
+    SELECT * FROM produtos
+    WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND LOWER(catalogo) = LOWER(?)
+    ORDER BY classe ASC, nome ASC, id ASC
+  `).bind(canal, catalogo).all<Produto>();
   return results || [];
 }
 
