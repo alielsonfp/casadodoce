@@ -91,7 +91,11 @@ const SYNONYM_MAP: Record<string, string> = {
   'banoffee': 'banoff',
   'banofe': 'banoff',
   'ovomaltine': 'ovo maltine',
-  'estrogonofe': 'strogonoff'
+  'estrogonofe': 'strogonoff',
+  // no catálogo é "MACARRONS" (dois R)
+  'macaron': 'macarrons',
+  'macarons': 'macarrons',
+  'macarron': 'macarrons'
 };
 
 export function sanitizarTermoBusca(termo: string): string {
@@ -915,6 +919,19 @@ export async function buscarCandidatosProduto(
     ORDER BY (CASE WHEN nome_normalizado = ? THEN 0 WHEN instr(nome_normalizado, ?) = 1 THEN 1 ELSE 2 END) ASC, id ASC
     LIMIT 40
   `).bind(...params, termoNorm, termoNorm).all<Produto>();
+  return results || [];
+}
+
+// Cadastros ativos do canal cujo nome tem QUALQUER uma das palavras (para
+// sugerir parecidos quando a busca por todas as palavras não acha nada)
+export async function buscarProdutosPorAlgumaPalavra(db: D1Database, palavras: string[], canal: string): Promise<Produto[]> {
+  if (palavras.length === 0) return [];
+  const variantes = Array.from(new Set(palavras.flatMap(gerarVariantesToken)));
+  const { results } = await db.prepare(`
+    SELECT * FROM produtos
+    WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND (${variantes.map(() => `${COLUNAS_NOME} LIKE ?`).join(' OR ')})
+    LIMIT 300
+  `).bind(canal, ...variantes.map(v => `%${v}%`)).all<Produto>();
   return results || [];
 }
 

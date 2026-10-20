@@ -328,11 +328,13 @@ Fluxo recomendado para o Worker: valida a lista inteira e só então grava. A AP
 * **Obrigatórios**: `conversationId` e `canal` (`Cliente` ou `Revenda`) nos dois; em `adicionar-lote` também `sourceMessageId` (ou `sourceMessageIds`, lista com os IDs das mensagens humanas do lote, a ordem não importa) e `requestId`.
 * **Idempotência**: a mesma `conversationId` + `sourceMessageId` devolve o resultado anterior com `"duplicado": true`, sem gravar de novo. Mensagens diferentes do cliente são operações diferentes.
 * **Preço**: sempre do catálogo. `preco`, `preco_numerico` e `subtotal` enviados pelo bot são ignorados.
-* **Itens**: `nome` (ou `produto_id`), `tamanho` (só `P`/`M`/`G`), `variacao` (opção quando não é tamanho, ex.: `"6"` para Caixa com 6 doces), `quantidade`, `unidade` (`unidade` ou `kg`; `g` é convertido), `observacao`.
+* **Itens**: `nome` (ou `produto_id`), `tamanho` (só `P`/`M`/`G`; `mini`/`pequeno` = P, `médio` = M, `grande` = G), `variacao` (opção quando não é tamanho, ex.: `"6"` para Caixa com 6 doces), `quantidade`, `unidade` (`unidade` ou `kg`; `g` é convertido), `observacao`.
 * **Peso**: produto vendido por kg exige `unidade: "kg"` e a quantidade em kg. "1 bolo de laranja de 2 kg" = `{"nome": "BOLO DE LARANJA", "quantidade": 2, "unidade": "kg"}`. Peso nunca vai em `tamanho` nem só na observação.
 * **`produto_id`**: aceito, mas precisa corresponder ao nome, canal e tamanho pedidos (`PRODUTO_DIVERGENTE`).
 * **Sem lactose / sem trigo**: a versão com restrição só é escolhida quando o `nome` ou a `variacao` falam nisso. `{"nome": "MINI QUICHE", "variacao": "Frango"}` = `MINI QUICHES (Frango)` (tradicional). Se só existe a versão com restrição, ela vale.
 * **Nome do catálogo**: `nome` + `variacao` no formato do cadastro (`"QUICHES"` + `"Frango"` = `QUICHES (Frango)`) ou o nome completo (`"QUICHES (Frango)"`) resolvem direto. Cadastros cujo nome só difere no plural (`QUICHES (Frango)` a unidade x `QUICHE (Frango)` por kg) viram `VARIACAO_OBRIGATORIA` com preço e unidade no rótulo.
+* **Nome com descritores**: se o nome inteiro não acha nada, a API tenta uma vez só o núcleo, sem palavras como doce/docinho, tamanho, sabor(es) variados/sortidos, unidade(s)/und, kg e números; mini/pequeno/médio/grande viram o tamanho. `"Doce (Tamanho Mini): Prestigio Branco"` = `PRESTÍGIO BRANCO` P. `Macaron`/`Macarons` = `MACARRONS`.
+* **Não encontrado com parecidos**: sem resultado nem pelo núcleo, `PRODUTO_NAO_ENCONTRADO` traz em `opcoes`/`opcoes_detalhe` os produtos com mais palavras em comum com `nome` + `variacao` (mín. 2), e `termos_buscados`. A API **não escolhe** por eles: `"Bolo para corte"` + `"Quatro Leites e Morango"` sugere `TORTA DE QUATRO LEITES COM MORANGO`, e o agente confirma com o cliente e reenvia com o `produto_id`.
 * **Dados da encomenda** (`data_encomenda`, `retirada_ou_entrega`, `loja`, `periodo_entrega`, `horario_entrega`): validados quando enviados e gravados nos campos do carrinho. O fechamento usa esses valores quando a chamada não os repete.
 
 ##### 💻 cURL:
@@ -405,7 +407,7 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
 | `PESO_OBRIGATORIO` | `peso` | Produto por kg sem `quantidade` + `unidade: "kg"`. Nunca assume 1 kg. |
 | `UNIDADE_INVALIDA` | `unidade` | Unidade desconhecida, ou kg em produto vendido por unidade. |
 | `QUANTIDADE_OBRIGATORIA` / `QUANTIDADE_INVALIDA` | `quantidade` | Quantidade ausente (no lote), zero, negativa ou fracionada em produto por unidade. |
-| `PRODUTO_NAO_ENCONTRADO` | `produto` | Nome sem correspondência no catálogo do canal. Nunca cria item com preço zero. |
+| `PRODUTO_NAO_ENCONTRADO` | `produto` | Nome sem correspondência no catálogo do canal (nem pelo núcleo). Pode trazer produtos parecidos em `opcoes`/`opcoes_detalhe` para confirmar com o cliente; nunca cria item com preço zero nem escolhe sozinho. |
 | `PRODUTO_DIVERGENTE` | `produto_id` / `canal` / `tamanho` | `produto_id` não corresponde ao nome, canal ou tamanho pedidos. |
 | `PRECO_INDISPONIVEL` | `preco` | Produto sem preço que não está marcado como sob consulta. |
 | `DATA_*`, `PERIODO_*`, `HORARIO_*`, `PEDIDO_*` | `data_encomenda` / `periodo_entrega` / `horario_entrega` | Mesmas regras do fechamento. |

@@ -332,6 +332,52 @@ teste('19. Mini quiche: sem "sem lactose" é a tradicional; plural e nome exato 
   assert.deepEqual(q.opcoes, ['QUICHES (Frango) - R$ 10,00 a unidade', 'QUICHE (Frango) - R$ 75,00/kg']);
 });
 
+// --- conversa cmuzxjlb70datveqo90jpbq05 (20/10/2026): descritores, "mini", macarrons e bolo para corte ---
+
+teste('Núcleo: "Doce mini prestigio branco/ao leite" -> PRESTÍGIO P; tamanho "Mini" = P', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'Doce mini prestigio branco', quantidade: 100 },
+    { nome: 'Doce (Tamanho Mini): Prestigio ao Leite', quantidade: 100 },
+    { nome: 'Prestigio Branco', tamanho: 'Mini', quantidade: 150 }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.deepEqual(r.itens.map(i => [i.produto_id, i.tamanho, i.quantidade]), [[48, 'P', 100], [50, 'P', 100], [48, 'P', 150]]);
+});
+
+teste('Macaron/Macarons/"Macarrons sabores variados" -> MACARRONS (411), também na busca', async () => {
+  for (const nome of ['Macaron', 'macarons', 'Macarrons sabores variados']) {
+    const r = await validar(novaConversa(), [{ nome, quantidade: 40 }]);
+    assert.equal(r.sucesso, true, `${nome}: ${JSON.stringify(r)}`);
+    assert.equal(r.itens[0].produto_id, 411);
+  }
+  const busca = await post('/api/chatbot/buscar-produtos', { q: 'macaron', canal: 'Cliente' });
+  assert.ok(busca.produtos.some(p => p.id === 411), JSON.stringify(busca));
+});
+
+teste('Bolo para corte + sabor: não adiciona, sugere a torta com produto_id; lote inteiro fica de fora', async () => {
+  const conv = novaConversa();
+  const r = await adicionar(conv, [
+    { nome: 'Prestigio Branco', tamanho: 'Mini', quantidade: 100 },
+    { nome: 'Bolo para corte', variacao: 'Quatro Leites e Morango', quantidade: 12, unidade: 'kg' }
+  ]);
+  assert.equal(r.codigo, 'ITENS_PENDENTES', JSON.stringify(r));
+  const p = pendencia(r);
+  assert.equal(p.indice, 1);
+  assert.equal(p.codigo, 'PRODUTO_NAO_ENCONTRADO');
+  assert.deepEqual(p.opcoes_detalhe.map(o => o.produto_id), [220]);
+  assert.equal((await carrinho(conv)).itens.length, 0);
+  // escolhido pelo cliente: vai com o produto_id
+  const ok = await validar(novaConversa(), [{ produto_id: 220, quantidade: 12, unidade: 'kg' }]);
+  assert.equal(ok.sucesso, true, JSON.stringify(ok));
+});
+
+teste('Inexistente continua PRODUTO_NAO_ENCONTRADO sem sugestão inventada', async () => {
+  const p = pendencia(await validar(novaConversa(), [{ nome: 'produto que nao existe xyz', quantidade: 1 }]));
+  assert.equal(p.codigo, 'PRODUTO_NAO_ENCONTRADO');
+  assert.equal(p.opcoes, undefined);
+  assert.ok(Array.isArray(p.termos_buscados));
+});
+
 let ok = 0;
 const falhas = [];
 for (const t of testes) {

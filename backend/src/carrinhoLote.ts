@@ -14,6 +14,7 @@ import {
   STOP_WORDS,
   buscarCandidatosProduto,
   buscarProdutoPorId,
+  buscarProdutosPorAlgumaPalavra,
   listarProdutosComGrupo,
   listarProdutosPorNomes,
   sanitizarTermoBusca,
@@ -40,6 +41,7 @@ export interface Pendencia {
   codigo: string;
   opcoes?: string[];
   opcoes_detalhe?: OpcaoProduto[];
+  termos_buscados?: string[];
   mensagem: string;
   atendimento_humano?: boolean;
 }
@@ -74,7 +76,7 @@ export function normalizarCanal(valor: any): Canal | null {
 export function normalizarTamanho(valor: any): string | null {
   const v = normalizeText(String(valor || ''));
   if (!v) return '';
-  if (v === 'p' || v === 'pequeno' || v === 'pequena') return 'P';
+  if (v === 'p' || v === 'pequeno' || v === 'pequena' || v === 'mini') return 'P';
   if (v === 'm' || v === 'medio' || v === 'media') return 'M';
   if (v === 'g' || v === 'grande') return 'G';
   return null;
@@ -88,6 +90,38 @@ export function normalizarUnidade(valor: any): 'kg' | 'g' | 'unidade' | '' | nul
   if (['g', 'gr', 'grs', 'grama', 'gramas'].includes(v)) return 'g';
   if (['un', 'und', 'unid', 'unidade', 'unidades', 'u'].includes(v)) return 'unidade';
   return null;
+}
+
+// Palavras que descrevem o pedido mas não fazem parte do nome no catálogo:
+// "Doce (Tamanho Mini): Prestigio Branco", "Macarrons sabores variados".
+// Só são retiradas quando o nome inteiro não acha nada (ver resolverPeloNucleo).
+const DESCRITORES = new Set([
+  'doce', 'doces', 'docinho', 'docinhos', 'tamanho', 'tamanhos', 'sabor', 'sabores',
+  'variado', 'variados', 'variada', 'variadas', 'sortido', 'sortidos', 'sortida', 'sortidas',
+  'unidade', 'unidades', 'un', 'und', 'unid', 'kg', 'kgs', 'quilo', 'quilos', 'kilo', 'kilos'
+]);
+const TAMANHO_DESCRITOR: Record<string, string> = {
+  mini: 'P', pequeno: 'P', pequena: 'P', pequenos: 'P', pequenas: 'P',
+  medio: 'M', media: 'M', medios: 'M', medias: 'M',
+  grande: 'G', grandes: 'G'
+};
+
+// Nome sem descritores e números; o tamanho escrito no texto vira tamanho
+export function nucleoDoNome(nome: string): { nome: string; tamanho: string; alterado: boolean } {
+  const tokens = normalizeText(nome).replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+  const tamanhos = new Set<string>();
+  const mantidos = tokens.filter(t => {
+    if (TAMANHO_DESCRITOR[t]) {
+      tamanhos.add(TAMANHO_DESCRITOR[t]);
+      return false;
+    }
+    return !DESCRITORES.has(t) && !/^\d+$/.test(t);
+  });
+  return {
+    nome: mantidos.join(' '),
+    tamanho: tamanhos.size === 1 ? Array.from(tamanhos)[0] : '',
+    alterado: mantidos.length < tokens.length
+  };
 }
 
 // Forma comparável de um nome: sem acento, pontuação, stop words e plural.
@@ -368,6 +402,27 @@ function preferirSemRestricao(candidatos: Produto[], pedido: string): Produto[] 
   return tradicionais.length ? tradicionais : candidatos;
 }
 
+// Último recurso: produtos que têm a maior parte das palavras pedidas (nome +
+// variação, ex.: "bolo para corte" + "quatro leites e morango"). Só sugere,
+// nunca escolhe: "bolo" e "torta" podem ser produtos diferentes.
+const NUMERO_POR_EXTENSO: Record<string, string> = { '2': 'dois', '4': 'quatro' };
+const tokensComparaveis = (texto: string) =>
+  chaveNome(texto).split(' ').filter(t => t && !DESCRITORES.has(t)).map(t => NUMERO_POR_EXTENSO[t] || t);
+
+async function sugerirParecidos(db: D1Database, canal: Canal, texto: string): Promise<Produto[]> {
+  const pedidos = unicos(tokensComparaveis(texto));
+  if (pedidos.length < 2) return [];
+  const pontos = (p: Produto) => {
+    const doProduto = new Set(tokensComparaveis(p.nome));
+    return pedidos.filter(t => doProduto.has(t)).length;
+  };
+  const candidatos = (await buscarProdutosPorAlgumaPalavra(db, pedidos, canal)).map(p => ({ p, n: pontos(p) }));
+  const melhor = Math.max(0, ...candidatos.map(c => c.n));
+  if (melhor < 2) return [];
+  const escolhidos = candidatos.filter(c => c.n === melhor).map(c => c.p);
+  return preferirSemRestricao(escolhidos, texto).slice(0, 5);
+}
+
 function naoEncontrado(nome: string): Resolucao {
   return {
     ok: false,
@@ -553,6 +608,46 @@ function semPrecoDefinido(p: Produto): boolean {
   return classificarPreco(p) === 'sob_consulta' || p.sob_consulta === 1;
 }
 
+// Segunda tentativa quando o nome inteiro não achou nada: busca só o núcleo
+// ("Doce mini prestigio branco" -> "prestigio branco", tamanho P). Sem
+// resultado, devolve PRODUTO_NAO_ENCONTRADO com parecidos para confirmar.
+async function resolverPeloNucleo(
+  db: D1Database,
+  canal: Canal,
+  nome: string,
+  tamanho: string,
+  variacao: string,
+  ctx: ContextoCatalogo
+): Promise<Resolucao> {
+  const nucleo = nucleoDoNome(nome);
+  const termos = [nome];
+  if (nucleo.alterado && nucleo.nome) {
+    termos.push(nucleo.nome);
+    const tamanhoTexto = tamanho ? '' : nucleo.tamanho;
+    let r = await resolverProduto(db, canal, { nome: nucleo.nome, tamanho: tamanho || tamanhoTexto, variacao }, ctx);
+    // tamanho deduzido do texto ("mini") que o produto não tem: tenta sem ele
+    if (!r.ok && tamanhoTexto && r.pendencia.campo === 'tamanho') {
+      r = await resolverProduto(db, canal, { nome: nucleo.nome, tamanho: '', variacao }, ctx);
+    }
+    if (r.ok || r.pendencia.codigo !== 'PRODUTO_NAO_ENCONTRADO') return r;
+  }
+
+  const parecidos = await sugerirParecidos(db, canal, `${nome} ${variacao}`);
+  const base = naoEncontrado(nome) as { ok: false; pendencia: PendenciaItem };
+  if (!parecidos.length) return { ok: false, pendencia: { ...base.pendencia, termos_buscados: termos } };
+  const rotulos = new Map(parecidos.map(p => [p.id, `${p.nome}${p.tamanho ? ` (${p.tamanho})` : ''}`]));
+  return {
+    ok: false,
+    pendencia: {
+      ...base.pendencia,
+      termos_buscados: termos,
+      opcoes: parecidos.map(p => rotulos.get(p.id)!),
+      opcoes_detalhe: opcoesDetalhe(parecidos, rotulos),
+      mensagem: `"${nome}" não foi encontrado no catálogo. Produtos parecidos: ${listaOu(parecidos.map(p => rotulos.get(p.id)!))}. Confirme com o cliente antes de adicionar (envie o produto_id escolhido).`
+    }
+  };
+}
+
 // Resolve produto + quantidade e monta o item. Falha = pendência (nada gravado).
 export async function resolverItem(
   db: D1Database,
@@ -580,12 +675,16 @@ export async function resolverItem(
   }
 
   const produtoId = entrada.produto_id ? parseInt(String(entrada.produto_id), 10) : null;
-  const resolucao = await resolverProduto(db, canal, {
+  const variacao = String(entrada.variacao || '').trim();
+  let resolucao = await resolverProduto(db, canal, {
     nome,
     produto_id: produtoId && !isNaN(produtoId) ? produtoId : null,
     tamanho,
-    variacao: String(entrada.variacao || '').trim()
+    variacao
   }, ctx);
+  if (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' && !produtoId && nome) {
+    resolucao = await resolverPeloNucleo(db, canal, nome, tamanho, variacao, ctx);
+  }
   if (!resolucao.ok) return resolucao;
   const p = resolucao.produto;
 
