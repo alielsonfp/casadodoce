@@ -1,0 +1,2176 @@
+// Casa do Doce: Worker de pedidos (v3.7, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
+// Gerado a partir de src/ do projeto casa-do-doce-worker. Não precisa de nodejs_compat.
+// v3.7 (20/10/2026): alteração de item do carrinho (produto_id + modo_atualizacao "substituir"),
+// CATEGORIA_INCOMPLETA respondida troca o item genérico, confirmação com o nome do catálogo.
+//
+// Bindings obrigatórios (Settings > Bindings):
+//   WORKER_DB       D1 database (rodar antes o SQL de criação das tabelas no console do D1)
+//   QUEUE_BINDING   Queue (producer)
+//   SISTEMA_SERVICE Service binding para o Worker do Sistema (opcional)
+// Variáveis e segredos (Settings > Variables and Secrets):
+//   Segredos: CHATVOLT_TOKEN, WEBHOOK_SECRET, SISTEMA_API_TOKEN (opcional)
+//   Texto:    SISTEMA_API_URL. AGENT_ID é opcional (padrão: cmtczqrf702v48nn32iqklka1).
+//             LOG_DETALHADO=1 liga os logs completos (payloads) para depurar.
+// O Worker também precisa estar como consumer da fila (Queues > fila > Consumers).
+//
+// Diagnóstico: GET /diagnostico?conversationId=ID&segredo=WEBHOOK_SECRET
+
+// src/config.ts
+var DEFAULT_AGENT_ID = "cmtczqrf702v48nn32iqklka1";
+var DEFAULT_SISTEMA_API_URL = "https://casadodoce-sistema.anderson-9d7.workers.dev";
+function numero(valor, padrao) {
+  if (valor === void 0 || valor.trim() === "") return padrao;
+  const n = Number(valor);
+  return Number.isFinite(n) && n >= 0 ? n : padrao;
+}
+function limparUrl(url) {
+  if (!url) return null;
+  const t = url.trim();
+  if (!t || t.includes("script.google.com")) return null;
+  return t.replace(/\/+$/, "");
+}
+function getSistemaApiUrl(env) {
+  return limparUrl(env.SISTEMA_API_URL) ?? limparUrl(env.CASA_DO_DOCE_API_URL) ?? limparUrl(env.GAS_API_URL) ?? DEFAULT_SISTEMA_API_URL;
+}
+function lerConfig(env) {
+  const lockTtlSegundos = numero(env.LOCK_TTL_SECONDS, 120);
+  return {
+    agentId: (env.AGENT_ID || "").trim() || DEFAULT_AGENT_ID,
+    sistemaApiUrl: getSistemaApiUrl(env),
+    varCanal: (env.VAR_CANAL || "canal").trim(),
+    debounceSegundos: numero(env.DEBOUNCE_SECONDS, 3),
+    maxTentativas: Math.max(1, numero(env.MAX_TENTATIVAS, 3)),
+    lockTtlMs: lockTtlSegundos * 1e3,
+    lockRetrySegundos: 10,
+    // Se um job ficar marcado como pendente além disso, o producer volta a enfileirar
+    jobExpiraMs: Math.max(180, lockTtlSegundos) * 1e3,
+    pendenciaTtlMs: numero(env.PENDENCIA_TTL_HORAS, 24) * 3600 * 1e3,
+    // Sem marcador (primeira execução): só a última mensagem humana e as que vieram
+    // logo antes dela, sem resposta no meio, dentro desta janela. 0 = só a última.
+    primeiraExecucaoJanelaMs: numero(env.PRIMEIRA_EXECUCAO_JANELA_SEGUNDOS, 60) * 1e3,
+    primeiraExecucaoMaxMensagens: 5,
+    historicoContexto: numero(env.HISTORICO_CONTEXTO, 6),
+    quantidadeMensagens: 20,
+    fusoHorario: (env.FUSO_HORARIO || "America/Sao_Paulo").trim(),
+    timeoutChatvoltMs: numero(env.TIMEOUT_CHATVOLT_MS, 15e3),
+    timeoutAgenteMs: numero(env.TIMEOUT_AGENTE_MS, 6e4),
+    timeoutSistemaMs: numero(env.TIMEOUT_SISTEMA_MS, 2e4)
+  };
+}
+
+// src/utils/log.ts
+var LOG = { detalhado: false };
+function configurarLog(env) {
+  LOG.detalhado = ["1", "true", "sim"].includes(String(env.LOG_DETALHADO ?? "").trim().toLowerCase());
+}
+var CHAVES_SENSIVEIS = /* @__PURE__ */ new Set(["telefone", "endereco", "nome", "cliente", "email", "cpf", "cnpj", "documento"]);
+function mascararValor(chave, valor) {
+  if (valor === null || valor === void 0 || valor === "") return valor;
+  const s = String(valor);
+  if (chave === "telefone") {
+    const digitos = s.replace(/\D/g, "");
+    return digitos.length > 4 ? `***${digitos.slice(-4)}` : "***";
+  }
+  if (chave === "nome" || chave === "cliente") return `${s.trim().charAt(0)}***`;
+  return "***";
+}
+function mascarar(obj) {
+  if (Array.isArray(obj)) return obj.map((x) => mascarar(x));
+  if (!obj || typeof obj !== "object") return obj;
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (CHAVES_SENSIVEIS.has(k) && !(k === "nome" && "quantidade" in obj)) {
+      out[k] = typeof v === "object" && v !== null ? mascarar(v) : mascararValor(k, v);
+    } else if (k === "dados_cliente" && v && typeof v === "object") {
+      out[k] = Object.fromEntries(Object.entries(v).map(([ck, cv]) => [ck, mascararValor(ck, cv)]));
+    } else {
+      out[k] = mascarar(v);
+    }
+  }
+  return out;
+}
+function mascararTexto(texto2) {
+  return texto2.replace(/\+?\d[\d\s().-]{7,}\d/g, (m) => {
+    const d = m.replace(/\D/g, "");
+    return d.length >= 8 ? `***${d.slice(-4)}` : m;
+  }).replace(/"(telefone|endereco|cliente)"\s*:\s*"[^"]*"/gi, '"$1":"***"');
+}
+function jsonMascarado(obj) {
+  try {
+    return JSON.stringify(mascarar(obj));
+  } catch {
+    return "[n\xE3o serializ\xE1vel]";
+  }
+}
+
+// src/utils/http.ts
+var ErroTecnico = class extends Error {
+  constructor(message, retentavel, origem, status) {
+    super(message);
+    this.retentavel = retentavel;
+    this.origem = origem;
+    this.status = status;
+    this.name = "ErroTecnico";
+  }
+};
+function statusRetentavel(status) {
+  return status >= 500 || status === 408 || status === 425 || status === 429;
+}
+async function requisitar(url, init, opcoes) {
+  const signal = AbortSignal.timeout(opcoes.timeoutMs);
+  try {
+    if (opcoes.fetcher && typeof opcoes.fetcher.fetch === "function") {
+      return await opcoes.fetcher.fetch(url, { ...init, signal });
+    }
+    return await fetch(url, { ...init, signal });
+  } catch (err) {
+    const e = err;
+    const timeout = e?.name === "TimeoutError" || e?.name === "AbortError";
+    throw new ErroTecnico(
+      `[${opcoes.origem}] ${timeout ? `timeout ap\xF3s ${opcoes.timeoutMs}ms` : "falha de rede"} em ${url}: ${e?.message ?? String(err)}`,
+      true,
+      opcoes.origem
+    );
+  }
+}
+async function lerJson(resp) {
+  const texto2 = await resp.text().catch(() => "");
+  if (!texto2) return { json: null, texto: "" };
+  try {
+    return { json: JSON.parse(texto2), texto: texto2 };
+  } catch {
+    return { json: null, texto: texto2 };
+  }
+}
+function normalizarErro(err) {
+  if (err instanceof ErroTecnico) return err;
+  const e = err;
+  return new ErroTecnico(`[interno] ${e?.message ?? String(err)}`, true, "interno");
+}
+function descreverErro(err) {
+  const e = err;
+  return mascararTexto(e?.stack || e?.message || String(err));
+}
+
+// src/services/chatvolt.ts
+var BASE_URL = "https://api.chatvolt.ai";
+var ORIGEM = "Chatvolt";
+function cabecalhos(token, comCorpo = false) {
+  const h = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+  if (comCorpo) h["Content-Type"] = "application/json";
+  return h;
+}
+async function verificar(resp, acao) {
+  const { json: json2, texto: texto2 } = await lerJson(resp);
+  if (!resp.ok) {
+    throw new ErroTecnico(
+      `[${ORIGEM}] HTTP ${resp.status} ao ${acao}: ${mascararTexto(texto2.slice(0, 500))}`,
+      statusRetentavel(resp.status),
+      ORIGEM,
+      resp.status
+    );
+  }
+  return json2;
+}
+function normalizarData(v) {
+  if (!v) return null;
+  const t = Date.parse(String(v));
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+function normalizarMensagem(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = raw.id ?? raw._id;
+  if (id === void 0 || id === null || id === "") return null;
+  const from = String(raw.from ?? (raw.role === "user" ? "human" : raw.role ?? "")).toLowerCase();
+  const text = String(raw.text ?? raw.content ?? raw.message ?? "");
+  return { id: String(id), from, createdAt: normalizarData(raw.createdAt ?? raw.created_at), text };
+}
+async function getConversationVariables(conversationId, token, timeoutMs) {
+  const url = `${BASE_URL}/variables/${encodeURIComponent(conversationId)}`;
+  const resp = await requisitar(url, { method: "GET", headers: cabecalhos(token) }, { timeoutMs, origem: ORIGEM });
+  const data = await verificar(resp, "buscar vari\xE1veis");
+  const mapa = /* @__PURE__ */ new Map();
+  const lista = Array.isArray(data) ? data : Array.isArray(data?.variables) ? data.variables : [];
+  for (const v of lista) {
+    if (v?.varName !== void 0 && v?.varValue !== void 0 && v?.varValue !== null) {
+      mapa.set(String(v.varName), String(v.varValue));
+    }
+  }
+  return mapa;
+}
+async function setConversationVariable(conversationId, varName, varValue, token, timeoutMs) {
+  const url = `${BASE_URL}/variables`;
+  const resp = await requisitar(
+    url,
+    { method: "POST", headers: cabecalhos(token, true), body: JSON.stringify({ conversationId, varName, varValue }) },
+    { timeoutMs, origem: ORIGEM }
+  );
+  await verificar(resp, "gravar vari\xE1vel");
+}
+async function getRecentMessages(conversationId, count, token, timeoutMs) {
+  const url = `${BASE_URL}/conversation/${encodeURIComponent(conversationId)}/messages/${count}`;
+  const resp = await requisitar(url, { method: "GET", headers: cabecalhos(token) }, { timeoutMs, origem: ORIGEM });
+  const data = await verificar(resp, "buscar hist\xF3rico");
+  const lista = Array.isArray(data) ? data : Array.isArray(data?.messages) ? data.messages : [];
+  return lista.map(normalizarMensagem).filter((m) => m !== null);
+}
+async function queryAgent(agentId, query, token, timeoutMs) {
+  const url = `${BASE_URL}/agents/${encodeURIComponent(agentId)}/query`;
+  const resp = await requisitar(
+    url,
+    { method: "POST", headers: cabecalhos(token, true), body: JSON.stringify({ query }) },
+    { timeoutMs, origem: ORIGEM }
+  );
+  const data = await verificar(resp, "consultar agente");
+  if (!data || typeof data.answer !== "string") {
+    throw new ErroTecnico(`[${ORIGEM}] resposta da query sem campo 'answer'`, true, ORIGEM);
+  }
+  return data.answer;
+}
+async function sendConversationMessage(conversationId, message, token, timeoutMs) {
+  const url = `${BASE_URL}/conversation/message/conversationId/${encodeURIComponent(conversationId)}`;
+  console.log(`[Chatvolt] enviando mensagem para ${conversationId} (${message.length} caracteres)`);
+  const resp = await requisitar(
+    url,
+    { method: "POST", headers: cabecalhos(token, true), body: JSON.stringify({ message }) },
+    { timeoutMs, origem: ORIGEM }
+  );
+  await verificar(resp, "enviar mensagem");
+}
+
+// src/services/estado.ts
+function json(v, padrao) {
+  if (v === null || v === void 0 || v === "") return padrao;
+  try {
+    return JSON.parse(String(v));
+  } catch {
+    return padrao;
+  }
+}
+async function adquirirLock(db, conversationId, owner, ttlMs) {
+  const agora = Date.now();
+  const r = await db.prepare(
+    `INSERT INTO locks (conversation_id, owner, expires_at, criado_em) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(conversation_id) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at, criado_em = excluded.criado_em
+       WHERE locks.expires_at < ?4`
+  ).bind(conversationId, owner, agora + ttlMs, agora).run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+async function renovarLock(db, conversationId, owner, ttlMs) {
+  await db.prepare(`UPDATE locks SET expires_at = ?3 WHERE conversation_id = ?1 AND owner = ?2`).bind(conversationId, owner, Date.now() + ttlMs).run();
+}
+async function liberarLock(db, conversationId, owner) {
+  await db.prepare(`DELETE FROM locks WHERE conversation_id = ?1 AND owner = ?2`).bind(conversationId, owner).run();
+}
+async function marcarJobEnfileirado(db, conversationId, processingId, expiraMs) {
+  const agora = Date.now();
+  const r = await db.prepare(
+    `INSERT INTO estado_conversas (conversation_id, job_pendente, job_processing_id, job_enfileirado_em, criado_em, atualizado_em)
+       VALUES (?1, 1, ?2, ?3, ?3, ?3)
+       ON CONFLICT(conversation_id) DO UPDATE SET
+         job_pendente = 1, job_processing_id = excluded.job_processing_id,
+         job_enfileirado_em = excluded.job_enfileirado_em, atualizado_em = excluded.atualizado_em
+       WHERE estado_conversas.job_pendente = 0 OR estado_conversas.job_enfileirado_em IS NULL OR estado_conversas.job_enfileirado_em < ?4`
+  ).bind(conversationId, processingId, agora, agora - expiraMs).run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+async function reverterJob(db, conversationId, processingId) {
+  await db.prepare(`UPDATE estado_conversas SET job_pendente = 0 WHERE conversation_id = ?1 AND job_processing_id = ?2`).bind(conversationId, processingId).run();
+}
+async function desmarcarJob(db, conversationId) {
+  await db.prepare(`UPDATE estado_conversas SET job_pendente = 0, atualizado_em = ?2 WHERE conversation_id = ?1`).bind(conversationId, Date.now()).run();
+}
+async function carregarEstado(db, conversationId) {
+  const row = await db.prepare(`SELECT * FROM estado_conversas WHERE conversation_id = ?1`).bind(conversationId).first();
+  return {
+    conversation_id: conversationId,
+    canal: row?.canal ?? null,
+    canal_origem: row?.canal_origem ?? null,
+    dados_cliente: json(row?.dados_cliente, {}),
+    dados_pedido: json(row?.dados_pedido, {}),
+    ultimo_message_id: row?.ultimo_message_id ?? null,
+    ultimo_processado_em: row?.ultimo_processado_em ?? null
+  };
+}
+async function salvarEstado(db, e) {
+  const agora = Date.now();
+  await db.prepare(
+    `INSERT INTO estado_conversas (conversation_id, canal, canal_origem, dados_cliente, dados_pedido, criado_em, atualizado_em)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+       ON CONFLICT(conversation_id) DO UPDATE SET
+         canal = excluded.canal, canal_origem = excluded.canal_origem,
+         dados_cliente = excluded.dados_cliente, dados_pedido = excluded.dados_pedido,
+         atualizado_em = excluded.atualizado_em`
+  ).bind(e.conversation_id, e.canal, e.canal_origem, JSON.stringify(e.dados_cliente), JSON.stringify(e.dados_pedido), agora).run();
+}
+async function idsProcessados(db, conversationId, ids) {
+  if (!ids.length) return /* @__PURE__ */ new Set();
+  const marcadores = ids.map((_, i) => `?${i + 2}`).join(", ");
+  const r = await db.prepare(`SELECT message_id FROM mensagens_processadas WHERE conversation_id = ?1 AND message_id IN (${marcadores})`).bind(conversationId, ...ids).all();
+  return new Set((r.results ?? []).map((x) => x.message_id));
+}
+function comandosConsumirMensagens(db, proc) {
+  const agora = Date.now();
+  const cmds = proc.source_mensagens.map(
+    (m) => db.prepare(
+      `INSERT OR IGNORE INTO mensagens_processadas (conversation_id, message_id, request_id, processado_em) VALUES (?1, ?2, ?3, ?4)`
+    ).bind(proc.conversation_id, m.id, proc.request_id, agora)
+  );
+  const ultima = proc.source_mensagens[proc.source_mensagens.length - 1];
+  const maiorData = proc.source_mensagens.map((m) => m.createdAt).filter((d) => !!d).sort().pop() ?? null;
+  if (ultima) {
+    cmds.push(
+      db.prepare(
+        `INSERT INTO estado_conversas (conversation_id, ultimo_message_id, ultimo_processado_em, criado_em, atualizado_em)
+           VALUES (?1, ?2, ?3, ?4, ?4)
+           ON CONFLICT(conversation_id) DO UPDATE SET
+             ultimo_message_id = excluded.ultimo_message_id,
+             ultimo_processado_em = COALESCE(excluded.ultimo_processado_em, estado_conversas.ultimo_processado_em),
+             atualizado_em = excluded.atualizado_em
+           WHERE estado_conversas.ultimo_processado_em IS NULL
+              OR excluded.ultimo_processado_em IS NULL
+              OR excluded.ultimo_processado_em >= estado_conversas.ultimo_processado_em`
+      ).bind(proc.conversation_id, ultima.id, maiorData, agora)
+    );
+  }
+  return cmds;
+}
+function linhaParaProcessamento(r) {
+  return {
+    request_id: String(r.request_id),
+    conversation_id: String(r.conversation_id),
+    processing_id: r.processing_id ?? null,
+    source_message_ids: json(r.source_message_ids, []),
+    source_mensagens: json(r.source_mensagens, []),
+    contexto: json(r.contexto, []),
+    texto_hash: String(r.texto_hash),
+    status: r.status,
+    etapa: r.etapa,
+    resposta_agente: json(r.resposta_agente, null),
+    plano: json(r.plano, null),
+    validacao: json(r.validacao, null),
+    carrinho: json(r.carrinho, null),
+    pedido: json(r.pedido, null),
+    mensagem_cliente: r.mensagem_cliente ?? null,
+    mensagem_enviada_em: r.mensagem_enviada_em ?? null,
+    tentativas: Number(r.tentativas ?? 0),
+    ultimo_erro: r.ultimo_erro ?? null,
+    criado_em: Number(r.criado_em),
+    atualizado_em: Number(r.atualizado_em)
+  };
+}
+async function buscarProcessamento(db, requestId) {
+  const r = await db.prepare(`SELECT * FROM processamentos WHERE request_id = ?1`).bind(requestId).first();
+  return r ? linhaParaProcessamento(r) : null;
+}
+async function buscarProcessamentoAberto(db, conversationId) {
+  const r = await db.prepare(
+    `SELECT * FROM processamentos WHERE conversation_id = ?1 AND status = 'EM_ANDAMENTO' ORDER BY criado_em ASC LIMIT 1`
+  ).bind(conversationId).first();
+  return r ? linhaParaProcessamento(r) : null;
+}
+async function criarProcessamento(db, n) {
+  const agora = Date.now();
+  await db.prepare(
+    `INSERT OR IGNORE INTO processamentos
+       (request_id, conversation_id, processing_id, source_message_ids, source_mensagens, contexto, texto_hash, status, etapa, tentativas, criado_em, atualizado_em)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'EM_ANDAMENTO', 'INICIADO', 0, ?8, ?8)`
+  ).bind(
+    n.request_id,
+    n.conversation_id,
+    n.processing_id,
+    JSON.stringify(n.source_mensagens.map((m) => m.id)),
+    JSON.stringify(n.source_mensagens),
+    JSON.stringify(n.contexto),
+    n.texto_hash,
+    agora
+  ).run();
+  const p = await buscarProcessamento(db, n.request_id);
+  if (!p) throw new Error(`processamento ${n.request_id} n\xE3o encontrado ap\xF3s cria\xE7\xE3o`);
+  return p;
+}
+var CAMPOS_JSON = /* @__PURE__ */ new Set(["resposta_agente", "plano", "validacao", "carrinho", "pedido"]);
+function comandoAtualizarProcessamento(db, requestId, campos) {
+  const entradas = Object.entries(campos).filter(([, v]) => v !== void 0);
+  const sets = entradas.map(([k], i) => `${k} = ?${i + 3}`);
+  const valores = entradas.map(([k, v]) => CAMPOS_JSON.has(k) && v !== null ? JSON.stringify(v) : v);
+  return db.prepare(`UPDATE processamentos SET atualizado_em = ?2${sets.length ? ", " + sets.join(", ") : ""} WHERE request_id = ?1`).bind(requestId, Date.now(), ...valores);
+}
+async function atualizarProcessamento(db, proc, campos, extras = []) {
+  const cmd = comandoAtualizarProcessamento(db, proc.request_id, campos);
+  if (extras.length) await db.batch([cmd, ...extras]);
+  else await cmd.run();
+  Object.assign(proc, campos);
+}
+async function itensJaAdicionados(db, conversationId, excetoRequestId) {
+  const r = await db.prepare(`SELECT plano FROM processamentos WHERE conversation_id = ?1 AND request_id <> ?2 AND carrinho IS NOT NULL`).bind(conversationId, excetoRequestId).all();
+  const itens = [];
+  for (const row of r.results ?? []) {
+    const plano = json(row.plano, null);
+    if (Array.isArray(plano?.lote)) itens.push(...plano.lote);
+  }
+  return itens;
+}
+async function buscarPendenciaAberta(db, conversationId) {
+  const r = await db.prepare(`SELECT * FROM pendencias WHERE conversation_id = ?1 AND status = 'ABERTA'`).bind(conversationId).first();
+  if (!r) return null;
+  if (Number(r.expira_em) < Date.now()) {
+    await db.prepare(`UPDATE pendencias SET status = 'EXPIRADA', atualizado_em = ?2 WHERE conversation_id = ?1 AND status = 'ABERTA'`).bind(conversationId, Date.now()).run();
+    console.log(`[Pend\xEAncia] pend\xEAncia de ${conversationId} expirou e foi descartada`);
+    return null;
+  }
+  return {
+    conversation_id: conversationId,
+    request_id: String(r.request_id),
+    lote_original: json(r.lote_original, []),
+    perguntas: json(r.perguntas, []),
+    mensagens_originais: json(r.mensagens_originais, []),
+    finalizar: Number(r.finalizar) === 1,
+    criado_em: Number(r.criado_em),
+    expira_em: Number(r.expira_em)
+  };
+}
+function comandoSalvarPendencia(db, p, mensagem, ttlMs) {
+  const agora = Date.now();
+  return db.prepare(
+    `INSERT INTO pendencias (conversation_id, request_id, status, lote_original, perguntas, mensagens_originais, finalizar, mensagem_enviada, criado_em, atualizado_em, expira_em)
+       VALUES (?1, ?2, 'ABERTA', ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)
+       ON CONFLICT(conversation_id) DO UPDATE SET
+         request_id = excluded.request_id, status = 'ABERTA', lote_original = excluded.lote_original,
+         perguntas = excluded.perguntas, mensagens_originais = excluded.mensagens_originais,
+         finalizar = excluded.finalizar, mensagem_enviada = excluded.mensagem_enviada,
+         criado_em = CASE WHEN pendencias.status = 'ABERTA' THEN pendencias.criado_em ELSE excluded.criado_em END,
+         atualizado_em = excluded.atualizado_em, expira_em = excluded.expira_em`
+  ).bind(
+    p.conversation_id,
+    p.request_id,
+    JSON.stringify(p.lote_original),
+    JSON.stringify(p.perguntas),
+    JSON.stringify(p.mensagens_originais),
+    p.finalizar ? 1 : 0,
+    mensagem,
+    agora,
+    agora + ttlMs
+  );
+}
+function comandoEncerrarPendencia(db, conversationId, status) {
+  return db.prepare(`UPDATE pendencias SET status = ?2, atualizado_em = ?3 WHERE conversation_id = ?1 AND status = 'ABERTA'`).bind(conversationId, status, Date.now());
+}
+async function limparRegistrosAntigos(db, diasRetencao = 30) {
+  const limite = Date.now() - diasRetencao * 24 * 3600 * 1e3;
+  await db.batch([
+    db.prepare(`DELETE FROM locks WHERE expires_at < ?1`).bind(Date.now()),
+    db.prepare(`DELETE FROM mensagens_processadas WHERE processado_em < ?1`).bind(limite),
+    db.prepare(`DELETE FROM processamentos WHERE status IN ('CONCLUIDO', 'FALHOU') AND atualizado_em < ?1`).bind(limite),
+    db.prepare(`DELETE FROM pendencias WHERE status <> 'ABERTA' AND atualizado_em < ?1`).bind(limite)
+  ]);
+}
+
+// src/types.ts
+var STATUS_AGENTE = [
+  "ADICIONAR_ITENS",
+  "PENDENCIAS",
+  "FINALIZAR",
+  "SEM_ACAO",
+  "ERRO_INTERPRETACAO"
+];
+var ETAPAS = [
+  "INICIADO",
+  "INTERPRETADO",
+  "VALIDADO",
+  "ITENS_ADICIONADOS",
+  "PEDIDO_FECHADO",
+  "CONCLUIDO"
+];
+
+// src/utils/texto.ts
+function semAcentos(s) {
+  return s.normalize("NFD").replace(/[̀-ͯ]/g, "");
+}
+function normalizarTexto(s) {
+  return semAcentos(s).toLowerCase().replace(/\s+/g, " ").trim();
+}
+function chaveProduto(nome) {
+  if (!nome) return "";
+  return semAcentos(nome).toUpperCase().replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter(Boolean).map((p) => p.length > 3 && p.endsWith("S") ? p.slice(0, -1) : p).join(" ");
+}
+async function sha256Hex(texto2) {
+  const dados = new TextEncoder().encode(texto2);
+  const hash = await crypto.subtle.digest("SHA-256", dados);
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function compararSegredo(a, b) {
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(a)),
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(b))
+  ]);
+  const va = new Uint8Array(ha);
+  const vb = new Uint8Array(hb);
+  let diff = 0;
+  for (let i = 0; i < va.length; i++) diff |= va[i] ^ vb[i];
+  return diff === 0;
+}
+function formatarMoeda(valor) {
+  if (valor === void 0 || valor === null || valor === "") return null;
+  const n = typeof valor === "number" ? valor : Number(String(valor).replace(",", "."));
+  if (!Number.isFinite(n)) return String(valor);
+  return n.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function formatarNumero(n) {
+  return Number.isInteger(n) ? String(n) : n.toLocaleString("pt-BR", { maximumFractionDigits: 3 });
+}
+function hojeNoFuso(fuso, agora = /* @__PURE__ */ new Date()) {
+  let iso;
+  let diaSemana = "";
+  try {
+    iso = new Intl.DateTimeFormat("en-CA", {
+      timeZone: fuso,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).format(agora);
+    diaSemana = new Intl.DateTimeFormat("pt-BR", { timeZone: fuso, weekday: "long" }).format(agora);
+  } catch {
+    iso = agora.toISOString().slice(0, 10);
+  }
+  return { iso, diaSemana };
+}
+function capitalizar(s) {
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+function truncar(s, max) {
+  return s.length > max ? `${s.slice(0, max)}...` : s;
+}
+
+// src/utils/codigos.ts
+var CODIGOS_CORRIGIVEIS = {
+  PRODUTO_INEXISTENTE: "produto",
+  PRODUTO_NAO_ENCONTRADO: "produto",
+  PRODUTO_INDISPONIVEL: "produto",
+  TAMANHO_OBRIGATORIO: "tamanho",
+  TAMANHO_INVALIDO: "tamanho",
+  VARIACAO_OBRIGATORIA: "variacao",
+  VARIACAO_INVALIDA: "variacao",
+  QUANTIDADE_OBRIGATORIA: "quantidade",
+  QUANTIDADE_INVALIDA: "quantidade",
+  QUANTIDADE_MINIMA: "quantidade",
+  PESO_OBRIGATORIO: "quantidade",
+  PESO_INVALIDO: "quantidade",
+  UNIDADE_INVALIDA: "unidade",
+  DESCRICAO_OBRIGATORIA: "descricao_personalizacao",
+  PERSONALIZACAO_INDISPONIVEL: "personalizado",
+  CANAL_OBRIGATORIO: "canal",
+  CANAL_INVALIDO: "canal",
+  DATA_OBRIGATORIA: "data_encomenda",
+  DATA_INVALIDA: "data_encomenda",
+  DATA_INDISPONIVEL: "data_encomenda",
+  PERIODO_OBRIGATORIO: "periodo_entrega",
+  PERIODO_INVALIDO: "periodo_entrega",
+  HORARIO_OBRIGATORIO: "horario_entrega",
+  HORARIO_INVALIDO: "horario_entrega",
+  RETIRADA_OU_ENTREGA_OBRIGATORIO: "retirada_ou_entrega",
+  LOJA_OBRIGATORIA: "loja",
+  LOJA_INVALIDA: "loja",
+  ENDERECO_OBRIGATORIO: "endereco",
+  NOME_OBRIGATORIO: "nome",
+  TELEFONE_OBRIGATORIO: "telefone",
+  CARRINHO_VAZIO: "itens",
+  PRODUTO_DIVERGENTE: "produto",
+  CATEGORIA_INCOMPLETA: "produto",
+  MODO_ATUALIZACAO_INVALIDO: "modo_atualizacao"
+};
+function codigoCorrigivel(codigo) {
+  if (typeof codigo !== "string") return null;
+  const c = codigo.trim().toUpperCase();
+  return c in CODIGOS_CORRIGIVEIS || c.startsWith("QUANTIDADE_") ? c : null;
+}
+
+// src/utils/parser.ts
+var ASPAS_CURVAS = /[\u201C\u201D\u201E\u201F\u2033\u00AB\u00BB]/g;
+function repararJson(texto2) {
+  const t = texto2.replace(ASPAS_CURVAS, '"');
+  const ini = t.indexOf("{");
+  if (ini < 0) return { json: "", completo: false };
+  let out = "";
+  let emString = false;
+  let profundidade = 0;
+  for (let i = ini; i < t.length; i++) {
+    const c = t[i];
+    if (emString) {
+      if (c === "\\") {
+        out += c + (t[i + 1] ?? "");
+        i++;
+        continue;
+      }
+      if (c === "\n") {
+        out += "\\n";
+        continue;
+      }
+      if (c === "\r") continue;
+      if (c === "	") {
+        out += "\\t";
+        continue;
+      }
+      if (c === '"') {
+        let k = i + 1;
+        while (k < t.length && /\s/.test(t[k])) k++;
+        const prox = t[k];
+        if (prox === void 0 || prox === "," || prox === "}" || prox === "]" || prox === ":") {
+          emString = false;
+          out += c;
+        } else {
+          out += '\\"';
+        }
+        continue;
+      }
+      out += c;
+      continue;
+    }
+    if (c === '"') {
+      emString = true;
+      out += c;
+      continue;
+    }
+    if (c === "/" && t[i + 1] === "/") {
+      while (i < t.length && t[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && t[i + 1] === "*") {
+      const fim = t.indexOf("*/", i + 2);
+      i = fim < 0 ? t.length : fim + 1;
+      continue;
+    }
+    if (c === "}" || c === "]") {
+      out = out.replace(/,\s*$/, "");
+      out += c;
+      if (c === "}") {
+        profundidade--;
+        if (profundidade === 0) return { json: out, completo: true };
+      }
+      continue;
+    }
+    if (c === "{") profundidade++;
+    out += c;
+  }
+  return { json: out, completo: false };
+}
+function extrairJsonDetalhado(raw) {
+  const t = raw.trim();
+  try {
+    const v = JSON.parse(t);
+    if (typeof v === "string" && v.trim().startsWith("{")) return extrairJsonDetalhado(v);
+    return { valor: v, falha: null, reparado: false };
+  } catch {
+  }
+  const bloco = t.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  const fonte = bloco?.[1] && bloco[1].includes("{") ? bloco[1] : t;
+  if (!fonte.includes("{")) return { valor: null, falha: "a resposta n\xE3o tem nenhum objeto JSON", reparado: false };
+  const { json: json2, completo } = repararJson(fonte);
+  if (!completo) {
+    return {
+      valor: null,
+      falha: `resposta cortada antes do fim (${raw.length} caracteres, o objeto JSON n\xE3o fecha). Prov\xE1vel limite de tamanho de resposta do agente`,
+      reparado: false
+    };
+  }
+  try {
+    return { valor: JSON.parse(json2), falha: null, reparado: true };
+  } catch (err) {
+    return { valor: null, falha: `JSON inv\xE1lido mesmo ap\xF3s corre\xE7\xE3o: ${err.message}`, reparado: false };
+  }
+}
+function texto(v) {
+  if (v === void 0 || v === null) return null;
+  const s = String(v).trim();
+  if (!s || ["null", "undefined", "vazio", "-"].includes(s.toLowerCase())) return null;
+  return s;
+}
+function numeroOuNull(v) {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  const s = texto(v);
+  if (!s) return null;
+  const m = s.replace(",", ".").match(/-?\d+(\.\d+)?/);
+  if (!m) return null;
+  const n = Number(m[0]);
+  return Number.isFinite(n) ? n : null;
+}
+function booleano(v) {
+  return v === true || v === "true" || v === 1 || v === "1" || v === "sim";
+}
+function normalizarCanal(v) {
+  const s = texto(v);
+  if (!s) return null;
+  const n = semAcentos(s).toLowerCase();
+  if (["cliente", "pf", "consumidor", "consumidor final", "pessoa fisica"].includes(n)) return "Cliente";
+  if (["revenda", "pj", "revendedor", "revendedora", "pessoa juridica", "atacado"].includes(n)) return "Revenda";
+  return null;
+}
+function normalizarPeriodo(v) {
+  const s = texto(v);
+  if (!s) return {};
+  const n = semAcentos(s).toLowerCase();
+  if (n.startsWith("manh")) return { valor: "manha" };
+  if (n.startsWith("tard")) return { valor: "tarde" };
+  return { invalido: s };
+}
+var UNIDADES_PESO = /* @__PURE__ */ new Set(["kg", "g", "quilo", "quilos", "kilo", "kilos", "grama", "gramas"]);
+function unidadePeso(u) {
+  if (!u) return null;
+  if (!UNIDADES_PESO.has(u)) return null;
+  return u === "g" || u.startsWith("grama") ? "g" : "kg";
+}
+function normalizarHorario(v) {
+  const s = texto(v);
+  if (!s) return void 0;
+  const m = s.match(/^(\d{1,2})(?:[:hH](\d{2}))?/);
+  if (!m) return s;
+  const h = Number(m[1]);
+  const min = m[2] ? Number(m[2]) : 0;
+  if (h > 23 || min > 59) return s;
+  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+}
+function normalizarEntrega(v) {
+  const s = texto(v);
+  if (!s) return void 0;
+  const n = semAcentos(s).toLowerCase();
+  if (n.includes("retir")) return "retirada";
+  if (n.includes("entreg")) return "entrega";
+  return n;
+}
+function normalizarItem(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const nome = texto(r.nome ?? r.produto);
+  if (!nome) return null;
+  const tamanho = texto(r.tamanho);
+  const unidadeTexto = texto(r.unidade);
+  let unidade = unidadeTexto ? semAcentos(unidadeTexto).toLowerCase() : null;
+  let quantidade = numeroOuNull(r.quantidade);
+  let peso = numeroOuNull(r.peso);
+  const up = unidadePeso(unidade) ?? (peso !== null && (quantidade === null || quantidade === 1) ? "kg" : null);
+  if (up) {
+    unidade = up;
+    if (peso !== null && (quantidade === null || quantidade === 1)) quantidade = peso;
+    peso = null;
+  }
+  // alteração de item do carrinho ("a torta queria de 1,5 kg"): produto_id do carrinho + substituir
+  const produtoId = numeroOuNull(r.produto_id);
+  const modo = semAcentos(texto(r.modo_atualizacao) ?? "").toLowerCase();
+  const substituir = booleano(r.substituir) || booleano(r.alterar) || ["substituir", "alterar", "atualizar"].includes(modo);
+  return {
+    produto_id: produtoId !== null && Number.isInteger(produtoId) && produtoId > 0 ? produtoId : null,
+    modo_atualizacao: substituir ? "substituir" : null,
+    nome: nome.toUpperCase(),
+    tamanho: tamanho ? tamanho.toUpperCase() : null,
+    quantidade,
+    unidade,
+    peso,
+    observacao: texto(r.observacao),
+    personalizado: booleano(r.personalizado),
+    descricao_personalizacao: texto(r.descricao_personalizacao),
+    variacao: texto(r.variacao ?? r.sabor ?? r.variante)
+  };
+}
+function normalizarPendencia(raw, origem) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const codigo = texto(r.codigo)?.toUpperCase() ?? null;
+  const campo = texto(r.campo) ?? (codigo ? CODIGOS_CORRIGIVEIS[codigo] ?? codigo.toLowerCase() : null);
+  const pergunta = texto(r.pergunta) ?? texto(r.mensagem);
+  if (!campo && !pergunta) return null;
+  const produto = texto(r.produto ?? r.item ?? r.nome);
+  const indice = typeof r.item_index === "number" ? r.item_index : typeof r.indice === "number" ? r.indice : null;
+  return {
+    codigo,
+    produto: produto ? produto.toUpperCase() : null,
+    campo: campo ?? "detalhe",
+    opcoes: Array.isArray(r.opcoes) ? r.opcoes.map((o) => String(o).trim()).filter(Boolean) : [],
+    pergunta: pergunta ?? "",
+    item_index: indice,
+    origem
+  };
+}
+function erroInterpretacao(motivo) {
+  return {
+    status: "ERRO_INTERPRETACAO",
+    itens: [],
+    pendencias: [],
+    canal: null,
+    finalizar_compra: false,
+    dados_cliente: {},
+    dados_pedido: {},
+    itens_removidos: [],
+    descartar_pendencia: false,
+    motivo_erro: motivo
+  };
+}
+function interpretarRespostaAgente(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return erroInterpretacao("resposta vazia");
+  const extraido = extrairJsonDetalhado(raw);
+  const parsed = extraido.valor;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return erroInterpretacao(extraido.falha ?? "resposta n\xE3o cont\xE9m um objeto JSON");
+  }
+  const p = parsed;
+  const statusBruto = texto(p.status)?.toUpperCase().replace(/\s+/g, "_");
+  if (!statusBruto || !STATUS_AGENTE.includes(statusBruto)) {
+    return erroInterpretacao(`status inv\xE1lido: ${String(p.status)}`);
+  }
+  let status = statusBruto;
+  if (status === "ERRO_INTERPRETACAO") return erroInterpretacao("agente retornou ERRO_INTERPRETACAO");
+  const listaItens = Array.isArray(p.itens_carrinho) ? p.itens_carrinho : Array.isArray(p.itens) ? p.itens : [];
+  const itens = listaItens.map(normalizarItem).filter((i) => i !== null);
+  const pendencias = (Array.isArray(p.pendencias) ? p.pendencias : []).map((x) => normalizarPendencia(x, "agente")).filter((x) => x !== null);
+  const dcRaw = p.dados_cliente && typeof p.dados_cliente === "object" ? p.dados_cliente : {};
+  const dados_cliente = {};
+  const nome = texto(dcRaw.nome);
+  const telefone = texto(dcRaw.telefone);
+  const endereco = texto(dcRaw.endereco);
+  if (nome) dados_cliente.nome = nome;
+  if (telefone) dados_cliente.telefone = telefone;
+  if (endereco) dados_cliente.endereco = endereco;
+  const dados_pedido = {};
+  const data = texto(p.data_encomenda ?? dcRaw.data_encomenda);
+  const entrega = normalizarEntrega(p.retirada_ou_entrega ?? dcRaw.retirada_ou_entrega);
+  const loja = texto(p.loja ?? dcRaw.loja);
+  const periodo = normalizarPeriodo(p.periodo_entrega);
+  if (periodo.invalido) {
+    pendencias.push({
+      codigo: "PERIODO_INVALIDO",
+      produto: null,
+      campo: "periodo_entrega",
+      opcoes: ["manh\xE3", "tarde"],
+      pergunta: "Trabalhamos apenas nos per\xEDodos da manh\xE3 e da tarde. Qual dos dois prefere?",
+      item_index: null,
+      origem: "agente"
+    });
+  }
+  const horario = normalizarHorario(p.horario_entrega);
+  if (data) dados_pedido.data_encomenda = data;
+  if (entrega) dados_pedido.retirada_ou_entrega = entrega;
+  if (loja) dados_pedido.loja = loja;
+  if (periodo.valor) dados_pedido.periodo_entrega = periodo.valor;
+  if (horario) dados_pedido.horario_entrega = horario;
+  const finalizar_compra = status === "FINALIZAR" || booleano(p.finalizar_compra);
+  const descartar_pendencia = booleano(p.descartar_pendencia);
+  const itens_removidos = (Array.isArray(p.itens_removidos) ? p.itens_removidos : []).map((x) => texto(x)).filter((x) => !!x).map((x) => x.toUpperCase());
+  if (periodo.invalido && status !== "PENDENCIAS") {
+    status = "PENDENCIAS";
+  }
+  if (status === "ADICIONAR_ITENS" && itens.length === 0) {
+    if (finalizar_compra) status = "FINALIZAR";
+    else if (descartar_pendencia) status = "SEM_ACAO";
+    else if (!itens_removidos.length) return erroInterpretacao("ADICIONAR_ITENS sem itens");
+  }
+  if (status === "PENDENCIAS" && pendencias.length === 0) {
+    if (itens.length === 0) return erroInterpretacao("PENDENCIAS sem pend\xEAncias e sem itens");
+    status = "ADICIONAR_ITENS";
+  }
+  if (pendencias.some((x) => !x.pergunta && x.opcoes.length === 0 && !x.produto)) {
+    return erroInterpretacao("pend\xEAncia sem pergunta, produto ou op\xE7\xF5es");
+  }
+  return {
+    status,
+    itens,
+    pendencias: status === "PENDENCIAS" ? pendencias : [],
+    canal: normalizarCanal(p.canal),
+    finalizar_compra,
+    dados_cliente,
+    dados_pedido,
+    itens_removidos,
+    descartar_pendencia
+  };
+}
+
+// src/services/sistema.ts
+var ORIGEM2 = "Sistema";
+var CanalDivergente = class extends Error {
+  constructor() {
+    super("CANAL_DIVERGENTE");
+    this.name = "CanalDivergente";
+  }
+};
+function ehCanalDivergente(json2) {
+  if (!json2 || typeof json2 !== "object") return false;
+  const codigos = [json2.codigo, json2.code, json2.erro, ...Array.isArray(json2.pendencias) ? json2.pendencias.map((p) => typeof p === "string" ? p : p?.codigo) : []];
+  return codigos.some((c) => String(c ?? "").toUpperCase() === "CANAL_DIVERGENTE");
+}
+function criarClienteSistema(env, cfg) {
+  return {
+    baseUrl: cfg.sistemaApiUrl,
+    token: env.SISTEMA_API_TOKEN || void 0,
+    fetcher: env.SISTEMA_SERVICE,
+    timeoutMs: cfg.timeoutSistemaMs
+  };
+}
+function limpar(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === null || v === void 0 || v === "") continue;
+    out[k] = v;
+  }
+  return out;
+}
+function unidadeParaApi(u) {
+  if (u === "kg" || u === "g") return u;
+  return "unidade";
+}
+function itemParaApi(item) {
+  const obs = [item.observacao, item.descricao_personalizacao ? `Personaliza\xE7\xE3o: ${item.descricao_personalizacao}` : null].filter(Boolean).join(" | ");
+  return limpar({
+    produto_id: item.produto_id,
+    nome: item.nome,
+    tamanho: item.tamanho,
+    variacao: item.variacao,
+    quantidade: item.quantidade,
+    unidade: unidadeParaApi(item.unidade),
+    observacao: obs || null,
+    modo_atualizacao: item.modo_atualizacao
+  });
+}
+function corpoLote(req, extra = {}) {
+  return {
+    conversationId: req.conversationId,
+    requestId: req.requestId,
+    sourceMessageId: req.sourceMessageId,
+    sourceMessageIds: req.sourceMessageIds,
+    canal: req.canal,
+    canal_origem: req.canal_origem,
+    telefone: req.telefone,
+    itens: req.itens.map(itemParaApi),
+    // Data, retirada/entrega e horário NÃO vão aqui: quem fecha o pedido (e valida a agenda) é o Agente de Vendas
+    ...extra
+  };
+}
+function normalizarPendenciasSistema(lista) {
+  if (!Array.isArray(lista)) return [];
+  return lista.map((x) => normalizarPendencia(x, "sistema")).filter((p) => p !== null);
+}
+function extrairPendencias(json2) {
+  if (!json2 || typeof json2 !== "object") return [];
+  const pedidoCriado = json2.pedido && (json2.pedido.id_pedido ?? json2.pedido.id) !== void 0;
+  if (json2.sucesso === true && json2.valido !== false || pedidoCriado) {
+    if (Array.isArray(json2.pendencias) && json2.pendencias.length) {
+      console.log(`[Sistema] resposta de sucesso com ${json2.pendencias.length} aviso(s); n\xE3o viram pergunta ao cliente`);
+    }
+    return [];
+  }
+  const explicitas = normalizarPendenciasSistema(json2.pendencias);
+  if (explicitas.length) return explicitas;
+  const listaErros = Array.isArray(json2.erros) ? json2.erros : Array.isArray(json2.errors) ? json2.errors : [];
+  const deErros = listaErros.filter((e) => codigoCorrigivel(e?.codigo ?? e?.code));
+  if (deErros.length) {
+    return normalizarPendenciasSistema(deErros.map((e) => ({ ...e, codigo: codigoCorrigivel(e.codigo ?? e.code) })));
+  }
+  const codigo = codigoCorrigivel(json2.codigo ?? json2.code ?? json2.erro);
+  if (codigo) return normalizarPendenciasSistema([{ ...json2, mensagem: void 0, erro: void 0, codigo }]);
+  return [];
+}
+async function post(cli, caminho, corpo, idempotencyKey) {
+  const url = `${cli.baseUrl}${caminho}`;
+  const headers = { "Content-Type": "application/json", Accept: "application/json" };
+  if (cli.token) headers.Authorization = `Bearer ${cli.token}`;
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+  if (LOG.detalhado) console.log(`[Sistema] POST ${caminho}${cli.fetcher ? " (service binding)" : ""}`, jsonMascarado(corpo));
+  const inicio = Date.now();
+  const resp = await requisitar(
+    url,
+    { method: "POST", headers, body: JSON.stringify(corpo) },
+    { timeoutMs: cli.timeoutMs, origem: ORIGEM2, fetcher: cli.fetcher }
+  );
+  const { json: json2, texto: texto2 } = await lerJson(resp);
+  console.log(
+    `[Sistema] ${caminho} -> HTTP ${resp.status} em ${Date.now() - inicio}ms`,
+    json2 ? jsonMascarado(resumoResposta(json2)) : mascararTexto(texto2.slice(0, 300))
+  );
+  if (ehCanalDivergente(json2)) throw new CanalDivergente();
+  const ehPendencia = resp.status >= 400 && resp.status < 500 && !statusRetentavel(resp.status) && extrairPendencias(json2).length > 0;
+  if (!resp.ok && !ehPendencia) {
+    throw new ErroTecnico(
+      `[${ORIGEM2}] HTTP ${resp.status} em ${caminho}: ${mascararTexto(texto2.slice(0, 500))}`,
+      statusRetentavel(resp.status),
+      ORIGEM2,
+      resp.status
+    );
+  }
+  if (json2 === null || typeof json2 !== "object") {
+    throw new ErroTecnico(`[${ORIGEM2}] resposta n\xE3o \xE9 JSON em ${caminho}: ${mascararTexto(texto2.slice(0, 200))}`, true, ORIGEM2, resp.status);
+  }
+  return { status: resp.status, json: json2 };
+}
+function resumoResposta(json2) {
+  return {
+    sucesso: json2?.sucesso,
+    valido: json2?.valido,
+    reprocessado: json2?.reprocessado,
+    codigo: json2?.codigo ?? json2?.code,
+    canal: json2?.canal,
+    pendencias: Array.isArray(json2?.pendencias) ? json2.pendencias.map((p) => p?.codigo ?? p?.campo) : void 0,
+    itens_count: json2?.carrinho?.itens_count,
+    total_parcial: json2?.carrinho?.total_parcial,
+    id_pedido: json2?.pedido?.id_pedido
+  };
+}
+function pendenciasOuErro(json2, caminho) {
+  const pendencias = extrairPendencias(json2);
+  if (pendencias.length) return pendencias;
+  if (json2?.sucesso === false) {
+    throw new ErroTecnico(
+      `[${ORIGEM2}] ${caminho} retornou sucesso=false: ${mascararTexto(String(json2?.codigo ?? json2?.erro ?? json2?.mensagem ?? "sem detalhe"))}`,
+      false,
+      ORIGEM2
+    );
+  }
+  return null;
+}
+async function buscarCarrinho(cli, conversationId) {
+  const caminho = "/api/chatbot/carrinho";
+  try {
+    const headers = { Accept: "application/json" };
+    if (cli.token) headers.Authorization = `Bearer ${cli.token}`;
+    const resp = await requisitar(
+      `${cli.baseUrl}${caminho}?conversationId=${encodeURIComponent(conversationId)}`,
+      { method: "GET", headers },
+      { timeoutMs: cli.timeoutMs, origem: ORIGEM2, fetcher: cli.fetcher }
+    );
+    const { json: json2 } = await lerJson(resp);
+    if (!resp.ok || !json2) {
+      console.warn(`[Sistema] GET ${caminho} -> HTTP ${resp.status}; seguindo sem o carrinho`);
+      return null;
+    }
+    const c = json2.carrinho ?? json2;
+    let itens = Array.isArray(c?.itens) ? c.itens : [];
+    if (!itens.length && typeof c?.itens_json === "string") {
+      try {
+        itens = JSON.parse(c.itens_json);
+      } catch {
+        itens = [];
+      }
+    }
+    return itens.filter((i) => i && i.nome).map((i) => ({
+      produto_id: Number(i.produto_id) > 0 ? Number(i.produto_id) : null,
+      nome: String(i.nome),
+      tamanho: i.tamanho ? String(i.tamanho) : null,
+      quantidade: typeof i.quantidade === "number" ? i.quantidade : Number(i.quantidade) || null,
+      unidade: i.unidade ? String(i.unidade) : null
+    }));
+  } catch (err) {
+    console.warn(`[Sistema] GET ${caminho} falhou; seguindo sem o carrinho:`, err?.message ?? err);
+    return null;
+  }
+}
+async function validarLote(cli, req) {
+  const caminho = "/api/chatbot/carrinho/validar-lote";
+  const { json: json2 } = await post(cli, caminho, corpoLote(req));
+  const pendencias = pendenciasOuErro(json2, caminho) ?? [];
+  return {
+    valido: pendencias.length === 0,
+    pendencias,
+    canal: normalizarCanal(json2?.canal),
+    canalDoCadastro: json2?.canal_origem === "cadastro"
+  };
+}
+async function adicionarLote(cli, req) {
+  const caminho = "/api/chatbot/carrinho/adicionar-lote";
+  const { json: json2 } = await post(cli, caminho, corpoLote(req), `${req.requestId}:adicionar-lote`);
+  const pendencias = pendenciasOuErro(json2, caminho);
+  if (pendencias) return { ok: false, pendencias };
+  const dados = json2;
+  if (dados.carrinho?.total_parcial !== void 0 && dados.total === void 0) dados.total = dados.carrinho.total_parcial;
+  return { ok: true, dados };
+}
+
+// src/utils/mensagens.ts
+function listarOpcoes(opcoes) {
+  if (opcoes.length <= 1) return opcoes.join("");
+  return `${opcoes.slice(0, -1).join(", ")} ou ${opcoes[opcoes.length - 1]}`;
+}
+function nomeProduto(p) {
+  return p.produto ? capitalizar(p.produto.toLowerCase()) : "o item";
+}
+function perguntaPadrao(p) {
+  const produto = nomeProduto(p);
+  switch (p.codigo ?? p.campo) {
+    case "TAMANHO_OBRIGATORIO":
+    case "TAMANHO_INVALIDO":
+    case "tamanho":
+      return `Qual tamanho deseja para ${produto}?`;
+    case "PRODUTO_INEXISTENTE":
+    case "PRODUTO_NAO_ENCONTRADO":
+    case "produto":
+      return `N\xE3o encontrei "${produto}" no nosso card\xE1pio. Pode conferir o nome ou me dizer se prefere tirar esse item?`;
+    case "PRODUTO_DIVERGENTE":
+      return `N\xE3o consegui confirmar qual op\xE7\xE3o de ${produto} voc\xEA quer. Pode me dizer de novo?`;
+    case "CATEGORIA_INCOMPLETA":
+      return `Qual tipo de ${produto.toLowerCase()} voc\xEA deseja?`;
+    case "ITEM_AMBIGUO":
+      return `Qual item do carrinho voc\xEA quer alterar?`;
+    case "PRODUTO_INDISPONIVEL":
+      return `${produto} n\xE3o est\xE1 dispon\xEDvel no momento. Deseja tirar esse item ou trocar por outro?`;
+    case "VARIACAO_OBRIGATORIA":
+    case "VARIACAO_INVALIDA":
+    case "variacao":
+      return `Qual sabor ou varia\xE7\xE3o deseja para ${produto}?`;
+    case "PESO_OBRIGATORIO":
+    case "PESO_INVALIDO":
+    case "peso":
+      return `Quantos quilos deseja de ${produto}?`;
+    case "QUANTIDADE_OBRIGATORIA":
+    case "QUANTIDADE_INVALIDA":
+    case "QUANTIDADE_MINIMA":
+    case "quantidade":
+      return `Qual a quantidade de ${produto}?`;
+    case "UNIDADE_INVALIDA":
+    case "unidade":
+      return `Como deseja ${produto}: em unidades ou por quilo?`;
+    case "DESCRICAO_OBRIGATORIA":
+    case "descricao_personalizacao":
+      return `Como voc\xEA quer a personaliza\xE7\xE3o de ${produto} (tema, cores, nome)?`;
+    case "CARRINHO_VAZIO":
+    case "itens":
+      return "Seu carrinho ainda est\xE1 vazio. Quais produtos deseja?";
+    case "CANAL_OBRIGATORIO":
+    case "CANAL_INVALIDO":
+    case "canal":
+      return "O pedido \xE9 para consumo pr\xF3prio ou para revenda?";
+    case "DATA_OBRIGATORIA":
+    case "DATA_INVALIDA":
+    case "DATA_INDISPONIVEL":
+    case "data_encomenda":
+      return "Para qual data \xE9 a encomenda?";
+    case "PERIODO_OBRIGATORIO":
+    case "PERIODO_INVALIDO":
+    case "periodo_entrega":
+      return "Prefere manh\xE3 ou tarde?";
+    case "HORARIO_OBRIGATORIO":
+    case "HORARIO_INVALIDO":
+    case "horario_entrega":
+      return "Qual hor\xE1rio fica melhor para voc\xEA?";
+    case "ENDERECO_OBRIGATORIO":
+    case "endereco":
+      return "Qual o endere\xE7o completo para entrega?";
+    case "NOME_OBRIGATORIO":
+    case "nome":
+      return "Qual o seu nome completo?";
+    case "TELEFONE_OBRIGATORIO":
+    case "telefone":
+      return "Qual o telefone para contato?";
+    case "RETIRADA_OU_ENTREGA_OBRIGATORIO":
+    case "retirada_ou_entrega":
+      return "O pedido ser\xE1 para retirada na loja ou para entrega?";
+    case "LOJA_OBRIGATORIA":
+    case "LOJA_INVALIDA":
+    case "loja":
+      return "Em qual loja voc\xEA prefere retirar?";
+    default:
+      return `Pode me informar ${p.campo.replace(/_/g, " ")} de ${produto}?`;
+  }
+}
+var PRODUTO_NAO_EXISTE = /* @__PURE__ */ new Set(["PRODUTO_NAO_ENCONTRADO", "PRODUTO_INEXISTENTE"]);
+function textoPergunta(p) {
+  let base = p.pergunta?.trim() || perguntaPadrao(p);
+  if (p.codigo && PRODUTO_NAO_EXISTE.has(p.codigo) && !base.includes("?")) {
+    base = `${base} Pode conferir o nome ou prefere que eu tire esse item?`;
+  }
+  if (p.produto && !semAcentos(base).toUpperCase().includes(semAcentos(p.produto).toUpperCase())) {
+    base = `${capitalizar(p.produto.toLowerCase())}: ${base}`;
+  }
+  const temOpcoesNoTexto = p.opcoes.length > 0 && p.opcoes.every((o) => base.includes(o));
+  if (p.opcoes.length > 0 && !temOpcoesNoTexto) return `${base} (${listarOpcoes(p.opcoes)})`;
+  return base;
+}
+function ehPeso(unidade) {
+  return unidade === "kg" || unidade === "g";
+}
+function descreverItem(item) {
+  const qtd = item.quantidade ?? 1;
+  let desc = ehPeso(item.unidade) ? `\u2022 ${formatarNumero(qtd)} ${item.unidade} de ${item.nome}` : `\u2022 ${formatarNumero(qtd)}x ${item.nome}`;
+  if (item.variacao) {
+    const repete = item.nome && semAcentos(item.variacao).toUpperCase().includes(semAcentos(item.nome).toUpperCase());
+    if (repete) desc = desc.replace(` ${item.nome}`, ` ${item.variacao}`);
+    else desc += ` (${item.variacao})`;
+  }
+  if (item.tamanho) desc += ` (Tamanho: ${item.tamanho})`;
+  if (item.personalizado && item.descricao_personalizacao) desc += `
+   Personaliza\xE7\xE3o: ${item.descricao_personalizacao}`;
+  if (item.observacao) desc += `
+   Obs: ${item.observacao}`;
+  return desc;
+}
+var PREFIXOS_WORKER = [
+  "\u{1F6D2} *Itens adicionados",
+  "\u{1F6D2} *Carrinho atualizado",
+  "\u{1F6D2} *Esses itens j\xE1 est\xE3o no seu carrinho",
+  "Antes de adicionar seu pedido ao carrinho",
+  "Desculpe, n\xE3o consegui entender seu pedido",
+  "Desculpe, tive um problema para registrar",
+  "Seu carrinho j\xE1 tem itens com pre\xE7o de"
+];
+function ehMensagemDoWorker(texto2) {
+  const t = texto2.trim();
+  return PREFIXOS_WORKER.some((p) => t.startsWith(p));
+}
+var MENSAGENS = {
+  erroTecnico() {
+    return "Desculpe, tive um problema para registrar seu pedido agora. Nossa equipe j\xE1 foi avisada. Pode tentar novamente em alguns minutos?";
+  },
+  erroInterpretacao() {
+    return "Desculpe, n\xE3o consegui entender seu pedido com seguran\xE7a. Pode me enviar de novo os produtos, com a quantidade e o tamanho de cada um?";
+  },
+  /** Uma única mensagem com todas as perguntas. Nada do lote foi gravado. */
+  pendencias(lista) {
+    const perguntas = lista.map(textoPergunta);
+    const abertura = "Antes de adicionar seu pedido ao carrinho, preciso confirmar";
+    const fecho = "Assim que voc\xEA responder, adiciono tudo de uma vez.";
+    if (perguntas.length === 1) return `${abertura} um detalhe:
+
+${perguntas[0]}
+
+${fecho}`;
+    const numeradas = perguntas.map((p, i) => `${i + 1}. ${p}`).join("\n");
+    return `${abertura} alguns detalhes:
+
+${numeradas}
+
+${fecho}`;
+  },
+  /** A API recusou: o carrinho já tem itens do outro canal. */
+  canalDivergente(pedido) {
+    const atual = pedido === "Revenda" ? "consumo pr\xF3prio" : "revenda";
+    const novo = pedido === "Revenda" ? "revenda" : "consumo pr\xF3prio";
+    return `Seu carrinho j\xE1 tem itens com pre\xE7o de ${atual}. Para fazer este pedido como ${novo}, o carrinho precisa ser esvaziado e os itens adicionados de novo. Quer que eu esvazie o carrinho?`;
+  },
+  /** A trava tirou tudo do lote: o cliente não pediu nada novo. */
+  jaNoCarrinho(itens) {
+    const lista = itens.map(descreverItem).join("\n");
+    return `\u{1F6D2} *Esses itens j\xE1 est\xE3o no seu carrinho:*
+
+${lista}
+
+Se quiser mais de algum deles ou mudar a quantidade, \xE9 s\xF3 me dizer.`;
+  },
+  itensAdicionados(itens, resposta2) {
+    // a API devolve itens_adicionados na raiz (nome do catálogo e operacao de cada item)
+    const confirmados = Array.isArray(resposta2?.itens_adicionados) ? resposta2.itens_adicionados : resposta2?.carrinho?.itens_adicionados;
+    const usados = Array.isArray(confirmados) && confirmados.length ? confirmados : itens;
+    const lista = usados.map((i) => i.operacao === "substituido" ? `${descreverItem(i)} (quantidade atualizada)` : descreverItem(i)).join("\n");
+    const titulo = usados.some((i) => i.operacao === "substituido") ? "Carrinho atualizado!" : "Itens adicionados ao seu carrinho!";
+    const total = formatarMoeda(resposta2?.carrinho?.total_parcial ?? resposta2?.total);
+    const totalTexto = total ? `
+
+\u{1F4B0} *Total parcial:* R$ ${total}` : "";
+    return `\u{1F6D2} *${titulo}*
+
+${lista}${totalTexto}
+
+Deseja adicionar mais alguma del\xEDcia ou podemos fechar o seu pedido?`;
+  }
+};
+
+// src/utils/prompt.ts
+function linhaContexto(m) {
+  const texto2 = m.text.trim() || "(sem texto)";
+  if (m.from !== "human") return `[Atendente]: ${texto2}`;
+  return m.naoRegistrada ? `[Cliente, N\xC3O REGISTRADO]: ${texto2}` : `[Cliente]: ${texto2}`;
+}
+var ROTULOS = [["Canal", (e) => e.canal]];
+function buildAgentQueryPrompt(d) {
+  const partes = [];
+  const salvos = ROTULOS.map(([rotulo, f]) => [rotulo, f(d.estado)]).filter(([, v]) => v && String(v).trim());
+  if (salvos.length) {
+    partes.push(`DADOS J\xC1 SALVOS:
+${salvos.map(([r, v]) => `- ${r}: ${v}`).join("\n")}`);
+  }
+  if (d.carrinho?.length) {
+    partes.push(
+      [
+        "J\xC1 NO CARRINHO (j\xE1 adicionado; N\xC3O inclua de novo, a n\xE3o ser que a mensagem nova pe\xE7a MAIS desse produto):",
+        ...d.carrinho.map((l) => `- ${l}`),
+        'Para ALTERAR um item daqui (outro peso ou quantidade: "a torta queria de 1,5 kg", "muda o brigadeiro para 50"), devolva esse item com o produto_id dele, a quantidade NOVA total (com unidade "kg" se for peso) e "modo_atualizacao": "substituir". "A torta", "esse bolo", "o item anterior" se referem a estes itens: use o produto_id e nunca troque por outro produto (torta n\xE3o vira bolo). Para pedir MAIS do mesmo produto, n\xE3o use modo_atualizacao.'
+      ].join("\n")
+    );
+  }
+  if (d.pendencia) {
+    const p = d.pendencia;
+    partes.push(
+      [
+        "PEND\xCANCIA EM ABERTO (lote ainda N\xC3O adicionado ao carrinho):",
+        `Mensagens originais:
+${p.mensagens_originais.map((t) => `- ${t}`).join("\n")}`,
+        `Lote salvo: ${JSON.stringify(p.lote_original, (_k, v) => v === null || v === false || v === "" ? void 0 : v)}`,
+        `Perguntas enviadas:
+${p.perguntas.map((q, i) => {
+          const prod = q.produto ? ` [item: ${q.produto}]` : "";
+          const ops = q.opcoes.length ? `
+   Op\xE7\xF5es: ${q.opcoes.map((o) => `"${o}"`).join(", ")}` : "";
+          return `${i + 1}. ${q.pergunta || q.campo}${prod}${ops}`;
+        }).join("\n")}`
+      ].filter(Boolean).join("\n")
+    );
+  }
+  if (d.contexto.length) {
+    partes.push(`CONVERSA ANTERIOR:
+${d.contexto.map(linhaContexto).join("\n")}`);
+  }
+  partes.push(`MENSAGENS NOVAS DO CLIENTE:
+${d.novas.map((m) => `[Cliente]: ${m.text.trim() || "(sem texto)"}`).join("\n")}`);
+  partes.push("Responda somente com o JSON, no formato das suas instru\xE7\xF5es.");
+  return partes.join("\n\n");
+}
+
+// src/utils/selecao.ts
+function ordenarCronologicamente(mensagens) {
+  return mensagens.map((m, i) => ({ m, i })).sort((a, b) => {
+    const ta = a.m.createdAt ? Date.parse(a.m.createdAt) : NaN;
+    const tb = b.m.createdAt ? Date.parse(b.m.createdAt) : NaN;
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+    return a.i - b.i;
+  }).map((x) => x.m);
+}
+function turnoAtual(ordenadas, janelaMs, maxMensagens) {
+  let fim = -1;
+  for (let i = ordenadas.length - 1; i >= 0; i--) {
+    if (ordenadas[i].from === "human") {
+      fim = i;
+      break;
+    }
+  }
+  if (fim < 0) return [];
+  const ultima = ordenadas[fim];
+  const turno = [ultima];
+  if (janelaMs <= 0) return turno;
+  const tUltima = ultima.createdAt ? Date.parse(ultima.createdAt) : NaN;
+  if (!Number.isFinite(tUltima)) return turno;
+  for (let i = fim - 1; i >= 0 && turno.length < maxMensagens; i--) {
+    const m = ordenadas[i];
+    if (m.from !== "human") break;
+    const t = m.createdAt ? Date.parse(m.createdAt) : NaN;
+    if (!Number.isFinite(t) || tUltima - t > janelaMs) break;
+    turno.unshift(m);
+  }
+  return turno;
+}
+function selecionarMensagensNovas(mensagens, o) {
+  const ordenadas = ordenarCronologicamente(mensagens);
+  let aviso = null;
+  let candidatas;
+  const idxMarcador = o.ultimoMessageId ? ordenadas.findIndex((m) => m.id === o.ultimoMessageId) : -1;
+  const idxLegado = !o.ultimoMessageId && o.legadoLastMessageId ? ordenadas.findIndex((m) => m.id === o.legadoLastMessageId) : -1;
+  if (idxMarcador >= 0) {
+    candidatas = ordenadas.slice(idxMarcador + 1);
+  } else if (o.ultimoProcessadoEm) {
+    const limite = Date.parse(o.ultimoProcessadoEm);
+    if (o.ultimoMessageId) aviso = "marcador fora da janela de mensagens; usando hor\xE1rio da \xFAltima mensagem processada";
+    candidatas = ordenadas.filter((m) => {
+      const t = m.createdAt ? Date.parse(m.createdAt) : NaN;
+      return !Number.isFinite(t) || !Number.isFinite(limite) || t > limite;
+    });
+  } else if (idxLegado >= 0) {
+    candidatas = ordenadas.slice(idxLegado + 1);
+  } else {
+    aviso = o.ultimoMessageId ? "marcador fora da janela e sem hor\xE1rio salvo; processando s\xF3 o turno atual" : o.legadoLastMessageId ? "lastMessageId legado fora da janela; processando s\xF3 o turno atual" : "primeira execu\xE7\xE3o sem marcador; processando s\xF3 o turno atual";
+    candidatas = turnoAtual(ordenadas, o.turnoJanelaMs, o.turnoMaxMensagens);
+  }
+  const novas = candidatas.filter((m) => m.from === "human" && m.id && !o.processadas.has(m.id));
+  const limiteTempo = o.ultimoProcessadoEm ? Date.parse(o.ultimoProcessadoEm) : NaN;
+  const idxLimite = Math.max(idxMarcador, idxLegado);
+  const jaTratada = (m, idx) => {
+    if (o.processadas.has(m.id) || idx <= idxLimite) return true;
+    const t = m.createdAt ? Date.parse(m.createdAt) : NaN;
+    return Number.isFinite(limiteTempo) && Number.isFinite(t) && t <= limiteTempo;
+  };
+  let contexto = [];
+  if (novas.length && o.historicoContexto > 0) {
+    const primeira = ordenadas.indexOf(novas[0]);
+    const ids = new Set(novas.map((m) => m.id));
+    contexto = ordenadas.map((m, idx) => ({ m, idx })).slice(0, primeira).filter(({ m }) => !ids.has(m.id) && m.text.trim() && !(m.from !== "human" && ehMensagemDoWorker(m.text))).slice(-o.historicoContexto).map(({ m, idx }) => ({
+      from: m.from,
+      text: m.text,
+      ...m.from === "human" && !jaTratada(m, idx) ? { naoRegistrada: true } : {}
+    }));
+  }
+  return { novas, contexto, aviso };
+}
+
+// src/handlers/consumer.ts
+var OK = { tipo: "ok" };
+var ordem = (e) => ETAPAS.indexOf(e);
+async function handleQueue(batch, env, _ctx) {
+  const cfg = lerConfig(env);
+  configurarLog(env);
+  if (LOG.detalhado) console.log(`[Queue] lote recebido da fila: ${batch.messages.length} mensagem(ns)`);
+  for (const message of batch.messages) {
+    const conversationId = typeof message.body?.conversationId === "string" ? message.body.conversationId.trim() : "";
+    if (!conversationId) {
+      console.error("[Queue] mensagem descartada: conversationId inv\xE1lido", JSON.stringify(message.body));
+      message.ack();
+      continue;
+    }
+    try {
+      const r = await processarConversa(env, cfg, conversationId, message.body.processingId ?? null);
+      if (r.tipo === "retry") message.retry({ delaySeconds: r.delaySegundos });
+      else message.ack();
+    } catch (err) {
+      const erro = normalizarErro(err);
+      console.error(
+        `[Queue] erro antes de processar ${conversationId} (${erro.retentavel ? "vai tentar de novo em 30s" : "definitivo, descartado"}). Confira GET /diagnostico. Detalhe:`,
+        descreverErro(err)
+      );
+      if (erro.retentavel) message.retry({ delaySeconds: 30 });
+      else message.ack();
+    }
+  }
+}
+async function processarConversa(env, cfg, conversationId, processingId) {
+  const db = env.WORKER_DB;
+  const owner = crypto.randomUUID();
+  if (!await adquirirLock(db, conversationId, owner, cfg.lockTtlMs)) {
+    console.log(`[Queue] ${conversationId} j\xE1 est\xE1 em processamento; nova tentativa em ${cfg.lockRetrySegundos}s`);
+    return { tipo: "retry", delaySegundos: cfg.lockRetrySegundos };
+  }
+  const c = { env, cfg, db, conversationId, processingId, owner, sistema: criarClienteSistema(env, cfg) };
+  try {
+    await desmarcarJob(db, conversationId);
+    console.log(`[Queue] processando ${conversationId} (processingId ${processingId ?? "-"})`);
+    for (let ciclo = 0; ciclo < 3; ciclo++) {
+      let proc = await buscarProcessamentoAberto(db, conversationId);
+      if (proc) {
+        console.log(`[Queue] retomando processamento ${proc.request_id} na etapa ${proc.etapa}`);
+      } else {
+        const prep = await prepararNovoProcessamento(c);
+        if (prep.tipo === "nada") {
+          if (ciclo === 0) console.log(`[Queue] nenhuma mensagem humana nova em ${conversationId}`);
+          return OK;
+        }
+        if (prep.tipo === "repetir") continue;
+        proc = prep.proc;
+      }
+      const r = await executarComTratamento(c, proc);
+      if (r.tipo === "retry") return r;
+    }
+    return OK;
+  } finally {
+    await liberarLock(db, conversationId, owner).catch((e) => console.error("[Queue] falha ao liberar lock:", e));
+  }
+}
+async function lerVariaveis(c) {
+  try {
+    return await getConversationVariables(c.conversationId, c.env.CHATVOLT_TOKEN, c.cfg.timeoutChatvoltMs);
+  } catch (err) {
+    console.warn(`[Queue] n\xE3o foi poss\xEDvel ler vari\xE1veis de ${c.conversationId}:`, err?.message ?? err);
+    return /* @__PURE__ */ new Map();
+  }
+}
+async function prepararNovoProcessamento(c) {
+  const { db, cfg, conversationId } = c;
+  const estado = await carregarEstado(db, conversationId);
+  let legado = null;
+  if (!estado.ultimo_message_id && !estado.ultimo_processado_em) {
+    legado = (await lerVariaveis(c)).get("lastMessageId") ?? null;
+  }
+  const mensagens = await getRecentMessages(conversationId, cfg.quantidadeMensagens, c.env.CHATVOLT_TOKEN, cfg.timeoutChatvoltMs);
+  const idsHumanos = mensagens.filter((m) => m.from === "human").map((m) => m.id);
+  const processadas = await idsProcessados(db, conversationId, idsHumanos);
+  const sel = selecionarMensagensNovas(mensagens, {
+    processadas,
+    ultimoMessageId: estado.ultimo_message_id,
+    ultimoProcessadoEm: estado.ultimo_processado_em,
+    legadoLastMessageId: legado,
+    historicoContexto: cfg.historicoContexto,
+    turnoJanelaMs: cfg.primeiraExecucaoJanelaMs,
+    turnoMaxMensagens: cfg.primeiraExecucaoMaxMensagens
+  });
+  if (sel.aviso) console.warn(`[Queue] ${conversationId}: ${sel.aviso}`);
+  if (!sel.novas.length) {
+    return { tipo: "nada" };
+  }
+  const fontes = sel.novas.map((m) => ({ id: m.id, createdAt: m.createdAt, text: m.text }));
+  const idsOrdenados = fontes.map((f) => f.id).sort();
+  const requestId = await sha256Hex(`${conversationId}:${idsOrdenados.join(",")}`);
+  const existente = await buscarProcessamento(db, requestId);
+  if (existente) {
+    if (existente.status === "EM_ANDAMENTO") return { tipo: "novo", proc: existente };
+    console.log(`[Queue] lote ${requestId} j\xE1 processado (${existente.status}); apenas marcando mensagens`);
+    await db.batch(comandosConsumirMensagens(db, existente));
+    return { tipo: "repetir" };
+  }
+  const textoHash = await sha256Hex(fontes.map((f) => normalizarTexto(f.text)).join("\n"));
+  const proc = await criarProcessamento(db, {
+    request_id: requestId,
+    conversation_id: conversationId,
+    processing_id: c.processingId,
+    source_mensagens: fontes,
+    contexto: sel.contexto,
+    texto_hash: textoHash
+  });
+  return { tipo: "novo", proc };
+}
+async function executarComTratamento(c, proc) {
+  const tentativa = proc.tentativas + 1;
+  await atualizarProcessamento(c.db, proc, { tentativas: tentativa });
+  try {
+    await executarProcessamento(c, proc);
+    return OK;
+  } catch (err) {
+    const erro = normalizarErro(err);
+    console.error(
+      `[Queue] erro no processamento ${proc.request_id} (${c.conversationId}), etapa ${proc.etapa}, tentativa ${tentativa}/${c.cfg.maxTentativas}:`,
+      descreverErro(err)
+    );
+    if (erro.retentavel && tentativa < c.cfg.maxTentativas) {
+      await atualizarProcessamento(c.db, proc, { ultimo_erro: truncar(erro.message, 1e3) }).catch(() => void 0);
+      return { tipo: "retry", delaySegundos: 10 * tentativa };
+    }
+    await falharProcessamento(c, proc, erro);
+    return OK;
+  }
+}
+async function falharProcessamento(c, proc, erro) {
+  let enviadaEm = proc.mensagem_enviada_em;
+  let mensagem = proc.mensagem_cliente;
+  if (!enviadaEm) {
+    mensagem = MENSAGENS.erroTecnico();
+    try {
+      await enviar(c, mensagem);
+      enviadaEm = Date.now();
+    } catch (e) {
+      console.error(`[Queue] n\xE3o foi poss\xEDvel avisar o cliente de ${c.conversationId}:`, descreverErro(e));
+    }
+  }
+  await atualizarProcessamento(
+    c.db,
+    proc,
+    {
+      status: "FALHOU",
+      ultimo_erro: truncar(erro.message, 1e3),
+      mensagem_cliente: mensagem,
+      mensagem_enviada_em: enviadaEm
+    },
+    comandosConsumirMensagens(c.db, proc)
+  );
+}
+async function enviar(c, mensagem) {
+  await sendConversationMessage(c.conversationId, mensagem, c.env.CHATVOLT_TOKEN, c.cfg.timeoutChatvoltMs);
+}
+async function renovar(c) {
+  await renovarLock(c.db, c.conversationId, c.owner, c.cfg.lockTtlMs).catch(() => void 0);
+}
+// Pendências cuja resposta é OUTRO produto (o item original sai do lote quando o cliente escolhe)
+var CODIGOS_SUBSTITUIVEIS = /* @__PURE__ */ new Set([
+  "CATEGORIA_INCOMPLETA",
+  "PRODUTO_NAO_ENCONTRADO",
+  "PRODUTO_INEXISTENTE",
+  "PRODUTO_DIVERGENTE",
+  "VARIACAO_INVALIDA"
+]);
+var CAMPOS_DO_PEDIDO = /* @__PURE__ */ new Set([
+  "data_encomenda",
+  "periodo_entrega",
+  "horario_entrega",
+  "retirada_ou_entrega",
+  "loja",
+  "endereco",
+  "nome",
+  "telefone"
+]);
+function montarPlano(resposta2, pendencia, textosNovos, conversationId = "") {
+  const tinhaPendencia = !!pendencia;
+  const descartar = tinhaPendencia && resposta2.descartar_pendencia;
+  const mensagensOriginais = [...pendencia && !descartar ? pendencia.mensagens_originais : [], ...textosNovos.filter(Boolean)].slice(-15);
+  const base = {
+    acao: "SEM_ACAO",
+    lote: [],
+    finalizar: false,
+    pendenciasAgente: [],
+    tinhaPendencia,
+    descartarPendencia: descartar,
+    mensagensOriginais
+  };
+  if (resposta2.status === "ERRO_INTERPRETACAO") return { ...base, acao: "ERRO_INTERPRETACAO" };
+  if (resposta2.status === "SEM_ACAO") return base;
+  const lote = [...resposta2.itens];
+  const finalizar = false;
+  if (pendencia && !descartar) {
+    const removidos = resposta2.itens_removidos;
+    const presentes = lote.map((i) => i.nome);
+    // itens novos na resposta (nome que não estava no lote pendente): a resposta à pergunta
+    const novos = lote.filter((i) => !pendencia.lote_original.some((o) => mesmoProduto(o.nome, i.nome)));
+    for (const [idx, item] of pendencia.lote_original.entries()) {
+      const veio = presentes.some((n) => mesmoProduto(n, item.nome));
+      const tirado = removidos.some((n) => mesmoProduto(n, item.nome));
+      // "salgadinho" respondido com "mini quiche": o item genérico foi trocado pelo escolhido
+      const substituido = novos.length > 0 && pendencia.perguntas.some(
+        (q) => CODIGOS_SUBSTITUIVEIS.has(q.codigo) && (q.item_index === idx || !!q.produto && mesmoProduto(q.produto, item.nome))
+      );
+      if (!veio && !tirado && substituido) {
+        console.log(`[Plano] ${conversationId}: "${item.nome}" do lote pendente trocado por ${novos.map((n) => n.nome).join(", ")}`);
+        continue;
+      }
+      if (!veio && !tirado) {
+        console.warn(`[Plano] ${conversationId}: item "${item.nome}" do lote pendente n\xE3o veio na resposta do agente; mantido no lote`);
+        lote.push(item);
+        presentes.push(item.nome);
+      }
+    }
+  }
+  const pendenciasAgente = (resposta2.status === "PENDENCIAS" ? resposta2.pendencias : []).filter(
+    (p) => !CAMPOS_DO_PEDIDO.has(p.campo)
+  );
+  if (!lote.length && !pendenciasAgente.length) {
+    return { ...base, descartarPendencia: tinhaPendencia };
+  }
+  return { ...base, acao: "PROCESSAR", lote, finalizar, pendenciasAgente };
+}
+function aplicarRespostaNoEstado(estado, r) {
+  const novo = {
+    ...estado,
+    dados_cliente: { ...estado.dados_cliente, ...r.dados_cliente },
+    dados_pedido: { ...estado.dados_pedido, ...r.dados_pedido }
+  };
+  if (r.canal && estado.canal_origem !== "sistema") {
+    novo.canal = r.canal;
+    novo.canal_origem = "cliente";
+  }
+  return novo;
+}
+function mesclarPendencias(doAgente, doSistema) {
+  const chave = (p) => `${p.item_index !== null ? `#${p.item_index}` : chaveProduto(p.produto)}|${normalizarTexto(p.campo)}`;
+  const resultado = [...doSistema];
+  const vistasAgente = /* @__PURE__ */ new Set();
+  for (const p of doAgente) {
+    const k = chave(p);
+    const sistemaJaPerguntou = doSistema.some(
+      (s) => p.item_index !== null && s.item_index === p.item_index || !!p.produto && !!s.produto && mesmoProduto(s.produto, p.produto)
+    );
+    if (sistemaJaPerguntou || vistasAgente.has(k)) continue;
+    vistasAgente.add(k);
+    resultado.push(p);
+  }
+  return resultado;
+}
+var PALAVRAS_GENERICAS = /* @__PURE__ */ new Set(["MINI", "SEM", "COM", "LACTOSE", "TRIGO", "TRADICIONAL", "TORTA", "BOLO", "UNIDADE", "TAMANHO"]);
+function palavrasDoItem(item) {
+  const todas = chaveProduto(`${item.nome} ${item.variacao ?? ""}`).split(" ").filter((p) => p.length >= 4);
+  const distintas = todas.filter((p) => !PALAVRAS_GENERICAS.has(p));
+  return [...new Set(distintas.length ? distintas : todas)];
+}
+function quaseIgual(a, b) {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let diferencas = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    if (++diferencas > 1) return false;
+    if (a.length > b.length) i++;
+    else if (b.length > a.length) j++;
+    else {
+      i++;
+      j++;
+    }
+  }
+  return diferencas + (a.length - i) + (b.length - j) <= 1;
+}
+function clienteCitou(item, textos) {
+  const palavrasTexto = new Set(chaveProduto(textos.join(" ")).split(" ").filter(Boolean));
+  const presente = (p) => [...palavrasTexto].some((t) => t === p || t.length >= 4 && (t.startsWith(p) || p.startsWith(t)) || p.length >= 6 && quaseIgual(t, p));
+  return palavrasDoItem(item).every(presente);
+}
+function aplicarTrava(plano, jaAdicionados, conversationId = "") {
+  if (plano.acao !== "PROCESSAR" || !jaAdicionados.length) return plano;
+  const textos = plano.mensagensOriginais;
+  const removidos = [];
+  const lote = plano.lote.filter((item) => {
+    // alteração de item do carrinho: estar no carrinho é justamente o esperado
+    if (item.modo_atualizacao === "substituir") return true;
+    const jaEsta = jaAdicionados.some((a) => mesmoProduto(a.nome, item.nome));
+    if (!jaEsta || clienteCitou(item, textos)) return true;
+    removidos.push(item);
+    return false;
+  });
+  if (!removidos.length) return plano;
+  console.warn(
+    `[Trava] ${conversationId}: ${removidos.length} item(ns) tirado(s) do lote porque j\xE1 est\xE3o no carrinho e o cliente n\xE3o pediu de novo: ${removidos.map((i) => `${i.nome}${i.variacao ? ` (${i.variacao})` : ""}`).join(", ")}`
+  );
+  const pendenciasAgente = plano.pendenciasAgente.filter((p) => !removidos.some((r) => mesmoProduto(r.nome, p.produto)));
+  if (!lote.length && !pendenciasAgente.length) {
+    return { ...plano, acao: "JA_NO_CARRINHO", lote: [], pendenciasAgente: [], jaNoCarrinho: removidos };
+  }
+  return { ...plano, lote, pendenciasAgente };
+}
+// Alteração ("substituir") precisa apontar um item que está no carrinho: sem
+// produto_id (ou com um que não está lá), procura pelo nome; um só = usa o dele,
+// vários = pergunta qual, nenhum = vira item novo (não há o que substituir).
+function ajustarAlteracoes(plano, noCarrinho, conversationId = "") {
+  if (plano.acao !== "PROCESSAR") return plano;
+  const comId = noCarrinho.filter((i) => i.produto_id);
+  const pendenciasAgente = [...plano.pendenciasAgente];
+  const lote = [];
+  for (const item of plano.lote) {
+    if (item.modo_atualizacao !== "substituir" || comId.some((i) => i.produto_id === item.produto_id)) {
+      lote.push(item);
+      continue;
+    }
+    const candidatos = comId.filter((i) => mesmoProduto(i.nome, item.nome));
+    if (candidatos.length === 1) {
+      lote.push({ ...item, produto_id: candidatos[0].produto_id });
+    } else if (candidatos.length > 1) {
+      console.warn(`[Plano] ${conversationId}: altera\xE7\xE3o de "${item.nome}" amb\xEDgua no carrinho (${candidatos.length} itens); perguntando`);
+      pendenciasAgente.push({
+        codigo: "ITEM_AMBIGUO",
+        produto: item.nome,
+        campo: "produto",
+        opcoes: candidatos.map((i) => i.nome),
+        pergunta: `Qual item do carrinho voc\xEA quer alterar para ${formatarNumero(item.quantidade ?? 1)}${ehPeso(item.unidade) ? ` ${item.unidade}` : ""}? ${listarOpcoes(candidatos.map((i) => i.nome))}?`,
+        item_index: null,
+        origem: "agente"
+      });
+    } else {
+      console.warn(`[Plano] ${conversationId}: altera\xE7\xE3o de "${item.nome}" sem item no carrinho; tratada como item novo`);
+      lote.push({ ...item, produto_id: null, modo_atualizacao: null });
+    }
+  }
+  return { ...plano, lote, pendenciasAgente };
+}
+function linhaCarrinho(i) {
+  const peso = i.unidade === "kg" || i.unidade === "g";
+  const qtd = i.quantidade ?? 1;
+  const base = peso ? `${qtd} ${i.unidade} de ${i.nome}` : `${qtd}x ${i.nome}`;
+  const id = i.produto_id ? ` [produto_id ${i.produto_id}]` : "";
+  return `${base}${i.variacao ? ` (${i.variacao})` : ""}${i.tamanho ? ` (tamanho ${i.tamanho})` : ""}${id}`;
+}
+function mesmoProduto(a, b) {
+  const ka = chaveProduto(a);
+  const kb = chaveProduto(b);
+  if (!ka || !kb) return false;
+  return ka === kb || ` ${kb} `.includes(` ${ka} `) || ` ${ka} `.includes(` ${kb} `);
+}
+function completarProdutos(pendencias, lote) {
+  return pendencias.map(
+    (p) => !p.produto && p.item_index !== null && lote[p.item_index] ? { ...p, produto: lote[p.item_index].nome } : p
+  );
+}
+function canalDoTexto(textos) {
+  for (const t of [...textos].reverse()) {
+    const n = normalizarTexto(t);
+    if (/consumo proprio|pra consumo|para consumo|uso proprio|\b(e|eh|vai ser|sera) (pra|para) mim\b|\bcomo (pessoa fisica|pf|cliente)\b/.test(n)) return "Cliente";
+    const negaRevenda = /\b(nao|nem)\b.{0,20}(revend|revenda)/.test(n);
+    if (!negaRevenda && /(pra|para) (revenda|revender)\b|\bsou revendedor|\bsomos revendedores|\bcomo (revenda|revendedor|pj)\b|\bpreco de revenda\b/.test(n)) return "Revenda";
+  }
+  return null;
+}
+async function resolverCanal(c, estado, textosAgora, canalDoAgenteAgora, textosAntes) {
+  const variavel = normalizarCanal((await lerVariaveis(c)).get(c.cfg.varCanal));
+  const agora = canalDoTexto(textosAgora) ?? canalDoAgenteAgora;
+  if (agora) return { canal: agora, origem: "cliente", variavel };
+  const pretendido = estado.dados_pedido.canal_pretendido;
+  if (pretendido) {
+    const itens = await buscarCarrinho(c.sistema, c.conversationId);
+    await salvarEstado(c.db, { ...estado, dados_pedido: { ...estado.dados_pedido, canal_pretendido: void 0 } });
+    if (itens && itens.length === 0) {
+      console.log(`[Canal] ${c.conversationId}: carrinho esvaziado; usando o canal pedido antes (${pretendido})`);
+      return { canal: pretendido, origem: "cliente", variavel };
+    }
+  }
+  if (variavel) return { canal: variavel, origem: "recepcao", variavel };
+  if (estado.canal) return { canal: estado.canal, origem: estado.canal_origem ?? "cliente", variavel };
+  const antes = canalDoTexto(textosAntes);
+  if (antes) return { canal: antes, origem: "cliente", variavel };
+  return { canal: null, origem: null, variavel };
+}
+async function atualizarVariavelCanal(c, canal, atual) {
+  if (!canal || canal === atual) return;
+  try {
+    await setConversationVariable(c.conversationId, c.cfg.varCanal, canal, c.env.CHATVOLT_TOKEN, c.cfg.timeoutChatvoltMs);
+    console.log(`[Canal] ${c.conversationId}: vari\xE1vel ${c.cfg.varCanal} atualizada para ${canal}`);
+  } catch (err) {
+    console.warn(`[Canal] ${c.conversationId}: n\xE3o foi poss\xEDvel atualizar a vari\xE1vel ${c.cfg.varCanal}:`, err?.message ?? err);
+  }
+}
+async function executarProcessamento(c, proc) {
+  const { db, cfg, conversationId } = c;
+  if (!proc.plano) {
+    const estado2 = await carregarEstado(db, conversationId);
+    const pendencia = await buscarPendenciaAberta(db, conversationId);
+    await renovar(c);
+    const gravadosPeloWorker = await itensJaAdicionados(db, conversationId, proc.request_id);
+    const noCarrinho = await buscarCarrinho(c.sistema, conversationId);
+    const linhasCarrinho = (noCarrinho ?? gravadosPeloWorker).map(linhaCarrinho);
+    const prompt = buildAgentQueryPrompt({
+      estado: estado2,
+      pendencia,
+      contexto: proc.contexto,
+      novas: proc.source_mensagens,
+      hoje: hojeNoFuso(cfg.fusoHorario),
+      carrinho: linhasCarrinho
+    });
+    const bruta = await queryAgent(cfg.agentId, prompt, c.env.CHATVOLT_TOKEN, cfg.timeoutAgenteMs);
+    const resposta2 = interpretarRespostaAgente(bruta);
+    if (resposta2.status === "ERRO_INTERPRETACAO") {
+      console.warn(
+        `[Agente] ERRO_INTERPRETACAO em ${conversationId}: ${resposta2.motivo_erro} | ${bruta.length} caracteres | in\xEDcio: ${mascararTexto(truncar(bruta, 200))} | fim: ${mascararTexto(bruta.slice(-150))}`
+      );
+    } else {
+      if (LOG.detalhado) console.log(`[Agente] ${conversationId} resposta interpretada (${proc.request_id}):`, jsonMascarado(resposta2));
+      else
+        console.log(
+          `[Agente] ${conversationId} ${resposta2.status}: ${resposta2.itens.length} item(ns), ${resposta2.pendencias.length} pend\xEAncia(s)${resposta2.finalizar_compra ? ", pediu para fechar" : ""}`
+        );
+    }
+    const plano2 = aplicarTrava(
+      ajustarAlteracoes(montarPlano(resposta2, pendencia, proc.source_mensagens.map((m) => m.text), conversationId), noCarrinho ?? [], conversationId),
+      [...noCarrinho ?? [], ...gravadosPeloWorker],
+      conversationId
+    );
+    await salvarEstado(db, aplicarRespostaNoEstado(estado2, resposta2));
+    await atualizarProcessamento(db, proc, { resposta_agente: resposta2, plano: plano2, etapa: "INTERPRETADO" });
+  }
+  const plano = proc.plano;
+  if (plano.acao === "ERRO_INTERPRETACAO") {
+    return concluir(c, proc, MENSAGENS.erroInterpretacao());
+  }
+  if (plano.acao === "JA_NO_CARRINHO") {
+    return concluir(c, proc, MENSAGENS.jaNoCarrinho(plano.jaNoCarrinho ?? []));
+  }
+  if (plano.acao === "SEM_ACAO") {
+    const extras = plano.descartarPendencia ? [comandoEncerrarPendencia(db, conversationId, "DESCARTADA")] : [];
+    return concluir(c, proc, null, extras);
+  }
+  let estado = await carregarEstado(db, conversationId);
+  const textosAgora = [...plano.tinhaPendencia ? plano.mensagensOriginais : [], ...proc.source_mensagens.map((m) => m.text)];
+  const textosAntes = proc.contexto.filter((m) => m.from === "human").map((m) => m.text);
+  const canalDoAgente = proc.resposta_agente?.canal ?? null;
+  const canal = await resolverCanal(c, estado, textosAgora, canalDoAgente, textosAntes);
+  const requisicao = (canalFinal) => ({
+    conversationId,
+    requestId: proc.request_id,
+    sourceMessageId: proc.source_mensagens[proc.source_mensagens.length - 1]?.id ?? null,
+    sourceMessageIds: proc.source_mensagens.map((m) => m.id),
+    canal: canalFinal,
+    canal_origem: canalFinal === canal.canal ? canal.origem : "sistema",
+    telefone: estado.dados_cliente.telefone ?? null,
+    itens: plano.lote,
+    pedido: estado.dados_pedido,
+    dados_cliente: estado.dados_cliente
+  });
+  let canalGravado = null;
+  try {
+    if (ordem(proc.etapa) < ordem("VALIDADO")) {
+      await renovar(c);
+      const v = plano.lote.length ? await validarLote(c.sistema, requisicao(canal.canal)) : { valido: true, pendencias: [], canal: null, canalDoCadastro: false };
+      if (v.canal && (v.canalDoCadastro || v.canal !== estado.canal)) {
+        estado = { ...estado, canal: v.canal, canal_origem: v.canalDoCadastro ? "sistema" : canal.origem ?? estado.canal_origem };
+        await salvarEstado(db, estado);
+      }
+      const pendencias = mesclarPendencias(plano.pendenciasAgente, completarProdutos(v.pendencias, plano.lote));
+      await atualizarProcessamento(db, proc, { validacao: { pendencias, canal: v.canal }, etapa: "VALIDADO" });
+    }
+    const validacao = proc.validacao ?? { pendencias: [], canal: null };
+    if (validacao.pendencias.length) {
+      return abrirPendencia(c, proc, plano, plano.lote, plano.finalizar, validacao.pendencias);
+    }
+    const canalFinal = validacao.canal ?? canal.canal;
+    if (plano.lote.length && ordem(proc.etapa) < ordem("ITENS_ADICIONADOS")) {
+      await renovar(c);
+      const r = await adicionarLote(c.sistema, requisicao(canalFinal));
+      if (!r.ok) return abrirPendencia(c, proc, plano, plano.lote, plano.finalizar, r.pendencias);
+      const extras = comandosConsumirMensagens(db, proc);
+      if (plano.tinhaPendencia) extras.push(comandoEncerrarPendencia(db, conversationId, "RESOLVIDA"));
+      await atualizarProcessamento(db, proc, { carrinho: r.dados, etapa: "ITENS_ADICIONADOS" }, extras);
+      canalGravado = canalFinal;
+      console.log(`[Queue] ${plano.lote.length} item(ns) gravados para ${conversationId}${r.dados.reprocessado || r.dados.duplicado ? " (API devolveu o resultado anterior: duplicado)" : ""}`);
+    }
+  } catch (err) {
+    if (err instanceof CanalDivergente) {
+      console.warn(`[Canal] ${conversationId}: carrinho j\xE1 tem itens de outro canal; pedido como ${canal.canal ?? "?"} n\xE3o gravado`);
+      if (canal.canal) {
+        const atual = await carregarEstado(db, conversationId);
+        await salvarEstado(db, { ...atual, dados_pedido: { ...atual.dados_pedido, canal_pretendido: canal.canal } });
+      }
+      return concluir(c, proc, MENSAGENS.canalDivergente(canal.canal));
+    }
+    throw err;
+  }
+  await atualizarVariavelCanal(c, canalGravado, canal.variavel);
+  const mensagem = MENSAGENS.itensAdicionados(plano.lote, proc.carrinho);
+  return concluir(c, proc, mensagem);
+}
+async function abrirPendencia(c, proc, plano, lote, finalizar, pendenciasBrutas) {
+  const pendencias = completarProdutos(pendenciasBrutas, plano.lote);
+  const mensagem = MENSAGENS.pendencias(pendencias);
+  console.log(
+    `[Queue] ${pendencias.length} pend\xEAncia(s) em ${c.conversationId}; ${proc.carrinho ? "itens j\xE1 gravados, falta resolver para fechar" : "nada foi adicionado ao carrinho"}`
+  );
+  const cmd = comandoSalvarPendencia(
+    c.db,
+    {
+      conversation_id: c.conversationId,
+      request_id: proc.request_id,
+      lote_original: lote,
+      perguntas: pendencias,
+      mensagens_originais: plano.mensagensOriginais,
+      finalizar
+    },
+    mensagem,
+    c.cfg.pendenciaTtlMs
+  );
+  return concluir(c, proc, mensagem, [cmd]);
+}
+async function concluir(c, proc, mensagem, extras = []) {
+  await atualizarProcessamento(c.db, proc, { mensagem_cliente: mensagem }, [...comandosConsumirMensagens(c.db, proc), ...extras]);
+  let enviadaEm = proc.mensagem_enviada_em;
+  if (mensagem && !enviadaEm) {
+    await enviar(c, mensagem);
+    enviadaEm = Date.now();
+  }
+  await atualizarProcessamento(c.db, proc, { mensagem_enviada_em: enviadaEm, status: "CONCLUIDO", etapa: "CONCLUIDO" });
+  console.log(`[Queue] processamento ${proc.request_id} conclu\xEDdo para ${c.conversationId}`);
+}
+
+// src/handlers/diagnostico.ts
+var TABELAS = ["locks", "estado_conversas", "processamentos", "mensagens_processadas", "pendencias"];
+function erroTexto(err) {
+  return mascararTexto(String(err?.message ?? err)).slice(0, 300);
+}
+async function diagnosticar(env, conversationId) {
+  const cfg = lerConfig(env);
+  const causas = [];
+  const out = {
+    bindings: {
+      WORKER_DB: !!env.WORKER_DB && typeof env.WORKER_DB.prepare === "function",
+      QUEUE_BINDING: !!(env.QUEUE_BINDING || env.CHAT_QUEUE),
+      SISTEMA_SERVICE: !!env.SISTEMA_SERVICE
+    },
+    configuracao: {
+      CHATVOLT_TOKEN: !!env.CHATVOLT_TOKEN,
+      WEBHOOK_SECRET: !!env.WEBHOOK_SECRET,
+      SISTEMA_API_TOKEN: !!env.SISTEMA_API_TOKEN,
+      AGENT_ID: cfg.agentId,
+      AGENT_ID_origem: env.AGENT_ID ? "vari\xE1vel do Worker" : "padr\xE3o do c\xF3digo",
+      SISTEMA_API_URL: cfg.sistemaApiUrl
+    }
+  };
+  if (!env.WORKER_DB) causas.push("Binding WORKER_DB (D1) n\xE3o existe no Worker. O consumer falha antes de processar.");
+  if (!env.CHATVOLT_TOKEN) causas.push("Segredo CHATVOLT_TOKEN n\xE3o configurado. O consumer n\xE3o consegue ler o hist\xF3rico.");
+  const d1 = {};
+  if (env.WORKER_DB) {
+    try {
+      const r = await env.WORKER_DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all();
+      const existentes = (r.results ?? []).map((x) => x.name);
+      const faltando = TABELAS.filter((t) => !existentes.includes(t));
+      d1.ok = faltando.length === 0;
+      d1.tabelas_faltando = faltando;
+      if (faltando.length) causas.push(`Tabelas faltando no D1: ${faltando.join(", ")}. Rode o SQL de cria\xE7\xE3o no console do D1 ligado a WORKER_DB.`);
+    } catch (err) {
+      d1.ok = false;
+      d1.erro = erroTexto(err);
+      causas.push("N\xE3o foi poss\xEDvel consultar o D1 ligado a WORKER_DB.");
+    }
+  }
+  out.d1 = d1;
+  if (conversationId && env.WORKER_DB && d1.ok) {
+    const db = env.WORKER_DB;
+    const agora = Date.now();
+    const estado = await db.prepare(
+      `SELECT job_pendente, job_enfileirado_em, ultimo_message_id, ultimo_processado_em, canal, canal_origem FROM estado_conversas WHERE conversation_id = ?1`
+    ).bind(conversationId).first();
+    const procs = await db.prepare(
+      `SELECT request_id, status, etapa, tentativas, ultimo_erro, resposta_agente, criado_em FROM processamentos
+         WHERE conversation_id = ?1 ORDER BY criado_em DESC LIMIT 5`
+    ).bind(conversationId).all();
+    const pend = await db.prepare(`SELECT status, perguntas, atualizado_em FROM pendencias WHERE conversation_id = ?1`).bind(conversationId).first();
+    const lock = await db.prepare(`SELECT expires_at FROM locks WHERE conversation_id = ?1`).bind(conversationId).first();
+    const processamentos = (procs.results ?? []).map((p) => {
+      let statusAgente = null;
+      try {
+        statusAgente = p.resposta_agente ? JSON.parse(p.resposta_agente).status : null;
+      } catch {
+      }
+      return {
+        request_id: String(p.request_id).slice(0, 12),
+        status: p.status,
+        etapa: p.etapa,
+        tentativas: p.tentativas,
+        status_agente: statusAgente,
+        ultimo_erro: p.ultimo_erro ? mascararTexto(String(p.ultimo_erro)).slice(0, 300) : null,
+        ha_segundos: Math.round((agora - Number(p.criado_em)) / 1e3)
+      };
+    });
+    out.conversa = {
+      estado: estado ? {
+        job_pendente: estado.job_pendente,
+        job_enfileirado_ha_segundos: estado.job_enfileirado_em ? Math.round((agora - Number(estado.job_enfileirado_em)) / 1e3) : null,
+        ultimo_message_id: estado.ultimo_message_id,
+        ultimo_processado_em: estado.ultimo_processado_em,
+        canal: estado.canal,
+        canal_origem: estado.canal_origem
+      } : null,
+      processamentos,
+      pendencia: pend ? { status: pend.status } : null,
+      lock_ativo: lock ? Number(lock.expires_at) > agora : false
+    };
+    if (!estado) {
+      causas.push("N\xE3o h\xE1 registro desta conversa no D1: o producer n\xE3o conseguiu gravar (confira WORKER_DB) ou o webhook n\xE3o foi chamado com este conversationId.");
+    } else if (estado.job_pendente === 1 && !processamentos.length) {
+      const seg = estado.job_enfileirado_em ? Math.round((agora - Number(estado.job_enfileirado_em)) / 1e3) : 0;
+      if (seg > 30) {
+        causas.push(
+          `Job enfileirado h\xE1 ${seg}s e o consumer nunca come\xE7ou. O Worker n\xE3o est\xE1 consumindo a fila: confira em Queues > (fila do QUEUE_BINDING) > Consumers se este Worker aparece. Se aparecer outro Worker, ele est\xE1 pegando os jobs.`
+        );
+      }
+    } else if (processamentos[0]?.status === "EM_ANDAMENTO" && processamentos[0]?.ultimo_erro) {
+      causas.push(`Processamento em retentativa. \xDAltimo erro: ${processamentos[0].ultimo_erro}`);
+    } else if (processamentos[0]?.status === "FALHOU") {
+      causas.push(`\xDAltimo processamento falhou: ${processamentos[0].ultimo_erro}`);
+    } else if (processamentos[0]?.status === "CONCLUIDO" && processamentos[0]?.status_agente === "SEM_ACAO") {
+      causas.push("O agente respondeu SEM_ACAO (n\xE3o viu pedido nas mensagens novas), ent\xE3o o Worker n\xE3o mandou nada. Confira o prompt do Agente Produtos.");
+    }
+    if (env.CHATVOLT_TOKEN) {
+      try {
+        const msgs = await getRecentMessages(conversationId, cfg.quantidadeMensagens, env.CHATVOLT_TOKEN, cfg.timeoutChatvoltMs);
+        const porFrom = {};
+        for (const m of msgs) porFrom[m.from || "(vazio)"] = (porFrom[m.from || "(vazio)"] ?? 0) + 1;
+        const ids = msgs.filter((m) => m.from === "human").map((m) => m.id);
+        const processadasRows = ids.length ? await db.prepare(`SELECT message_id FROM mensagens_processadas WHERE conversation_id = ?1 AND message_id IN (${ids.map((_, i) => `?${i + 2}`).join(",")})`).bind(conversationId, ...ids).all() : { results: [] };
+        const sel = selecionarMensagensNovas(msgs, {
+          processadas: new Set((processadasRows.results ?? []).map((x) => x.message_id)),
+          ultimoMessageId: estado?.ultimo_message_id ?? null,
+          ultimoProcessadoEm: estado?.ultimo_processado_em ?? null,
+          legadoLastMessageId: null,
+          historicoContexto: 0,
+          turnoJanelaMs: cfg.primeiraExecucaoJanelaMs,
+          turnoMaxMensagens: cfg.primeiraExecucaoMaxMensagens
+        });
+        const humanas = msgs.filter((m) => m.from === "human");
+        const ultima = humanas[humanas.length - 1];
+        out.chatvolt = {
+          ok: true,
+          total_mensagens: msgs.length,
+          por_from: porFrom,
+          ultima_humana: ultima ? { id: ultima.id, createdAt: ultima.createdAt, inicio: mascararTexto(ultima.text.slice(0, 40)) } : null,
+          novas_que_seriam_processadas_agora: sel.novas.length
+        };
+        if (!porFrom.human) {
+          causas.push(`O hist\xF3rico do Chatvolt n\xE3o tem nenhuma mensagem com from = "human" (valores vistos: ${Object.keys(porFrom).join(", ") || "nenhum"}).`);
+        }
+      } catch (err) {
+        out.chatvolt = { ok: false, erro: erroTexto(err) };
+        causas.push(`Falha ao ler o hist\xF3rico no Chatvolt: ${erroTexto(err)}`);
+      }
+    }
+  }
+  out.provaveis_causas = causas.length ? causas : ["Nenhum problema de configura\xE7\xE3o encontrado."];
+  return out;
+}
+
+// src/handlers/producer.ts
+function resposta(status, corpo) {
+  return new Response(JSON.stringify(corpo), {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
+  });
+}
+function extrairSegredo(request) {
+  const auth = request.headers.get("Authorization");
+  if (auth?.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
+  return request.headers.get("X-Webhook-Secret")?.trim() || null;
+}
+var INSTRUCAO_AGENTE = "Pedido recebido para processamento. Os itens AINDA N\xC3O foram adicionados. N\xE3o diga ao cliente que adicionou, registrou ou anotou, e n\xE3o liste itens nem pre\xE7os: o sistema vai enviar a confirma\xE7\xE3o ou as perguntas em instantes.";
+var ID_VALIDO = /^[A-Za-z0-9_\-:.]{1,200}$/;
+async function handleFetch(request, env, _ctx) {
+  const url = new URL(request.url);
+  if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
+    return resposta(200, {
+      status: "ok",
+      servico: "casa-do-doce-cloudflare",
+      timestamp: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  }
+  const ehDiagnostico = request.method === "GET" && url.pathname === "/diagnostico";
+  if (request.method !== "POST" && !ehDiagnostico) {
+    return resposta(405, { sucesso: false, erro: "M\xE9todo n\xE3o permitido. Utilize POST." });
+  }
+  if (!env.WEBHOOK_SECRET) {
+    console.error("[Producer] WEBHOOK_SECRET n\xE3o configurado; recusando requisi\xE7\xE3o.");
+    return resposta(500, { sucesso: false, erro: "Servi\xE7o n\xE3o configurado." });
+  }
+  const segredo = extrairSegredo(request) ?? (ehDiagnostico ? url.searchParams.get("segredo") : null);
+  if (!segredo || !await compararSegredo(segredo, env.WEBHOOK_SECRET)) {
+    return resposta(401, { sucesso: false, erro: "N\xE3o autorizado." });
+  }
+  if (ehDiagnostico) {
+    const conv = url.searchParams.get("conversationId")?.trim() || null;
+    return resposta(200, await diagnosticar(env, conv && ID_VALIDO.test(conv) ? conv : null));
+  }
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return resposta(400, { sucesso: false, erro: "Corpo da requisi\xE7\xE3o inv\xE1lido. Envie um JSON v\xE1lido." });
+  }
+  const conversationId = typeof body?.conversationId === "string" ? body.conversationId.trim() : "";
+  if (!conversationId || !ID_VALIDO.test(conversationId)) {
+    return resposta(400, { sucesso: false, erro: "O campo 'conversationId' \xE9 obrigat\xF3rio e deve ser v\xE1lido." });
+  }
+  const queue = env.QUEUE_BINDING || env.CHAT_QUEUE;
+  if (!queue || typeof queue.send !== "function") {
+    console.error("[Producer] binding da fila n\xE3o configurado.");
+    return resposta(500, { sucesso: false, erro: "Servi\xE7o n\xE3o configurado." });
+  }
+  const cfg = lerConfig(env);
+  const processingId = crypto.randomUUID();
+  let marcou = true;
+  let aviso;
+  try {
+    marcou = await marcarJobEnfileirado(env.WORKER_DB, conversationId, processingId, cfg.jobExpiraMs);
+  } catch (err) {
+    console.error(`[Producer] falha no D1 ao registrar job de ${conversationId}; enfileirando mesmo assim:`, descreverErro(err));
+    aviso = "D1 do Worker indispon\xEDvel (binding WORKER_DB ausente ou tabelas n\xE3o criadas). O consumer n\xE3o vai processar. Veja GET /diagnostico.";
+  }
+  if (!marcou) {
+    console.log(`[Producer] job j\xE1 pendente para ${conversationId}; nova mensagem ser\xE1 lida por ele.`);
+    return resposta(202, { status: "recebido", enfileirado: false, motivo: "processamento_ja_agendado", conversationId, instrucao_agente: INSTRUCAO_AGENTE });
+  }
+  const payload = { conversationId, processingId, enqueuedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  try {
+    await queue.send(payload, { delaySeconds: cfg.debounceSegundos });
+  } catch (err) {
+    console.error(`[Producer] erro ao enfileirar ${conversationId}:`, err);
+    await reverterJob(env.WORKER_DB, conversationId, processingId).catch(() => void 0);
+    return resposta(500, { sucesso: false, erro: "Falha interna ao enfileirar." });
+  }
+  return resposta(202, {
+    status: "recebido",
+    enfileirado: true,
+    conversationId,
+    processingId,
+    instrucao_agente: INSTRUCAO_AGENTE,
+    ...aviso ? { aviso } : {}
+  });
+}
+
+// src/index.ts
+var src_default = {
+  /** Producer: valida o segredo, evita jobs duplicados e enfileira a conversa. */
+  async fetch(request, env, ctx) {
+    return handleFetch(request, env, ctx);
+  },
+  /** Consumer: orquestra agente, API do Sistema e mensagens ao cliente. */
+  async queue(batch, env, ctx) {
+    return handleQueue(batch, env, ctx);
+  },
+  /** Limpeza diária do D1 do Worker. */
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(
+      limparRegistrosAntigos(env.WORKER_DB).catch((err) => console.error("[Cron] falha na limpeza:", err))
+    );
+  }
+};
+export {
+  src_default as default
+};
