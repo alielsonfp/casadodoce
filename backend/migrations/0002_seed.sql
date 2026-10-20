@@ -84,10 +84,10 @@ INSERT INTO produtos (nome, tamanho, massa, recheio, cobertura, preco, preco_num
 ('DAMASCO (CAMUFLADO)', 'M', '', '', '', 'R$ 2,40', 2.4, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Cliente', 0, 1),
 ('PRESTÍGIO BRANCO', 'P', '', '', '', 'R$ 2,00', 2, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Cliente', 0, 1),
 ('PRESTÍGIO BRANCO', 'M', '', '', '', 'R$ 2,40', 2.4, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Cliente', 0, 1),
-('PRESTIGÍO AO LEITE', 'P', '', '', '', 'R$ 2,00', 2, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Cliente', 0, 1);
+('PRESTÍGIO AO LEITE', 'P', '', '', '', 'R$ 2,00', 2, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Cliente', 0, 1);
 
 INSERT INTO produtos (nome, tamanho, massa, recheio, cobertura, preco, preco_numerico, unidade, classe, catalogo, canal, sob_consulta, ativo) VALUES
-('PRESTIGÍO AO LEITE', 'M', '', '', '', 'R$ 2,40', 2.4, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Cliente', 0, 1),
+('PRESTÍGIO AO LEITE', 'M', '', '', '', 'R$ 2,40', 2.4, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Cliente', 0, 1),
 ('BANANA', 'P', '', '', '', 'R$ 2,00', 2, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Cliente', 0, 1),
 ('BANANA', 'M', '', '', '', 'R$ 2,40', 2.4, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Cliente', 0, 1),
 ('CASTANHA', 'P', '', '', '', 'R$ 2,00', 2, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Cliente', 0, 1),
@@ -629,8 +629,8 @@ INSERT INTO produtos (nome, tamanho, massa, recheio, cobertura, preco, preco_num
 ('DAMASCO (CAMUFLADO)', 'M', '', '', '', 'R$ 2,04', 2.04, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Revenda', 0, 1),
 ('PRESTÍGIO BRANCO', 'P', '', '', '', 'R$ 1,70', 1.7, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Revenda', 0, 1),
 ('PRESTÍGIO BRANCO', 'M', '', '', '', 'R$ 2,04', 2.04, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Revenda', 0, 1),
-('PRESTIGÍO AO LEITE', 'P', '', '', '', 'R$ 1,70', 1.7, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Revenda', 0, 1),
-('PRESTIGÍO AO LEITE', 'M', '', '', '', 'R$ 2,04', 2.04, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Revenda', 0, 1),
+('PRESTÍGIO AO LEITE', 'P', '', '', '', 'R$ 1,70', 1.7, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Revenda', 0, 1),
+('PRESTÍGIO AO LEITE', 'M', '', '', '', 'R$ 2,04', 2.04, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Revenda', 0, 1),
 ('BANANA', 'P', '', '', '', 'R$ 1,70', 1.7, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Revenda', 0, 1),
 ('BANANA', 'M', '', '', '', 'R$ 2,04', 2.04, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Revenda', 0, 1),
 ('CASTANHA', 'P', '', '', '', 'R$ 1,70', 1.7, 'unidade', 'DOCES CAMUFLADOS', 'Doces', 'Revenda', 0, 1),

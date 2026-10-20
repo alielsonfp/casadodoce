@@ -603,7 +603,7 @@ const CATALOGO_COMPLETO_DADOS = [
     "Canal": "Cliente"
   },
   {
-    "Nome": "PRESTIGÍO AO LEITE",
+    "Nome": "PRESTÍGIO AO LEITE",
     "Tamanho": "P",
     "Massa": "",
     "Recheio": "",
@@ -615,7 +615,7 @@ const CATALOGO_COMPLETO_DADOS = [
     "Canal": "Cliente"
   },
   {
-    "Nome": "PRESTIGÍO AO LEITE",
+    "Nome": "PRESTÍGIO AO LEITE",
     "Tamanho": "M",
     "Massa": "",
     "Recheio": "",
@@ -6879,7 +6879,7 @@ const CATALOGO_COMPLETO_DADOS = [
     "Canal": "Revenda"
   },
   {
-    "Nome": "PRESTIGÍO AO LEITE",
+    "Nome": "PRESTÍGIO AO LEITE",
     "Tamanho": "P",
     "Massa": "",
     "Recheio": "",
@@ -6891,7 +6891,7 @@ const CATALOGO_COMPLETO_DADOS = [
     "Canal": "Revenda"
   },
   {
-    "Nome": "PRESTIGÍO AO LEITE",
+    "Nome": "PRESTÍGIO AO LEITE",
     "Tamanho": "M",
     "Massa": "",
     "Recheio": "",

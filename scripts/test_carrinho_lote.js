@@ -354,11 +354,28 @@ teste('Macaron/Macarons/"Macarrons sabores variados" -> MACARRONS (411), também
   assert.ok(busca.produtos.some(p => p.id === 411), JSON.stringify(busca));
 });
 
-teste('Bolo para corte + sabor: não adiciona, sugere a torta com produto_id; lote inteiro fica de fora', async () => {
+teste('Bolo para corte = torta por kg: com o sabor resolve a TORTA DE QUATRO LEITES COM MORANGO', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'Bolo para corte', variacao: 'Quatro Leites e Morango', quantidade: 12, unidade: 'kg' },
+    { nome: 'bolo pra corte quatro leites e morango', quantidade: 2, unidade: 'kg' },
+    { nome: 'Bolo de Corte 4 leites com morango', quantidade: 3, unidade: 'kg' }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.deepEqual(r.itens.map(i => [i.produto_id, i.quantidade, i.unidade]), [[220, 12, 'kg'], [220, 2, 'kg'], [220, 3, 'kg']]);
+  // sem sabor: pergunta qual torta, não escolhe
+  const semSabor = await validar(novaConversa(), [{ nome: 'bolo para corte', quantidade: 12, unidade: 'kg' }]);
+  assert.equal(semSabor.sucesso, false, JSON.stringify(semSabor));
+  assert.ok(pendencia(semSabor).opcoes?.length > 1, JSON.stringify(pendencia(semSabor)));
+  // e na busca
+  const busca = await post('/api/chatbot/buscar-produtos', { q: 'bolo para corte quatro leites', canal: 'Cliente' });
+  assert.ok(busca.produtos.some(p => p.id === 220), JSON.stringify(busca));
+});
+
+teste('Nome desconhecido com sabor: não adiciona, sugere parecidos com produto_id; lote inteiro fica de fora', async () => {
   const conv = novaConversa();
   const r = await adicionar(conv, [
     { nome: 'Prestigio Branco', tamanho: 'Mini', quantidade: 100 },
-    { nome: 'Bolo para corte', variacao: 'Quatro Leites e Morango', quantidade: 12, unidade: 'kg' }
+    { nome: 'Bolo confeitado', variacao: 'Quatro Leites e Morango', quantidade: 12, unidade: 'kg' }
   ]);
   assert.equal(r.codigo, 'ITENS_PENDENTES', JSON.stringify(r));
   const p = pendencia(r);
@@ -366,9 +383,6 @@ teste('Bolo para corte + sabor: não adiciona, sugere a torta com produto_id; lo
   assert.equal(p.codigo, 'PRODUTO_NAO_ENCONTRADO');
   assert.deepEqual(p.opcoes_detalhe.map(o => o.produto_id), [220]);
   assert.equal((await carrinho(conv)).itens.length, 0);
-  // escolhido pelo cliente: vai com o produto_id
-  const ok = await validar(novaConversa(), [{ produto_id: 220, quantidade: 12, unidade: 'kg' }]);
-  assert.equal(ok.sucesso, true, JSON.stringify(ok));
 });
 
 teste('Inexistente continua PRODUTO_NAO_ENCONTRADO sem sugestão inventada', async () => {

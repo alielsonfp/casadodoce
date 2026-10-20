@@ -98,8 +98,18 @@ const SYNONYM_MAP: Record<string, string> = {
   'macarron': 'macarrons'
 };
 
+// Nomes comerciais que no catálogo são outro produto: "bolo para corte" é a
+// torta vendida por kg ("bolo para corte quatro leites" = TORTA DE QUATRO LEITES...)
+const FRASES_SINONIMAS: Array<[RegExp, string]> = [
+  [/\bbolos?\s+(?:para|pra|de)\s+cortes?\b/g, 'torta']
+];
+
 export function sanitizarTermoBusca(termo: string): string {
   let limpo = normalizeText(termo);
+
+  for (const [frase, valor] of FRASES_SINONIMAS) {
+    limpo = limpo.replace(frase, valor);
+  }
 
   for (const [chave, valor] of Object.entries(SYNONYM_MAP)) {
     const reg = new RegExp(`\\b${chave}\\b`, 'gi');
