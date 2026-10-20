@@ -21,6 +21,7 @@ import {
   buscarClientePorTelefone,
   buscarEnderecoPorCep,
   definirRevendaAprovada,
+  registrarConversaCliente,
   buscarPedidoPorId,
   buscarProdutoPorId,
   buscarProdutos,
@@ -1032,11 +1033,15 @@ app.patch('/api/admin/usuarios/:id', authMiddleware, rbacMiddleware(['admin']), 
 // 9.1. SINCRONIZAÇÃO ASSÍNCRONA COM CHATVOLT CRM
 // =========================================================================
 async function sincronizarChatvoltCliente(
+  db: D1Database,
   apiKey: string | undefined,
   conversationId: string | undefined,
-  cliente: { nome: string; telefone: string; endereco?: string; revenda_aprovada?: number }
+  cliente: { id: number; nome: string; telefone: string; endereco?: string; revenda_aprovada?: number }
 ): Promise<void> {
-  if (!apiKey || !ehConversaChatvolt(conversationId)) return;
+  if (!ehConversaChatvolt(conversationId)) return;
+  // guarda a conversa: a aprovação/revogação de Revenda atualiza o canal dela
+  await registrarConversaCliente(db, cliente.id, conversationId);
+  if (!apiKey) return;
 
   const urlBase = 'https://api.chatvolt.ai';
   const headers = {
@@ -1184,6 +1189,14 @@ app.patch('/api/admin/clientes/:id/revenda', authMiddleware, rbacMiddleware(['ad
   const observacao = String(body.observacao || '').trim();
   const user = c.get('user');
   const cliente = await definirRevendaAprovada(c.env.DB, id, aprovada, user.id, observacao);
+
+  // Troca o canal da última conversa do cliente (ex.: a da triagem, que
+  // ficou como Cliente) sem esperar a próxima consulta
+  const conversa = cliente?.ultima_conversa_id;
+  const canalConversa = aprovada ? 'Revenda' : 'Cliente';
+  const conversaAtualizada = c.env.CHATVOLT_API_KEY && ehConversaChatvolt(conversa)
+    ? await salvarVariavelChatvolt(conversa, 'canal', canalConversa, c.env.CHATVOLT_API_KEY)
+    : false;
   await registrarLogAuditoria(
     c.env.DB,
     user.id,
@@ -1197,6 +1210,7 @@ app.patch('/api/admin/clientes/:id/revenda', authMiddleware, rbacMiddleware(['ad
     sucesso: true,
     revenda_aprovada: aprovada,
     mensagem: aprovada ? 'Cliente aprovado para o canal Revenda.' : 'Revenda revogada: o cliente passa a ser atendido como Cliente.',
+    conversa_chatvolt: conversaAtualizada ? { conversationId: conversa, canal: canalConversa } : null,
     cliente: await comTelefonesExtras(c.env.DB, cliente)
   });
 });
@@ -2148,7 +2162,7 @@ const handleChatbotCliente = async (c: any) => {
     }
 
     if (conversationId && c.executionCtx) {
-      c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
+      c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
     }
 
     if (cadastroParcial) {
@@ -2190,7 +2204,7 @@ const handleChatbotCliente = async (c: any) => {
     }
 
     if (conversationId && c.executionCtx) {
-      c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
+      c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
     }
 
     return c.json({
@@ -2217,7 +2231,7 @@ const handleChatbotCliente = async (c: any) => {
 
   const existe = !!cliente;
   if (existe && conversationId && c.executionCtx) {
-    c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.CHATVOLT_API_KEY, conversationId, cliente));
+    c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversationId, cliente));
   }
 
   return c.json({

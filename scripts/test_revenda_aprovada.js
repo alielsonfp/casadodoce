@@ -106,6 +106,8 @@ teste('0.1 só admin aprova; operador recebe 403; valor inválido = 400', async 
   assert.equal(a.cliente.revenda_aprovada, 1);
   assert.ok(a.cliente.revenda_aprovada_em);
   assert.equal(a.cliente.revenda_observacao, 'teste automatizado');
+  // sem conversa do Chatvolt registrada (IDs de teste não contam), nada a atualizar
+  assert.equal(a.conversa_chatvolt, null);
   const b = await definirRevenda(pfAmbulante.id, true);
   assert.equal(b.cliente.revenda_aprovada, 1);
 });

@@ -1314,6 +1314,15 @@ export async function definirRevendaAprovada(
   return await buscarClientePorId(db, id);
 }
 
+// Guarda a conversa do Chatvolt em que o cliente foi atendido por último
+export async function registrarConversaCliente(db: D1Database, id: number, conversationId: string): Promise<void> {
+  try {
+    await db.prepare('UPDATE clientes SET ultima_conversa_id = ? WHERE id = ?').bind(conversationId, id).run();
+  } catch (err) {
+    console.error('Falha ao registrar a conversa do cliente:', err);
+  }
+}
+
 export async function salvarOuAtualizarCliente(
   db: D1Database,
   dados: {

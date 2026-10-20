@@ -152,6 +152,7 @@ export interface Cliente {
   revenda_aprovada_em?: string | null;
   revenda_aprovada_por?: string | null;
   revenda_observacao?: string | null;
+  ultima_conversa_id?: string | null;
   criado_em?: string;
   atualizado_em?: string;
   total_pedidos?: number;

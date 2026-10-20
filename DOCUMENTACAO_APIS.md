@@ -575,6 +575,7 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/pe
 #### `GET / POST /api/chatbot/cliente`
 Verifica se o cliente já está cadastrado ou realiza o cadastro/atualização.
 * **Variáveis no Chatvolt**: com `conversationId` (`cmu...`) e cliente encontrado ou salvo, grava na conversa `cliente_nome`, `cliente_telefone`, `cliente_endereco` e `canal`: conversa sem canal recebe `Revenda` (cliente com `revenda_aprovada`) ou `Cliente` (o resto, PF ou PJ); canal já escolhido por cliente aprovado é mantido; `canal=Revenda` de cliente não aprovado é corrigido para `Cliente`.
+* **Última conversa**: a `conversationId` (formato Chatvolt) fica guardada no cadastro (`ultima_conversa_id`) para a aprovação/revogação de Revenda atualizar o canal dela.
 * **Resposta da consulta**: com cliente encontrado, traz também `revenda_aprovada` (true/false) e `canal_padrao` (`Revenda` ou `Cliente`).
 * **`tipo_pessoa`**: só muda quando é informado (ou vem CNPJ). Atualização sem tipo mantém o do cadastro.
 * **Deduplicação Inteligente**: Compara pelos **últimos 8 dígitos** do telefone, dispensando inconsistências de DDI (`55`), DDD ou 9º dígito.
@@ -726,6 +727,7 @@ curl -X GET "https://casadodoce-sistema.anderson-9d7.workers.dev/api/admin/clien
 
 #### `PATCH /api/admin/clientes/:id/revenda` (Apenas `admin`)
 Aprova ou revoga o canal Revenda do cliente, independente de PF/PJ. Grava `revenda_aprovada`, `revenda_aprovada_em`, `revenda_aprovada_por` (usuário) e `revenda_observacao` (na revogação, data e responsável passam a ser os da revogação) e registra `APROVAR_REVENDA`/`REVOGAR_REVENDA` em `logs_auditoria`. No painel: botão de loja na lista de clientes.
+* **Conversa no Chatvolt**: grava na hora `canal` = `Revenda` (aprovação) ou `Cliente` (revogação) na última conversa do cliente (`ultima_conversa_id`, guardada quando a Recepção consulta/cadastra o cliente com `conversationId`). Ex.: a conversa da triagem, que estava como Cliente, passa a Revenda sem esperar uma conversa nova. A resposta traz `conversa_chatvolt: { conversationId, canal }`, ou `null` se o cliente ainda não tem conversa registrada.
 
 ##### 💻 cURL:
 ```bash
