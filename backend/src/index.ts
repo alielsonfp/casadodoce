@@ -1610,13 +1610,15 @@ const handleChatbotLote = (gravar: boolean) => async (c: any) => {
 
   const { canal, itens: novos, modos, avisos, dados } = validacao;
   if (!gravar) {
+    // o que adicionar-lote faria com cada item no carrinho atual (adicionado/somado/substituido)
+    const { operacoes: previstas } = aplicarItens(itensDoCarrinho(carrinhoAtual), novos, modos);
     logChatbot(rota, conversationId, 'LOTE_VALIDO', 200, inicioMs);
     return c.json({
       sucesso: true,
       codigo: 'LOTE_VALIDO',
       mensagem: 'Todos os itens são válidos. Nada foi gravado.',
       canal,
-      itens: novos.map(i => ({ ...i, ...camposPreco(i) })),
+      itens: novos.map((i, idx) => ({ ...i, ...camposPreco(i), operacao: previstas[idx] })),
       total_lote: totalItens(novos),
       ...resumoPrecoItens(novos),
       avisos

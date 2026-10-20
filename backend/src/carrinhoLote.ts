@@ -62,6 +62,7 @@ export interface EntradaItem {
   quantidade?: number | string;
   unidade?: string;
   observacao?: string;
+  descricao_personalizacao?: string;
   modo_atualizacao?: string;
 }
 
@@ -742,8 +743,9 @@ async function opcoesDaCategoria(db: D1Database, canal: Canal, pedido: PedidoCat
       ? await buscarProdutosPorAlgumaPalavra(db, [cat.palavra], canal)
       : await listarProdutosDoCatalogo(db, canal, cat.catalogo);
     const produtos = brutos.filter(p =>
-      // linha de cabeçalho da classe cadastrada como produto ("DOCES ESPECIAIS")
-      normalizeText(p.nome) !== normalizeText(p.classe || '') &&
+      // linha de cabeçalho da classe cadastrada como produto ("DOCES ESPECIAIS", sob consulta);
+      // BENTÔ CAKE e MINI MAÇÃ CARAMELIZADA têm o nome da classe e preço: são produtos
+      !(normalizeText(p.nome) === normalizeText(p.classe || '') && semPrecoDefinido(p)) &&
       (!cat.parteDoNome || chaveNome(p.nome).split(' ').includes(cat.palavra))
     );
     let nomes = unicos(preferirSemRestricao(produtos, texto).map(p =>
@@ -858,7 +860,8 @@ export async function resolverItem(
 
   const qtd = resolverQuantidade(p, entrada, exigirQuantidade);
   if (!qtd.ok) return qtd;
-  const observacao = String(entrada.observacao || '').trim();
+  // descricao_personalizacao (tema, decoração, frase) entra na observação: não pode se perder
+  const observacao = unicos([entrada.observacao, entrada.descricao_personalizacao].map(v => String(v || '').trim())).join('; ');
   return { ok: true, item: montarItem(p, qtd.quantidade, qtd.unidade, observacao), produto: p };
 }
 

@@ -440,6 +440,10 @@ teste('Categoria genérica nunca vira produto: CATEGORIA_INCOMPLETA com opções
   assert.ok(b.opcoes.includes('BOLO DE POTE BRIGADEIRO') && b.opcoes.includes('BOLO DE LARANJA'), JSON.stringify(b.opcoes));
   const t = pendencia(await validar(novaConversa(), [{ nome: 'torta', quantidade: 1.5, unidade: 'kg' }]));
   assert.equal(t.opcoes.filter(o => /DECORADA/.test(o)).length, 1, JSON.stringify(t.opcoes));
+  // cabeçalho sob consulta ("DOCES ESPECIAIS") sai das opções; produto real com o nome da classe fica
+  const rev = pendencia(await validar(novaConversa(), [{ nome: 'doces', quantidade: 20 }], await revendaAprovada()));
+  assert.equal(rev.codigo, 'CATEGORIA_INCOMPLETA', JSON.stringify(rev));
+  assert.ok(rev.opcoes.includes('MINI MAÇÃ CARAMELIZADA'), JSON.stringify(rev.opcoes));
   // endpoint de item: mesma regra, nada gravado
   const conv = novaConversa();
   const item = await post('/api/chatbot/carrinho/item', { conversationId: conv, canal: 'Cliente', nome: 'salgadinho', quantidade: 20 });
@@ -482,10 +486,16 @@ teste('Variação que não existe no cadastro não some: "torta quatro leites" +
   assert.equal((await carrinho(conv)).itens.length, 0);
   // também com tamanho escolhido e em cadastro único com tamanho
   assert.equal(pendencia(await validar(novaConversa(), [{ nome: 'beijinho', tamanho: 'P', variacao: 'bombom', quantidade: 10 }])).codigo, 'VARIACAO_INVALIDA');
-  // personalização vai em observacao
+  // personalização vai em observacao (ou descricao_personalizacao, que entra na observação)
   const deco = pendencia(await validar(novaConversa(), [{ nome: 'torta decorada', tamanho: 'P', variacao: 'tema futebol', quantidade: 1 }]));
   assert.equal(deco.codigo, 'VARIACAO_INVALIDA');
   assert.match(deco.mensagem, /observacao/);
+  const pers = await validar(novaConversa(), [
+    { nome: 'torta decorada', tamanho: 'P', quantidade: 1, descricao_personalizacao: 'tema futebol' },
+    { nome: 'torta decorada', tamanho: 'M', quantidade: 1, observacao: 'vela 5 anos', descricao_personalizacao: 'tema futebol' }
+  ]);
+  assert.equal(pers.sucesso, true, JSON.stringify(pers));
+  assert.deepEqual(pers.itens.map(i => i.observacao), ['tema futebol', 'vela 5 anos; tema futebol']);
   // variação que existe no cadastro, ou neutra, continua valendo
   const ok = await validar(novaConversa(), [
     { nome: 'beijinho', tamanho: 'P', variacao: 'tradicional', quantidade: 10 },
@@ -504,6 +514,12 @@ teste('Lote com modo_atualizacao: "a torta queria de 1,5 kg" substitui; padrão 
   const a = await adicionar(conv, [{ nome: 'torta quatro leites', quantidade: 1, unidade: 'kg' }]);
   assert.equal(a.itens_adicionados[0].operacao, 'adicionado');
   const id = a.itens_adicionados[0].produto_id;
+
+  // validar-lote mostra o que aconteceria, sem gravar
+  const previa = await validar(conv, [{ produto_id: id, quantidade: 1.5, unidade: 'kg', modo_atualizacao: 'substituir' }]);
+  assert.equal(previa.itens[0].operacao, 'substituido', JSON.stringify(previa));
+  assert.equal((await validar(conv, [{ produto_id: id, quantidade: 1.5, unidade: 'kg' }])).itens[0].operacao, 'somado');
+  assert.equal((await carrinho(conv)).itens[0].quantidade, 1);
 
   const somado = await adicionar(conv, [{ produto_id: id, quantidade: 1.5, unidade: 'kg' }]);
   assert.equal(somado.itens_adicionados[0].operacao, 'somado');
