@@ -400,6 +400,9 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
 }
 ```
 
+##### Mensagens das pendências
+`mensagem` é escrita **para o cliente** (o Worker de pedidos repassa o texto direto na conversa) e cita as `opcoes` exatamente como vêm na lista. Orientação para o agente (o que fazer, o que não fazer) vem em `mensagem_agente`. Em `CATEGORIA_INCOMPLETA`, `opcoes` traz até 10 tipos e `opcoes_todas` a lista completa quando há mais.
+
 ##### Códigos de pendência:
 | Código | Campo | Quando |
 |---|---|---|

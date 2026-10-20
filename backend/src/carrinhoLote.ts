@@ -46,7 +46,9 @@ export interface Pendencia {
   opcoes_detalhe?: OpcaoProduto[];
   categoria?: string; // catálogo da categoria pedida (CATEGORIA_INCOMPLETA), para enviar o PDF
   termos_buscados?: string[];
-  mensagem: string;
+  opcoes_todas?: string[]; // CATEGORIA_INCOMPLETA: lista completa (opcoes traz só as primeiras)
+  mensagem: string; // vai direto ao cliente (o Worker de pedidos repassa)
+  mensagem_agente?: string; // orientação só para o agente
   atendimento_humano?: boolean;
 }
 
@@ -68,6 +70,7 @@ export interface EntradaItem {
 
 const ORDEM_TAMANHO = ['P', 'M', 'G'];
 const LIMITE_ITENS_LOTE = 50;
+const LIMITE_OPCOES_CATEGORIA = 10;
 
 // --- normalizações de entrada ---
 
@@ -292,7 +295,8 @@ function conferirVariacao(r: Resolucao, variacao: string): Resolucao {
       codigo: 'VARIACAO_INVALIDA',
       opcoes: [p.nome],
       opcoes_detalhe: opcoesDetalhe([p], new Map([[p.id, p.nome]])),
-      mensagem: `"${variacao}" não existe para ${p.nome} no catálogo. Não adicione sem confirmar com o cliente: ${p.nome} sem "${variacao}", outro produto ou, se for um pedido personalizado, atendimento humano. Detalhe de decoração/personalização vai em observacao, não em variacao.`
+      mensagem: `Não temos ${p.nome} com "${variacao}". Deseja ${p.nome} sem "${variacao}" ou prefere outro produto?`,
+      mensagem_agente: `"${variacao}" não existe no cadastro de ${p.nome}: não adicione sem o cliente confirmar. Se for um pedido personalizado, encaminhe para atendimento humano. Tema/decoração/frase vai em observacao, não em variacao.`
     }
   };
 }
@@ -679,7 +683,8 @@ async function resolverPeloNucleo(
       termos_buscados: termos,
       opcoes: parecidos.map(p => rotulos.get(p.id)!),
       opcoes_detalhe: opcoesDetalhe(parecidos, rotulos),
-      mensagem: `"${nome}" não foi encontrado no catálogo. Produtos parecidos: ${listaOu(parecidos.map(p => rotulos.get(p.id)!))}. Confirme com o cliente antes de adicionar (envie o produto_id escolhido).`
+      mensagem: `Não encontramos "${nome}" no catálogo. Seria ${listaOu(parecidos.map(p => rotulos.get(p.id)!))}?`,
+      mensagem_agente: 'Produtos parecidos: confirme com o cliente antes de adicionar e reenvie com o produto_id escolhido.'
     }
   };
 }
@@ -766,19 +771,23 @@ async function pendenciaCategoria(
   nome: string,
   variacao: string
 ): Promise<PendenciaItem> {
-  const opcoes = await opcoesDaCategoria(db, canal, pedido, `${nome} ${variacao}`);
-  const exemplos = opcoes.slice(0, 10).map(tituloProduto);
-  const tipo = listaOu(pedido.categorias.map(c => c.palavra));
-  const naoAchou = variacao ? `"${variacao}" não foi encontrado entre os produtos de ${listaOu(pedido.categorias.map(c => c.catalogo))}. ` : '';
+  const todas = (await opcoesDaCategoria(db, canal, pedido, `${nome} ${variacao}`)).map(tituloProduto);
+  // a mensagem vai direto ao cliente (o Worker repassa): poucas opções, escritas
+  // igual em opcoes e no texto para não serem repetidas entre parênteses
+  const opcoes = todas.slice(0, LIMITE_OPCOES_CATEGORIA);
+  const catalogos = listaOu(pedido.categorias.map(c => c.catalogo.toLowerCase()));
+  const naoAchou = variacao ? `Não encontramos "${variacao}" entre os ${catalogos}. ` : '';
+  const lista = todas.length > opcoes.length ? `${opcoes.join(', ')}, entre outras opções` : listaOu(opcoes);
+  const temos = opcoes.length ? ` Temos ${lista}.` : '';
   return {
     item: nome,
     campo: 'produto',
     codigo: 'CATEGORIA_INCOMPLETA',
     categoria: pedido.categorias.map(c => c.catalogo).join(', '),
     opcoes,
-    mensagem: `${naoAchou}"${nome}" é uma categoria, não um produto: pergunte ao cliente qual ${tipo} deseja` +
-      (exemplos.length ? ` (ex.: ${exemplos.join(', ')}${opcoes.length > exemplos.length ? ', entre outros' : ''})` : '') +
-      ' e mantenha a quantidade pedida. Nada foi adicionado.'
+    ...(todas.length > opcoes.length ? { opcoes_todas: todas } : {}),
+    mensagem: `${naoAchou}Qual tipo você deseja para ${nome.toLowerCase()}?${temos}`,
+    mensagem_agente: `"${nome}" é uma categoria, não um produto: pergunte o tipo e mantenha a quantidade pedida. Nada foi adicionado. Lista completa em opcoes_todas; o catálogo em PDF é o de ${pedido.categorias.map(c => c.catalogo).join(', ')}.`
   };
 }
 

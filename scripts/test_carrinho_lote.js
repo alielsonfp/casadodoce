@@ -382,6 +382,8 @@ teste('Nome desconhecido com sabor: não adiciona, sugere parecidos com produto_
   assert.equal(p.indice, 1);
   assert.equal(p.codigo, 'PRODUTO_NAO_ENCONTRADO');
   assert.deepEqual(p.opcoes_detalhe.map(o => o.produto_id), [220]);
+  assert.equal(p.mensagem, 'Não encontramos "Bolo confeitado" no catálogo. Seria TORTA DE QUATRO LEITES COM MORANGO?');
+  assert.match(p.mensagem_agente, /produto_id/);
   assert.equal((await carrinho(conv)).itens.length, 0);
 });
 
@@ -427,23 +429,30 @@ teste('Categoria genérica nunca vira produto: CATEGORIA_INCOMPLETA com opções
     assert.equal(p.codigo, 'CATEGORIA_INCOMPLETA', `${nome}: ${JSON.stringify(p)}`);
     assert.equal(p.categoria, categoria, nome);
     assert.equal(p.quantidade, 20, nome);
-    assert.ok(p.opcoes.length > 1, nome);
+    assert.ok(p.opcoes.length > 1 && p.opcoes.length <= 10, nome);
+    // a mensagem vai direto ao cliente: pergunta, com as opções escritas como em opcoes; orientação fica em mensagem_agente
+    assert.ok(p.mensagem.includes('?') && !/agente|pergunte|produto_id/i.test(p.mensagem), p.mensagem);
+    assert.ok(p.opcoes.every(o => p.mensagem.includes(o)), p.mensagem);
+    assert.match(p.mensagem_agente, /mantenha a quantidade/);
   }
+  const todas = (p) => (p.opcoes_todas || p.opcoes).map(o => o.toUpperCase());
   // "salgadinho" = mini; as opções são do catálogo (MINI PASTÉIS DE FORNO existe), nunca os palitos
   const s = pendencia(await validar(novaConversa(), [{ nome: 'salgadinhos', quantidade: 20 }]));
-  for (const o of ['MINI QUICHES', 'MINI EMPADAS', 'MINI PASTÉIS DE FORNO']) assert.ok(s.opcoes.includes(o), o);
-  assert.ok(s.opcoes.every(o => o.startsWith('MINI ')), JSON.stringify(s.opcoes));
+  for (const o of ['MINI QUICHES', 'MINI EMPADAS', 'MINI PASTÉIS DE FORNO']) assert.ok(todas(s).includes(o), o);
+  assert.ok(todas(s).every(o => o.startsWith('MINI ')), JSON.stringify(s.opcoes));
+  assert.equal(s.mensagem, `Qual tipo você deseja para salgadinhos? Temos ${s.opcoes.slice(0, -1).join(', ')} ou ${s.opcoes.at(-1)}.`);
   const sv = pendencia(await validar(novaConversa(), [{ nome: 'salgados variados', quantidade: 20 }]));
-  assert.ok(!sv.opcoes.some(o => /PALITOS/.test(o)), JSON.stringify(sv.opcoes));
+  assert.ok(!todas(sv).some(o => /PALITOS/.test(o)), JSON.stringify(sv.opcoes_todas));
   // bolo pela palavra no nome, em qualquer catálogo; torta decorada aparece uma vez (grupo)
   const b = pendencia(await validar(novaConversa(), [{ nome: 'bolo', quantidade: 1.5, unidade: 'kg' }]));
-  assert.ok(b.opcoes.includes('BOLO DE POTE BRIGADEIRO') && b.opcoes.includes('BOLO DE LARANJA'), JSON.stringify(b.opcoes));
+  assert.ok(todas(b).includes('BOLO DE POTE BRIGADEIRO') && todas(b).includes('BOLO DE LARANJA'), JSON.stringify(b.opcoes_todas));
+  assert.match(b.mensagem, /entre outras opções/);
   const t = pendencia(await validar(novaConversa(), [{ nome: 'torta', quantidade: 1.5, unidade: 'kg' }]));
-  assert.equal(t.opcoes.filter(o => /DECORADA/.test(o)).length, 1, JSON.stringify(t.opcoes));
+  assert.equal(todas(t).filter(o => /DECORADA/.test(o)).length, 1, JSON.stringify(t.opcoes_todas));
   // cabeçalho sob consulta ("DOCES ESPECIAIS") sai das opções; produto real com o nome da classe fica
   const rev = pendencia(await validar(novaConversa(), [{ nome: 'doces', quantidade: 20 }], await revendaAprovada()));
   assert.equal(rev.codigo, 'CATEGORIA_INCOMPLETA', JSON.stringify(rev));
-  assert.ok(rev.opcoes.includes('MINI MAÇÃ CARAMELIZADA'), JSON.stringify(rev.opcoes));
+  assert.ok(todas(rev).includes('MINI MAÇÃ CARAMELIZADA'), JSON.stringify(rev.opcoes_todas));
   // endpoint de item: mesma regra, nada gravado
   const conv = novaConversa();
   const item = await post('/api/chatbot/carrinho/item', { conversationId: conv, canal: 'Cliente', nome: 'salgadinho', quantidade: 20 });
@@ -464,7 +473,7 @@ teste('Categoria + tipo: a variação diz o produto, dentro da categoria', async
   for (const variacao of ['brigadeiro', 'coxinha', 'xyz inexistente']) {
     const p = pendencia(await validar(novaConversa(), [{ nome: 'salgadinho', variacao, quantidade: 20 }]));
     assert.equal(p.codigo, 'CATEGORIA_INCOMPLETA', `${variacao}: ${JSON.stringify(p)}`);
-    assert.match(p.mensagem, new RegExp(`"${variacao}" não foi encontrado`));
+    assert.match(p.mensagem, new RegExp(`^Não encontramos "${variacao}" entre os salgados\\. Qual tipo`));
   }
   // torta + sabor segue a busca normal
   const tb = pendencia(await validar(novaConversa(), [{ nome: 'torta', variacao: 'bombom', quantidade: 1.5, unidade: 'kg' }]));
@@ -483,13 +492,15 @@ teste('Variação que não existe no cadastro não some: "torta quatro leites" +
   assert.equal(p.campo, 'variacao');
   assert.deepEqual(p.opcoes, ['TORTA QUATRO LEITES']);
   assert.equal(p.opcoes_detalhe.length, 1);
+  assert.equal(p.mensagem, 'Não temos TORTA QUATRO LEITES com "bombom". Deseja TORTA QUATRO LEITES sem "bombom" ou prefere outro produto?');
+  assert.match(p.mensagem_agente, /não adicione/);
   assert.equal((await carrinho(conv)).itens.length, 0);
   // também com tamanho escolhido e em cadastro único com tamanho
   assert.equal(pendencia(await validar(novaConversa(), [{ nome: 'beijinho', tamanho: 'P', variacao: 'bombom', quantidade: 10 }])).codigo, 'VARIACAO_INVALIDA');
   // personalização vai em observacao (ou descricao_personalizacao, que entra na observação)
   const deco = pendencia(await validar(novaConversa(), [{ nome: 'torta decorada', tamanho: 'P', variacao: 'tema futebol', quantidade: 1 }]));
   assert.equal(deco.codigo, 'VARIACAO_INVALIDA');
-  assert.match(deco.mensagem, /observacao/);
+  assert.match(deco.mensagem_agente, /observacao/);
   const pers = await validar(novaConversa(), [
     { nome: 'torta decorada', tamanho: 'P', quantidade: 1, descricao_personalizacao: 'tema futebol' },
     { nome: 'torta decorada', tamanho: 'M', quantidade: 1, observacao: 'vela 5 anos', descricao_personalizacao: 'tema futebol' }

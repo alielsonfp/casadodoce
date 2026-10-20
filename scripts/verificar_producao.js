@@ -50,7 +50,9 @@ passo('2. "20 doces" pergunta o tipo (não vira DOCES ESPECIAIS)', async () => {
 passo('3. "20 salgadinhos" pergunta o tipo com as opções mini do catálogo', async () => {
   const p = pendencia(await validar([{ nome: 'salgadinhos', quantidade: 20 }]));
   assert.equal(p.codigo, 'CATEGORIA_INCOMPLETA', JSON.stringify(p));
-  assert.ok(p.opcoes.includes('MINI QUICHES') && p.opcoes.every(o => o.startsWith('MINI ')), JSON.stringify(p.opcoes));
+  assert.ok(p.opcoes.includes('Mini Quiches') && p.opcoes.every(o => o.startsWith('Mini ')), JSON.stringify(p.opcoes));
+  // a mensagem vai direto ao cliente pelo Worker: sem instrução para o agente
+  assert.ok(!/agente|pergunte|produto_id/i.test(p.mensagem), p.mensagem);
   const tipo = await validar([{ nome: 'salgadinho', variacao: 'quiche de queijo', quantidade: 20 }]);
   assert.equal(tipo.sucesso, true, JSON.stringify(tipo));
   assert.equal(tipo.itens[0].nome, 'MINI QUICHES (Queijo)');
