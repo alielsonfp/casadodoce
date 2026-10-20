@@ -136,6 +136,10 @@ export interface Customer {
   apartamento?: string;
   bloco?: string;
   endereco_pendente?: number;
+  revenda_aprovada?: number;
+  revenda_aprovada_em?: string | null;
+  revenda_aprovada_por?: string | null;
+  revenda_observacao?: string | null;
   criado_em?: string;
   atualizado_em?: string;
   total_pedidos?: number;

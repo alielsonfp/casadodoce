@@ -1295,6 +1295,25 @@ export async function buscarClientePorId(db: D1Database, id: number): Promise<Cl
   return await db.prepare('SELECT * FROM clientes WHERE id = ? LIMIT 1').bind(id).first<Cliente>();
 }
 
+// Aprovação comercial para o canal Revenda (independe de PF/PJ). Na revogação
+// a data e o responsável passam a ser os da revogação.
+export async function definirRevendaAprovada(
+  db: D1Database,
+  id: number,
+  aprovada: boolean,
+  usuarioId: string | null,
+  observacao: string
+): Promise<Cliente | null> {
+  await db.prepare(`
+    UPDATE clientes SET
+      revenda_aprovada = ?, revenda_aprovada_em = datetime('now', 'localtime'),
+      revenda_aprovada_por = ?, revenda_observacao = ?,
+      atualizado_em = datetime('now', 'localtime')
+    WHERE id = ?
+  `).bind(aprovada ? 1 : 0, usuarioId, observacao || null, id).run();
+  return await buscarClientePorId(db, id);
+}
+
 export async function salvarOuAtualizarCliente(
   db: D1Database,
   dados: {

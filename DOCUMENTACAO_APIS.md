@@ -54,6 +54,7 @@ Content-Type: application/json
 | | `GET` | `/api/admin/clientes/:id` | Bearer JWT | Detalhes do cliente e histórico de compras |
 | | `POST` | `/api/admin/clientes` | Bearer JWT | Cadastro de cliente com deduplicação por 8 dígitos |
 | | `PUT` | `/api/admin/clientes/:id` | Bearer JWT | Atualização de dados cadastrais |
+| | `PATCH` | `/api/admin/clientes/:id/revenda` | Admin | Aprova ou revoga o canal Revenda do cliente |
 | | `DELETE` | `/api/admin/clientes/:id` | Admin | Exclusão de cliente |
 | **Pedidos (Kanban)** | `GET` | `/api/admin/pedidos` | Bearer JWT | Lista de pedidos com filtros de status/loja/data |
 | | `GET` | `/api/admin/pedidos/:id` | Bearer JWT | Detalhes completos do pedido |
@@ -149,8 +150,28 @@ curl -X GET "https://casadodoce-sistema.anderson-9d7.workers.dev/api/auth/me" \
 
 Endpoints consumidos pelas ferramentas do agente de IA no Chatvolt.
 
+#### 🔒 Autorização do canal Revenda
+`tipo_pessoa` (PF/PJ) é só dado cadastral. Preço, catálogo e carrinho de **Revenda** exigem cliente com `revenda_aprovada = 1`, marcado pela equipe no painel (`PATCH /api/admin/clientes/:id/revenda`). Um PJ novo começa sem aprovação; um ambulante pode ser PF aprovado.
+
+* **Onde vale**: busca de produtos, envio de catálogo (pelo canal pedido **e** pelo canal do catálogo encontrado: `tortas_revenda` com `canal=Cliente` também é bloqueado), item avulso, `validar-lote`, `adicionar-lote` e fechamento do pedido (conferido de novo, pois a aprovação pode ser revogada depois que os itens entraram). Também nas ações `buscar_produtos` e `enviar_catalogo` da rota raiz.
+* **Identificação**: pelo `telefone` da chamada; sem ele, pelo telefone já gravado no carrinho da conversa. A variável `canal` do Chatvolt **não** vale como prova. **O agente deve enviar sempre o `telefone`** nas ferramentas de produtos, catálogo, carrinho e fechamento.
+* **Falha fechada**: Revenda sem telefone, sem cliente encontrado ou sem aprovação retorna:
+
+```json
+{
+  "sucesso": false,
+  "codigo": "REVENDA_NAO_AUTORIZADA",
+  "campo": "canal",
+  "canal_permitido": "Cliente",
+  "motivo": "REVENDA_NAO_APROVADA",
+  "mensagem": "Este cliente ainda não está autorizado para o canal Revenda. Siga como Cliente ou encaminhe para triagem de Revenda."
+}
+```
+`motivo`: `TELEFONE_AUSENTE`, `CLIENTE_NAO_ENCONTRADO` ou `REVENDA_NAO_APROVADA`. É bloqueio comercial, não erro técnico: o agente segue como Cliente ou encaminha para a triagem de Revenda, sem informar preço de Revenda. Na busca, a resposta vem com `produtos: []`. Canal fora de `Cliente`/`Revenda` retorna `CANAL_INVALIDO`.
+* **Cliente aprovado** pode comprar como Cliente ou como Revenda; trocar de canal com itens no carrinho exige limpá-lo antes (`CANAL_DIVERGENTE`).
+
 #### `GET / POST /api/chatbot/produtos`
-Permite buscar produtos por termo, canal (`Cliente` ou `Revenda`), catálogo ou tamanho. Suporta buscas fonéticas sem acentos (ex: `alema` acha `TORTA ALEMÃ`, `limao` acha `TORTA DE LIMÃO`).
+Permite buscar produtos por termo, canal (`Cliente` ou `Revenda`; Revenda exige `telefone` de cliente aprovado, veja *Autorização do canal Revenda*), catálogo ou tamanho. Suporta buscas fonéticas sem acentos (ex: `alema` acha `TORTA ALEMÃ`, `limao` acha `TORTA DE LIMÃO`).
 
 ##### 💻 cURL:
 ```bash
@@ -514,6 +535,7 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/en
 #### `POST /api/chatbot/pedido` (Fechar Carrinho)
 Finaliza o carrinho e gera um novo pedido registrado no D1.
 * **Proteção contra Duplicidade**: Se o robô repetir a chamada nos últimos 5 minutos, o sistema devolve o pedido já existente com `"duplicado": true`.
+* **Revenda**: carrinho de Revenda só fecha se o cliente (pelo `telefone` da chamada ou do carrinho) ainda tiver `revenda_aprovada`; senão `REVENDA_NAO_AUTORIZADA` e o carrinho precisa ser limpo e montado como Cliente.
 * **Validação de Entrega**: Se o pedido for do tipo `"entrega"` e faltarem o nome ou endereço do cliente, o sistema recusa com mensagem explicativa para o bot solicitar os dados faltantes.
 
 ##### 💻 cURL:
@@ -552,7 +574,8 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/pe
 
 #### `GET / POST /api/chatbot/cliente`
 Verifica se o cliente já está cadastrado ou realiza o cadastro/atualização.
-* **Variáveis no Chatvolt**: com `conversationId` (`cmu...`) e cliente encontrado ou salvo, grava na conversa `cliente_nome`, `cliente_telefone`, `cliente_endereco` e, **só se a conversa ainda não tiver `canal`**, `canal` = `Revenda` (cadastro PJ) ou `Cliente` (o resto). Troca de canal durante a conversa fica com o Worker.
+* **Variáveis no Chatvolt**: com `conversationId` (`cmu...`) e cliente encontrado ou salvo, grava na conversa `cliente_nome`, `cliente_telefone`, `cliente_endereco` e `canal`: conversa sem canal recebe `Revenda` (cliente com `revenda_aprovada`) ou `Cliente` (o resto, PF ou PJ); canal já escolhido por cliente aprovado é mantido; `canal=Revenda` de cliente não aprovado é corrigido para `Cliente`.
+* **Resposta da consulta**: com cliente encontrado, traz também `revenda_aprovada` (true/false) e `canal_padrao` (`Revenda` ou `Cliente`).
 * **`tipo_pessoa`**: só muda quando é informado (ou vem CNPJ). Atualização sem tipo mantém o do cadastro.
 * **Deduplicação Inteligente**: Compara pelos **últimos 8 dígitos** do telefone, dispensando inconsistências de DDI (`55`), DDD ou 9º dígito.
 * **Sincronização com Chatvolt CRM**: Dispara em background (`c.executionCtx.waitUntil`) a gravação das variáveis (`cliente_nome`, `cliente_telefone`, `cliente_endereco`) e transfere a conversa para a etapa **"Cliente Cadastrado"** (`cmt1oux6g0338bzi7vknnfv00`).
@@ -598,7 +621,7 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/cl
 #### `GET / POST /api/chatbot/enviar-catalogo` (Envio de Catálogo PDF via WhatsApp)
 Dispara o envio oficial do catálogo solicitado em arquivo binário PDF diretamente na conversa do WhatsApp através da API do Chatvolt.
 * **Banco de Dados D1 Integrado**: O sistema consulta a tabela `catalogos_pdf` no Cloudflare D1, que armazena os metadados oficiais e links diretos do Google Drive para download e visualização.
-* **Resolução Inteligente de Termos**: O robô ou operador pode passar o nome do arquivo (`Catalogo_Tortas_Cliente.pdf`), chave canônica (`tortas_cliente`), termo simples (`torta`, `bolo`, `doce`, `cesta`, `salgado`, `presente`) juntamente com o canal (`Cliente` ou `Revenda`), e o sistema localiza automaticamente o PDF correspondente no banco.
+* **Resolução Inteligente de Termos**: O robô ou operador pode passar o nome do arquivo (`Catalogo_Tortas_Cliente.pdf`), chave canônica (`tortas_cliente`), termo simples (`torta`, `bolo`, `doce`, `cesta`, `salgado`, `presente`) juntamente com o canal (`Cliente` ou `Revenda`), e o sistema localiza automaticamente o PDF correspondente no banco. Catálogo de Revenda só é enviado para cliente aprovado (`telefone` obrigatório), veja *Autorização do canal Revenda*.
 * **Entrega Dual no WhatsApp**: Envia o anexo binário PDF via `link_download` e insere na mensagem o link oficial de visualização no Google Drive (`link_visualizacao`) para quem preferir abrir no navegador sem baixar.
 * **Aliases aceitos**: compatibilidade na rota raiz `/?action=enviar_catalogo` ou `/?action=mandar_catalogo`.
 
@@ -700,6 +723,28 @@ Retorna os dados cadastrais do cliente e todo o seu histórico de pedidos finali
 curl -X GET "https://casadodoce-sistema.anderson-9d7.workers.dev/api/admin/clientes/8888" \
   -H "Authorization: Bearer {TOKEN_JWT}"
 ```
+
+#### `PATCH /api/admin/clientes/:id/revenda` (Apenas `admin`)
+Aprova ou revoga o canal Revenda do cliente, independente de PF/PJ. Grava `revenda_aprovada`, `revenda_aprovada_em`, `revenda_aprovada_por` (usuário) e `revenda_observacao` (na revogação, data e responsável passam a ser os da revogação) e registra `APROVAR_REVENDA`/`REVOGAR_REVENDA` em `logs_auditoria`. No painel: botão de loja na lista de clientes.
+
+##### 💻 cURL:
+```bash
+curl -X PATCH "https://casadodoce-sistema.anderson-9d7.workers.dev/api/admin/clientes/8888/revenda" \
+  -H "Authorization: Bearer {TOKEN_JWT}" \
+  -H "Content-Type: application/json" \
+  -d '{ "revenda_aprovada": true, "observacao": "Aprovado pela equipe comercial" }'
+```
+
+##### Resposta (200 OK):
+```json
+{
+  "sucesso": true,
+  "revenda_aprovada": true,
+  "mensagem": "Cliente aprovado para o canal Revenda.",
+  "cliente": { "id": 8888, "nome": "AUTO POSTO OENNING", "tipo_pessoa": "PJ", "revenda_aprovada": 1, "revenda_aprovada_em": "2026-10-20 10:15:00", "revenda_observacao": "Aprovado pela equipe comercial" }
+}
+```
+Para revogar: `{ "revenda_aprovada": false, "observacao": "Revenda suspensa" }`. Valor diferente de true/false retorna 400.
 
 ---
 

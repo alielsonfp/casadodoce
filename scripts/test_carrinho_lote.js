@@ -40,6 +40,27 @@ const adicionar = (conversationId, itens, extra = {}) =>
     conversationId, canal: 'Cliente', sourceMessageId: `msg-${++seq}`, requestId: `req-${seq}`, itens, ...ENCOMENDA, ...extra
   });
 const carrinho = async (conversationId) => (await post('/api/chatbot/carrinho', { conversationId })).carrinho;
+
+// Revenda exige cliente com revenda_aprovada (migração 0013): cria um pelo painel
+let telefoneRevenda = null;
+async function revendaAprovada() {
+  if (telefoneRevenda) return { canal: 'Revenda', telefone: telefoneRevenda };
+  const login = await post('/api/auth/login', {
+    email: process.env.ADMIN_EMAIL || 'admin@casadodoce.com.br',
+    senha: process.env.ADMIN_SENHA || 'SenhaForteSegura123!'
+  });
+  const auth = { 'Content-Type': 'application/json', Authorization: `Bearer ${login.token}` };
+  const telefone = `4898${String(Date.now()).slice(-7)}`;
+  const criado = await (await fetch(`${BASE_URL}/api/admin/clientes`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ nome: `Revenda teste lote ${rodada}`, telefone, tipo_pessoa: 'PJ' })
+  })).json();
+  const aprovado = await (await fetch(`${BASE_URL}/api/admin/clientes/${criado.cliente.id}/revenda`, {
+    method: 'PATCH', headers: auth, body: JSON.stringify({ revenda_aprovada: true, observacao: 'teste lote' })
+  })).json();
+  assert.equal(aprovado.sucesso, true, JSON.stringify(aprovado));
+  telefoneRevenda = telefone;
+  return { canal: 'Revenda', telefone };
+}
 const pendencia = (r, i = 0) => r.pendencias?.[i];
 
 const testes = [];
@@ -183,7 +204,7 @@ teste('10. Preço enviado pelo bot é ignorado; produto_id precisa bater com nom
   assert.equal(pendencia(nomeErrado).codigo, 'PRODUTO_DIVERGENTE');
   const tamanhoErrado = await validar(novaConversa(), [{ nome: 'brigadeiro', produto_id: idBrigadeiroP, tamanho: 'G', quantidade: 1 }]);
   assert.equal(pendencia(tamanhoErrado).codigo, 'PRODUTO_DIVERGENTE');
-  const canalErrado = await validar(novaConversa(), [{ produto_id: idBrigadeiroP, quantidade: 1 }], { canal: 'Revenda' });
+  const canalErrado = await validar(novaConversa(), [{ produto_id: idBrigadeiroP, quantidade: 1 }], await revendaAprovada());
   assert.equal(pendencia(canalErrado).codigo, 'PRODUTO_DIVERGENTE');
   assert.equal(pendencia(canalErrado).campo, 'canal');
 });
@@ -194,7 +215,7 @@ teste('11. Canal: ausente -> CANAL_OBRIGATORIO; Revenda usa preço de Revenda; c
   const antigoSemCanal = await post('/api/chatbot/carrinho/item', { conversationId: novaConversa(), nome: 'beijinho', tamanho: 'P', quantidade: 1 });
   assert.equal(antigoSemCanal.codigo, 'CANAL_OBRIGATORIO');
   const conv = novaConversa();
-  const rev = await adicionar(conv, [{ nome: 'beijinho', tamanho: 'P', quantidade: 100 }], { canal: 'revenda' });
+  const rev = await adicionar(conv, [{ nome: 'beijinho', tamanho: 'P', quantidade: 100 }], { ...(await revendaAprovada()), canal: 'revenda' });
   assert.equal(rev.sucesso, true, JSON.stringify(rev));
   assert.equal(rev.carrinho.itens[0].preco_numerico, 1.45);
   assert.equal(rev.carrinho.canal, 'Revenda');

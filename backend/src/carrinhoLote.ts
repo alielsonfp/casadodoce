@@ -690,7 +690,7 @@ export function conferirCanal(valor: any, carrinho: Carrinho | null) {
       codigo: 'CANAL_OBRIGATORIO',
       campo: 'canal',
       opcoes: ['Cliente', 'Revenda'],
-      mensagem: 'Informe o canal: Cliente ou Revenda. Pelo cadastro: PF = Cliente, PJ = Revenda; sem cadastro, pergunte ao cliente.'
+      mensagem: 'Informe o canal: Cliente ou Revenda. Revenda só para cliente com revenda aprovada no cadastro; nos demais casos, Cliente.'
     };
   }
   const canal = normalizarCanal(valor);

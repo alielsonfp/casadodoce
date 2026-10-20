@@ -20,6 +20,7 @@ import {
   Search,
   ShieldCheck,
   ShoppingBag,
+  Store,
   Trash2,
   User,
   UserPlus,
@@ -218,6 +219,32 @@ export const CustomersManagement: React.FC = () => {
       alert(err.message || 'Erro ao excluir cliente.');
     }
   });
+
+  // 5. Mutation: Aprovar / Revogar Revenda (só admin)
+  const revendaMutation = useMutation({
+    mutationFn: ({ id, aprovada, observacao }: { id: number; aprovada: boolean; observacao: string }) =>
+      api.setCustomerRevenda(id, aprovada, observacao),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['clientes'] });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Erro ao atualizar a revenda do cliente.');
+    }
+  });
+
+  const handleToggleRevenda = (cli: Customer) => {
+    const aprovar = !cli.revenda_aprovada;
+    const observacao = prompt(
+      aprovar
+        ? `Aprovar "${cli.nome}" para comprar como Revenda (preço e catálogo de Revenda)?
+Observação (opcional):`
+        : `Revogar a Revenda de "${cli.nome}"? Ele passa a ser atendido como Cliente.
+Motivo (opcional):`,
+      ''
+    );
+    if (observacao === null) return;
+    revendaMutation.mutate({ id: cli.id, aprovada: aprovar, observacao: observacao.trim() });
+  };
 
   const resetForm = () => {
     setTipoPessoa('PF');
@@ -520,6 +547,17 @@ export const CustomersManagement: React.FC = () => {
                         >
                           {isPJ ? 'PJ' : 'PF'}
                         </span>
+                        {!!cli.revenda_aprovada && (
+                          <span
+                            title={[
+                              cli.revenda_aprovada_em && `Aprovada em ${new Date(cli.revenda_aprovada_em).toLocaleDateString('pt-BR')}`,
+                              cli.revenda_observacao
+                            ].filter(Boolean).join(' • ') || 'Revenda aprovada'}
+                            className="mt-1 mx-auto flex w-fit items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                          >
+                            Revenda
+                          </span>
+                        )}
                       </td>
 
                       {/* Nome / Razão Social */}
@@ -617,6 +655,21 @@ export const CustomersManagement: React.FC = () => {
                           >
                             <Edit2 className="w-4 h-4" />
                           </button>
+
+                          {role === 'admin' && (
+                            <button
+                              onClick={() => handleToggleRevenda(cli)}
+                              disabled={revendaMutation.isPending}
+                              title={cli.revenda_aprovada ? 'Revogar Revenda' : 'Aprovar para Revenda'}
+                              className={`p-2 rounded-lg border transition disabled:opacity-50 ${
+                                cli.revenda_aprovada
+                                  ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-transparent'
+                              }`}
+                            >
+                              <Store className="w-4 h-4" />
+                            </button>
+                          )}
 
                           {role === 'admin' && (
                             <button

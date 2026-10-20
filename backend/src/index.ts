@@ -20,6 +20,7 @@ import {
   buscarClientePorNome,
   buscarClientePorTelefone,
   buscarEnderecoPorCep,
+  definirRevendaAprovada,
   buscarPedidoPorId,
   buscarProdutoPorId,
   buscarProdutos,
@@ -78,6 +79,7 @@ import {
   idMensagemOrigem,
   itensDoCarrinho,
   mesclarItens,
+  normalizarCanal,
   novoContextoCatalogo,
   obterOperacao,
   relatorioConflitosCatalogo,
@@ -89,6 +91,12 @@ import {
 } from './carrinhoLote.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
 import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt } from './chatvolt.js';
+import {
+  canalDoCarrinho,
+  identificacaoDaRequisicao,
+  revendaAprovada,
+  verificarAutorizacaoRevenda
+} from './revenda.js';
 
 // Inicialização do Hono com contexto tipado
 const app = new Hono<{
@@ -1026,7 +1034,7 @@ app.patch('/api/admin/usuarios/:id', authMiddleware, rbacMiddleware(['admin']), 
 async function sincronizarChatvoltCliente(
   apiKey: string | undefined,
   conversationId: string | undefined,
-  cliente: { nome: string; telefone: string; endereco?: string; tipo_pessoa?: string | null }
+  cliente: { nome: string; telefone: string; endereco?: string; revenda_aprovada?: number }
 ): Promise<void> {
   if (!apiKey || !ehConversaChatvolt(conversationId)) return;
 
@@ -1044,13 +1052,19 @@ async function sincronizarChatvoltCliente(
       { varName: 'cliente_endereco', varValue: cliente.endereco || '' }
     ];
 
-    // Canal padrão do cadastro: PJ = Revenda; o resto = Cliente (a importação de
-    // 30/09 só marcou as PJ). Só grava se a conversa ainda não tem canal: troca
-    // no meio da conversa é com o Worker. Sem conseguir ler as variáveis, não grava.
+    // Canal padrão do cadastro: Revenda só com revenda_aprovada (PF ou PJ); o
+    // resto = Cliente. Conversa sem canal recebe o padrão; a escolha de um
+    // aprovado é mantida; Revenda de quem não é aprovado volta para Cliente.
+    // Sem conseguir ler as variáveis, não grava.
     const existentes = await obterVariaveisChatvolt(conversationId, apiKey);
-    const temCanal = existentes?.some(v => v.varName === 'canal' && String(v.varValue || '').trim());
-    if (Array.isArray(existentes) && !temCanal) {
-      vars.push({ varName: 'canal', varValue: String(cliente.tipo_pessoa || '').toUpperCase() === 'PJ' ? 'Revenda' : 'Cliente' });
+    if (Array.isArray(existentes)) {
+      const aprovado = revendaAprovada(cliente);
+      const atual = normalizarCanal(existentes.find(v => v.varName === 'canal')?.varValue);
+      if (!atual) {
+        vars.push({ varName: 'canal', varValue: aprovado ? 'Revenda' : 'Cliente' });
+      } else if (atual === 'Revenda' && !aprovado) {
+        vars.push({ varName: 'canal', varValue: 'Cliente' });
+      }
     }
 
     await Promise.all(vars.map(v =>
@@ -1150,6 +1164,43 @@ app.put('/api/admin/clientes/:id', authMiddleware, async (c) => {
   }
 });
 
+// Aprovação/revogação do canal Revenda (preço de revenda = só admin)
+app.patch('/api/admin/clientes/:id/revenda', authMiddleware, rbacMiddleware(['admin']), async (c) => {
+  const id = parseInt(c.req.param('id') || '', 10);
+  if (!id) return c.json({ sucesso: false, erro: 'ID inválido.' }, 400);
+
+  const body = await c.req.json().catch(() => ({}));
+  const valor = body.revenda_aprovada;
+  const aprovada = valor === true || valor === 1 || valor === '1' || valor === 'true' ? true
+    : valor === false || valor === 0 || valor === '0' || valor === 'false' ? false
+    : null;
+  if (aprovada === null) {
+    return c.json({ sucesso: false, erro: 'Informe revenda_aprovada: true ou false.' }, 400);
+  }
+
+  const existente = await buscarClientePorId(c.env.DB, id);
+  if (!existente) return c.json({ sucesso: false, erro: 'Cliente não encontrado.' }, 404);
+
+  const observacao = String(body.observacao || '').trim();
+  const user = c.get('user');
+  const cliente = await definirRevendaAprovada(c.env.DB, id, aprovada, user.id, observacao);
+  await registrarLogAuditoria(
+    c.env.DB,
+    user.id,
+    aprovada ? 'APROVAR_REVENDA' : 'REVOGAR_REVENDA',
+    'clientes',
+    String(id),
+    `Revenda ${aprovada ? 'aprovada' : 'revogada'} para ${existente.nome} (${existente.tipo_pessoa || 'PF'})${observacao ? `: ${observacao}` : ''}`
+  );
+
+  return c.json({
+    sucesso: true,
+    revenda_aprovada: aprovada,
+    mensagem: aprovada ? 'Cliente aprovado para o canal Revenda.' : 'Revenda revogada: o cliente passa a ser atendido como Cliente.',
+    cliente: await comTelefonesExtras(c.env.DB, cliente)
+  });
+});
+
 app.delete('/api/admin/clientes/:id', authMiddleware, rbacMiddleware(['admin']), async (c) => {
   const id = parseInt(c.req.param('id') || '', 10);
   if (!id) return c.json({ sucesso: false, erro: 'ID inválido.' }, 400);
@@ -1230,7 +1281,14 @@ const handleChatbotProdutos = async (c: any) => {
   }
 
   const termo = params.termo || params.q || params.busca || '';
-  const canal = params.canal || 'Cliente';
+  const autorizacao = await verificarAutorizacaoRevenda(c.env.DB, {
+    ...identificacaoDaRequisicao(params),
+    canal: params.canal || 'Cliente'
+  });
+  if (!autorizacao.ok) {
+    return c.json({ ...autorizacao.resposta, total: 0, produtos: [] });
+  }
+  const canal = autorizacao.canal || 'Cliente';
   const catalogo = params.catalogo || '';
   const classe = params.classe || '';
   const tamanho = params.tamanho || '';
@@ -1407,6 +1465,11 @@ const handleChatbotAdicionarItem = async (c: any) => {
   if (typeof canal !== 'string') {
     return c.json({ ...canal, erro: canal.mensagem });
   }
+  const autorizacao = await verificarAutorizacaoRevenda(c.env.DB, {
+    telefone: body.telefone || carrinhoAtual?.telefone || '',
+    canal
+  });
+  if (!autorizacao.ok) return c.json(autorizacao.resposta);
 
   const conversationId = body.conversationId || body.conversation_id || chave;
   const origem = await idMensagemOrigem(body);
@@ -1507,6 +1570,14 @@ const handleChatbotLote = (gravar: boolean) => async (c: any) => {
   }
 
   const carrinhoAtual = await obterCarrinho(c.env.DB, conversationId);
+  const autorizacao = await verificarAutorizacaoRevenda(c.env.DB, {
+    telefone: body.telefone || carrinhoAtual?.telefone || '',
+    canal: body.canal
+  });
+  if (!autorizacao.ok) {
+    logChatbot(rota, conversationId, autorizacao.resposta.codigo, 200, inicioMs);
+    return c.json(autorizacao.resposta);
+  }
   const validacao = await validarLote(c.env.DB, body, carrinhoAtual);
   if (!validacao.ok) {
     logChatbot(rota, conversationId, validacao.resposta.codigo, 200, inicioMs);
@@ -1789,6 +1860,23 @@ const handleChatbotPedido = async (c: any) => {
 
   if (itens.length === 0 && !body.itens_lista) {
     return c.json({ sucesso: false, erro: 'Não é possível fechar um pedido com carrinho vazio.' }, 400);
+  }
+
+  // Revenda é conferida de novo aqui: a aprovação pode ter sido revogada
+  // depois que os itens entraram no carrinho
+  const canalPedido = await canalDoCarrinho(c.env.DB, carrinho, itens);
+  if (canalPedido === 'Revenda') {
+    const autorizacao = await verificarAutorizacaoRevenda(c.env.DB, {
+      telefone: telefone || carrinho?.telefone || '',
+      canal: canalPedido
+    });
+    if (!autorizacao.ok) {
+      logChatbot('/api/chatbot/pedido', chave, autorizacao.resposta.codigo, 200, inicioMs);
+      return c.json({
+        ...autorizacao.resposta,
+        mensagem: `${autorizacao.resposta.mensagem} O carrinho tem preços de Revenda: limpe-o e monte o pedido de novo como Cliente.`
+      });
+    }
   }
 
   // trava final: só bloqueia dado corrompido (quantidade/valor zerado, produto
@@ -2140,6 +2228,8 @@ const handleChatbotCliente = async (c: any) => {
       : 'Cliente não encontrado na base.',
     total_encontrados: encontrados.length,
     cliente: cliente || null,
+    // PF/PJ não libera Revenda: só revenda_aprovada (marcada pela equipe)
+    ...(existe ? { revenda_aprovada: revendaAprovada(cliente), canal_padrao: revendaAprovada(cliente) ? 'Revenda' : 'Cliente' } : {}),
     encontrados,
     etapa_crm: existe ? 'cmt1oux6g0338bzi7vknnfv00' : null
   });
@@ -2164,6 +2254,13 @@ app.get('/api/chatbot/cep', async (c) => {
   return c.json({ sucesso: true, ...resultado.endereco });
 });
 
+// Catálogo: confere o canal pedido e o do catálogo encontrado (a chave pode
+// apontar para um catálogo de Revenda mesmo com canal=Cliente)
+const autorizarCanalCatalogo = async (db: D1Database, params: any, canal: any) => {
+  const autorizacao = await verificarAutorizacaoRevenda(db, { ...identificacaoDaRequisicao(params), canal });
+  return autorizacao.ok ? null : autorizacao.resposta;
+};
+
 // Envio de Catálogo para Chatvolt
 app.all('/api/chatbot/enviar-catalogo', async (c) => {
   let params: any = {};
@@ -2175,12 +2272,15 @@ app.all('/api/chatbot/enviar-catalogo', async (c) => {
 
   const conversationId = params.conversationId || params.conversation_id || params.telefone || params.chave || '';
   const catalogoChave = (params.catalogo || params.chave || params.nome || params.termo || 'tortas_cliente').trim();
-  const canal = params.canal || 'Cliente';
   const apiKey = params.token || c.env.CHATVOLT_API_KEY;
 
   if (!conversationId) {
     return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
   }
+
+  const bloqueioCanal = await autorizarCanalCatalogo(c.env.DB, params, params.canal || 'Cliente');
+  if (bloqueioCanal) return c.json(bloqueioCanal);
+  const canal: string = normalizarCanal(params.canal) || 'Cliente';
 
   // 1. Busca no Banco de Dados D1 (Prioridade Total aos links do Google Drive salvos)
   let catDb = await buscarCatalogoFlexivelDB(c.env.DB, catalogoChave, canal);
@@ -2194,6 +2294,12 @@ app.all('/api/chatbot/enviar-catalogo', async (c) => {
   // Fallback padrão se não achar nenhum
   if (!catDb && !catCanonico) {
     catCanonico = canal.toLowerCase() === 'revenda' ? CATALOGOS_CANONICOS['tortas_revenda'] : CATALOGOS_CANONICOS['tortas_cliente'];
+  }
+
+  const canalCatalogo = catDb?.canal || catCanonico?.canal;
+  if (normalizarCanal(canalCatalogo) === 'Revenda' && canal !== 'Revenda') {
+    const bloqueio = await autorizarCanalCatalogo(c.env.DB, params, 'Revenda');
+    if (bloqueio) return c.json(bloqueio);
   }
 
   const tituloFinal = catDb?.titulo || catCanonico?.titulo || 'Catálogo Casa do Doce';
@@ -2255,12 +2361,18 @@ app.all('/', async (c) => {
   // 2. Enviar Catálogo
   if (acao === 'enviar_catalogo' || acao === 'mandar_catalogo') {
     const catalogoChave = (payload.nome || payload.catalogo || payload.termo || 'tortas_cliente').trim();
-    const canal = payload.canal || 'Cliente';
+    const bloqueioCanal = await autorizarCanalCatalogo(c.env.DB, payload, payload.canal || 'Cliente');
+    if (bloqueioCanal) return c.json(bloqueioCanal);
+    const canal: string = normalizarCanal(payload.canal) || 'Cliente';
 
     let catDb = await buscarCatalogoFlexivelDB(c.env.DB, catalogoChave, canal);
     let catDef = CATALOGOS_CANONICOS[catalogoChave.toLowerCase()] || 
                  CATALOGOS_CANONICOS[`${catalogoChave.toLowerCase()}_${canal.toLowerCase()}`] || 
                  (catDb ? null : (canal.toLowerCase() === 'revenda' ? CATALOGOS_CANONICOS['tortas_revenda'] : CATALOGOS_CANONICOS['tortas_cliente']));
+    if (normalizarCanal(catDb?.canal || catDef?.canal) === 'Revenda' && canal !== 'Revenda') {
+      const bloqueio = await autorizarCanalCatalogo(c.env.DB, payload, 'Revenda');
+      if (bloqueio) return c.json(bloqueio);
+    }
 
     const tituloFinal = catDb?.titulo || catDef?.titulo || 'Catálogo Casa do Doce';
     const nomeArquivo = catDb?.nome_arquivo || catDef?.nome_arquivo || 'Catalogo_CasaDoDoce.pdf';
@@ -2291,9 +2403,14 @@ app.all('/', async (c) => {
 
   // 3. Buscar Produtos
   if (acao === 'produtos' || acao === 'buscar_produtos') {
+    const autorizacao = await verificarAutorizacaoRevenda(c.env.DB, {
+      ...identificacaoDaRequisicao(payload),
+      canal: payload.canal || 'Cliente'
+    });
+    if (!autorizacao.ok) return c.json({ ...autorizacao.resposta, total: 0, produtos: [] });
     const { total, produtos } = await buscarProdutos(c.env.DB, {
       termo: payload.termo || payload.q || payload.busca || '',
-      canal: payload.canal || 'Cliente',
+      canal: autorizacao.canal || 'Cliente',
       catalogo: payload.catalogo || '',
       classe: payload.classe || '',
       ativo: 1,

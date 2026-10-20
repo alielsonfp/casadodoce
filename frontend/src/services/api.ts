@@ -318,6 +318,13 @@ export const api = {
     });
   },
 
+  async setCustomerRevenda(id: number, revenda_aprovada: boolean, observacao: string): Promise<{ cliente: Customer }> {
+    return await request<{ sucesso: boolean; cliente: Customer }>(`/api/admin/clientes/${id}/revenda`, {
+      method: 'PATCH',
+      body: JSON.stringify({ revenda_aprovada, observacao })
+    });
+  },
+
   async deleteCustomer(id: number): Promise<void> {
     await request(`/api/admin/clientes/${id}`, {
       method: 'DELETE'
