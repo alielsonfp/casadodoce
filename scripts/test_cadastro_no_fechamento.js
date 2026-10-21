@@ -156,7 +156,7 @@ teste('6. cadastro da Recepção fecha o pedido sozinho, com o nome do cadastro'
   assert.equal((await pedidosDaConversa(conv)).length, 1);
 });
 
-teste('7. cadastro sem carrinho esperando não fecha nada', async () => {
+teste('7. cadastro sem carrinho esperando não fecha nada nem informa etapa_crm', async () => {
   const conv = novaConversa();
   const tel = novoTelefone();
   await adicionarItem(conv, tel, ITEM_CLIENTE);
@@ -164,6 +164,11 @@ teste('7. cadastro sem carrinho esperando não fecha nada', async () => {
   assert.equal(r.sucesso, true, JSON.stringify(r));
   assert.equal(r.fechamento, undefined);
   assert.equal((await pedidosDaConversa(conv)).length, 0);
+  // sem movimentação no CRM, a resposta não sugere etapa nenhuma
+  assert.equal(r.etapa_crm, undefined);
+  const consulta = await get(`/api/chatbot/cliente?telefone=${tel}&conversationId=${conv}`);
+  assert.equal(consulta.existe, true, JSON.stringify(consulta));
+  assert.equal(consulta.etapa_crm, undefined);
 });
 
 teste('8. cliente já cadastrado fecha direto, sem passar pelo cadastro', async () => {

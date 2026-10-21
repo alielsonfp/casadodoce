@@ -582,33 +582,14 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
     WHERE chave = ?
   `).bind(JSON.stringify(itensProcessados), totalFinal, chave).run();
 
-  // Atualizar Chatvolt CRM para a etapa de venda fechada ('cmt1oux6g0338bzi7vknnfv00')
+  // Chatvolt: mesma etapa "Cliente fechou a venda" do fechamento pelo chatbot
   if (c.env.CHATVOLT_API_KEY && ehConversaChatvolt(conversationId)) {
     c.executionCtx.waitUntil((async () => {
       try {
-        await fetch('https://api.chatvolt.ai/crm/step/move', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${c.env.CHATVOLT_API_KEY}`
-          },
-          body: JSON.stringify({
-            conversationId,
-            destStepId: 'cmt1oux6g0338bzi7vknnfv00'
-          })
-        });
-        await fetch('https://api.chatvolt.ai/variables', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${c.env.CHATVOLT_API_KEY}`
-          },
-          body: JSON.stringify({
-            conversationId,
-            varName: 'ultimo_pedido_id',
-            varValue: idPedido
-          })
-        });
+        if (c.env.CHATVOLT_ETAPA_VENDA_FECHADA) {
+          await moverEtapaChatvolt(conversationId, c.env.CHATVOLT_ETAPA_VENDA_FECHADA, c.env.CHATVOLT_API_KEY);
+        }
+        await salvarVariavelChatvolt(conversationId, 'ultimo_pedido_id', idPedido, c.env.CHATVOLT_API_KEY);
       } catch (e) {
         console.error('Falha ao atualizar Chatvolt após fechar pedido:', e);
       }
@@ -2135,11 +2116,13 @@ const fecharAposCadastro = async (c: any, conversationId: string, telefone: stri
   };
 };
 
-// Resultado do fechamento automático na resposta do cadastro; com pedido
-// fechado, a etapa do CRM passa a ser a de venda fechada
+// Resultado do fechamento automático na resposta do cadastro; etapa_crm só
+// aparece quando a conversa foi movida de fato (pedido fechado)
 const camposDoFechamento = (c: any, fechamento: any) => !fechamento ? {} : {
   fechamento,
-  ...(fechamento.pedido_fechado && c.env.CHATVOLT_ETAPA_VENDA_FECHADA ? { etapa_crm: c.env.CHATVOLT_ETAPA_VENDA_FECHADA } : {})
+  ...(fechamento.pedido_fechado && c.env.CHATVOLT_ETAPA_VENDA_FECHADA && ehConversaChatvolt(fechamento.pedido?.conversation_id)
+    ? { etapa_crm: c.env.CHATVOLT_ETAPA_VENDA_FECHADA }
+    : {})
 };
 
 const handleChatbotCliente = async (c: any) => {
@@ -2265,7 +2248,6 @@ const handleChatbotCliente = async (c: any) => {
         atualizado: res.atualizado,
         mensagem: 'Cliente cadastrado. Não foi possível validar o CEP agora; o endereço ficou pendente e a equipe vai completar depois. Siga o atendimento normalmente.',
         cliente: res.cliente,
-        etapa_crm: 'cmt1oux6g0338bzi7vknnfv00',
         ...camposDoFechamento(c, fechamento)
       });
     }
@@ -2276,7 +2258,6 @@ const handleChatbotCliente = async (c: any) => {
       atualizado: res.atualizado,
       mensagem: res.criado ? 'Cliente cadastrado com sucesso!' : 'Cliente já era cadastrado — dados atualizados com sucesso!',
       cliente: res.cliente,
-      etapa_crm: 'cmt1oux6g0338bzi7vknnfv00',
       ...camposDoFechamento(c, fechamento)
     });
   }
@@ -2306,7 +2287,6 @@ const handleChatbotCliente = async (c: any) => {
       atualizado: res.atualizado,
       mensagem: res.criado ? 'Cliente cadastrado com sucesso!' : 'Cliente já era cadastrado — dados atualizados com sucesso!',
       cliente: res.cliente,
-      etapa_crm: 'cmt1oux6g0338bzi7vknnfv00',
       ...camposDoFechamento(c, fechamento)
     });
   }
@@ -2338,8 +2318,7 @@ const handleChatbotCliente = async (c: any) => {
     cliente: cliente || null,
     // PF/PJ não libera Revenda: só revenda_aprovada (marcada pela equipe)
     ...(existe ? { revenda_aprovada: revendaAprovada(cliente), canal_padrao: revendaAprovada(cliente) ? 'Revenda' : 'Cliente' } : {}),
-    encontrados,
-    etapa_crm: existe ? 'cmt1oux6g0338bzi7vknnfv00' : null
+    encontrados
   });
 };
 

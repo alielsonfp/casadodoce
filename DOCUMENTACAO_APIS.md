@@ -556,7 +556,7 @@ Finaliza o carrinho e gera um novo pedido registrado no D1.
   * o carrinho fica com `status: "aguardando_cadastro"`, guardando também data, horário, entrega e loja enviados nesta chamada;
   * a resposta é `CADASTRO_NECESSARIO`, com `campo` = `cadastro` (cliente não encontrado) ou `endereco` (entrega sem endereço).
 * **Fechamento automático**: quando o cadastro é salvo por `/api/chatbot/cliente` com a mesma `conversationId` e o carrinho está `aguardando_cadastro`, o próprio cadastro fecha o pedido (veja lá o campo `fechamento`). Alterar o carrinho antes disso (item, lote) o devolve para `aberto`: o cliente confirma de novo com o Vendas.
-* **CRM**: com pedido criado numa conversa do Chatvolt, a API move a conversa para a etapa configurada em `CHATVOLT_ETAPA_VENDA_FECHADA` ("Cliente fechou a venda", IA desligada). Sem a variável configurada, não move.
+* **CRM**: com pedido criado numa conversa do Chatvolt, a API move a conversa para a etapa configurada em `CHATVOLT_ETAPA_VENDA_FECHADA` ("Cliente fechou a venda", `cmt1ouypf0eu5rm9k7do29zme`, IA desligada). O fechamento manual pelo painel usa a mesma etapa. Sem a variável configurada, não move.
 
 ##### Resposta (cadastro necessário, nenhum pedido criado):
 ```json
@@ -610,7 +610,7 @@ Verifica se o cliente já está cadastrado ou realiza o cadastro/atualização.
 * **Resposta da consulta**: com cliente encontrado, traz também `revenda_aprovada` (true/false) e `canal_padrao` (`Revenda` ou `Cliente`).
 * **`tipo_pessoa`**: só muda quando é informado (ou vem CNPJ). Atualização sem tipo mantém o do cadastro.
 * **Deduplicação Inteligente**: Compara pelos **últimos 8 dígitos** do telefone, dispensando inconsistências de DDI (`55`), DDD ou 9º dígito.
-* **Sincronização com Chatvolt**: dispara em background (`c.executionCtx.waitUntil`) a gravação das variáveis (`cliente_nome`, `cliente_telefone`, `cliente_endereco`). Não move a conversa de etapa: `etapa_crm` na resposta é só informativo.
+* **Sincronização com Chatvolt**: dispara em background (`c.executionCtx.waitUntil`) a gravação das variáveis (`cliente_nome`, `cliente_telefone`, `cliente_endereco`). Não move a conversa de etapa; a resposta só traz `etapa_crm` quando o fechamento automático moveu a conversa.
 * **Fechamento automático após o cadastro**: se o carrinho da `conversationId` está `aguardando_cadastro` (o fechamento devolveu `CADASTRO_NECESSARIO`), o cadastro salvo fecha o pedido na hora e a resposta traz `fechamento`:
   * `{ "pedido_fechado": true, "pedido": {...}, ... }`: mesma resposta de `/api/chatbot/pedido`; a conversa vai para "Cliente fechou a venda" e `etapa_crm` passa a ser essa etapa.
   * `{ "pedido_fechado": false, "atendimento_humano": true, "codigo": "...", "mensagem": "..." }`: o cadastro foi salvo, mas o pedido não fechou (ex.: o horário deixou de valer). Encaminhar para atendimento humano.
@@ -634,8 +634,7 @@ curl -X GET "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/cli
     "telefone": "11999998888",
     "endereco": "Rua de Testes, 100 - Centro - Criciúma/SC",
     "tipo_match": "telefone"
-  },
-  "etapa_crm": "cmt1oux6g0338bzi7vknnfv00"
+  }
 }
 ```
 
