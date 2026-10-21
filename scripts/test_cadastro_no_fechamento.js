@@ -184,6 +184,13 @@ teste('8. cliente já cadastrado fecha direto, sem passar pelo cadastro', async 
   const f = await fechar(conv, tel);
   assert.equal(f.sucesso, true, JSON.stringify(f));
   assert.equal(f.pedido.cliente, `Cliente Novo ${rodada}`);
+
+  // fechar de novo o carrinho já convertido devolve o mesmo pedido, nunca outro
+  const repetido = await fechar(conv, tel);
+  assert.equal(repetido.sucesso, true, JSON.stringify(repetido));
+  assert.equal(repetido.ja_convertido, true);
+  assert.equal(repetido.pedido.id_pedido, f.pedido.id_pedido);
+  assert.equal((await pedidosDaConversa(conv)).length, 1);
 });
 
 teste('9. entrega de cliente sem endereço: CADASTRO_NECESSARIO (endereco); cadastro com endereço fecha', async () => {

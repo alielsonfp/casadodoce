@@ -1856,6 +1856,27 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
 
   const telefone = body.telefone || '';
 
+  // Carrinho que já virou pedido nunca gera outro, a qualquer tempo: devolve o
+  // pedido existente (o cadastro já fechou sozinho, a ferramenta foi chamada
+  // de novo...). Item novo no carrinho volta o status para 'aberto'.
+  const carrinho = await obterCarrinho(c.env.DB, chave);
+  if (carrinho?.status === 'convertido') {
+    const existente = await c.env.DB.prepare(
+      'SELECT * FROM pedidos WHERE conversation_id = ? ORDER BY data_hora DESC LIMIT 1'
+    ).bind(carrinho.conversation_id || chave).first() as Pedido | null;
+    logChatbot('/api/chatbot/pedido', chave, 'CARRINHO_JA_CONVERTIDO', 200, inicioMs);
+    const mensagem = existente
+      ? `Este carrinho já foi fechado no pedido ${existente.id_pedido}. Nenhum pedido novo foi criado.`
+      : 'Este carrinho já foi fechado. Nenhum pedido novo foi criado.';
+    return responder({
+      sucesso: !!existente,
+      codigo: 'CARRINHO_JA_CONVERTIDO',
+      ja_convertido: true,
+      mensagem,
+      ...(existente ? { pedido: existente } : { erro: mensagem })
+    });
+  }
+
   // 1. Checagem de DUPLICIDADE / IDEMPOTÊNCIA (pedidos nos últimos 5 minutos)
   const pedidoDuplicado = await (c.env.DB.prepare(`
     SELECT * FROM pedidos 
@@ -1878,8 +1899,7 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
     });
   }
 
-  // 2. Obter carrinho e itens
-  const carrinho = await obterCarrinho(c.env.DB, chave);
+  // 2. Itens do carrinho
   let itens: any[] = [];
   if (carrinho && carrinho.itens_json) {
     try { itens = JSON.parse(carrinho.itens_json); } catch {}
