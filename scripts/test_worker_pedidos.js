@@ -22,7 +22,8 @@ const raiz = join(dirname(fileURLToPath(import.meta.url)), '..');
 const codigo = readFileSync(join(raiz, 'casa-do-doce-cloudflare'), 'utf8');
 const nomes = [
   'normalizarItem', 'itemParaApi', 'interpretarRespostaAgente', 'montarPlano', 'aplicarTrava', 'ajustarAlteracoes',
-  'buildAgentQueryPrompt', 'linhaCarrinho', 'textoPergunta', 'MENSAGENS', 'validarLote', 'adicionarLote', 'buscarCarrinho'
+  'buildAgentQueryPrompt', 'linhaCarrinho', 'textoPergunta', 'MENSAGENS', 'validarLote', 'adicionarLote', 'buscarCarrinho',
+  'telefoneDoCorpo', 'dataIso', 'salvarEncomenda', 'corpoLote'
 ];
 const copia = join(mkdtempSync(join(tmpdir(), 'worker-')), 'worker.mjs');
 writeFileSync(copia, `${codigo}\nexport { ${nomes.join(', ')} };\n`);
@@ -182,6 +183,70 @@ teste('API: salgadinho respondido com o tipo grava o produto do catálogo', asyn
   const a = await W.adicionarLote(cli, requisicao(conv, itens));
   assert.equal(a.ok, true, JSON.stringify(a));
   assert.deepEqual(a.dados.itens_adicionados.map(i => i.nome), ['MINI QUICHES (Queijo)', 'MINI QUICHES (Alho poró)']);
+});
+
+// --- v3.8: telefone do WhatsApp e dados da encomenda ---
+
+teste('Telefone da ferramenta: só dígitos, 10 a 15; o resto é ignorado', () => {
+  assert.equal(W.telefoneDoCorpo({ telefone: '+55 (48) 98779-0004' }), '5548987790004');
+  assert.equal(W.telefoneDoCorpo({ phone: 48987790004 }), '48987790004');
+  assert.equal(W.telefoneDoCorpo({ telefone: '{{phone}}' }), null);
+  assert.equal(W.telefoneDoCorpo({ telefone: '123' }), null);
+  assert.equal(W.telefoneDoCorpo({}), null);
+});
+
+teste('Data do cliente vira AAAA-MM-DD; formato desconhecido não vai', () => {
+  assert.equal(W.dataIso('2026-10-27'), '2026-10-27');
+  assert.equal(W.dataIso('27/10/2026'), '2026-10-27');
+  assert.equal(W.dataIso('7/1/2027'), '2027-01-07');
+  assert.equal(W.dataIso('amanhã'), null);
+  assert.equal(W.dataIso(undefined), null);
+});
+
+teste('Telefone vai no corpo do lote para a API', () => {
+  const corpo = W.corpoLote({ ...requisicao('c', []), telefone: '48987790004' });
+  assert.equal(corpo.telefone, '48987790004');
+});
+
+teste('API: data, retirada, loja e horário ditos pelo cliente ficam no carrinho', async () => {
+  const conv = novaConversa();
+  const itens = resposta([{ nome: 'brigadeiro', tamanho: 'M', quantidade: 10 }]).itens;
+  assert.equal((await W.adicionarLote(cli, requisicao(conv, itens))).ok, true);
+  await W.salvarEncomenda(cli, conv, '48987790004', {
+    data_encomenda: '27/10/2026', retirada_ou_entrega: 'retirada', loja: 'Cocal do Sul', horario_entrega: '15:00', canal_pretendido: 'Cliente'
+  });
+  const c = await W.buscarCarrinho(cli, conv);
+  assert.equal(c.length, 1);
+  const bruto = (await (await fetch(`${BASE_URL}/api/chatbot/carrinho?conversationId=${conv}`)).json()).carrinho;
+  assert.equal(bruto.data_encomenda, '2026-10-27');
+  assert.equal(bruto.retirada_ou_entrega, 'Retirada');
+  assert.equal(bruto.loja, 'Cocal do Sul');
+  assert.equal(bruto.horario_entrega, '15:00');
+  assert.equal(bruto.periodo_entrega, 'tarde');
+  assert.equal(bruto.telefone, '48987790004');
+  // sem nenhum dado, não chama a API (e não quebra)
+  await W.salvarEncomenda(cli, conv, null, { canal_pretendido: 'Cliente' });
+});
+
+teste('API: revendedor aprovado, sem canal informado, recebe preço de Revenda pelo telefone', async () => {
+  const login = await (await fetch(`${BASE_URL}/api/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: process.env.ADMIN_EMAIL || 'admin@casadodoce.com.br', senha: process.env.ADMIN_SENHA || 'SenhaForteSegura123!' })
+  })).json();
+  const auth = { 'Content-Type': 'application/json', Authorization: `Bearer ${login.token}` };
+  const telefone = `4897${String(Date.now()).slice(-7)}`;
+  const criado = await (await fetch(`${BASE_URL}/api/admin/clientes`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ nome: `Revenda worker ${rodada}`, telefone, tipo_pessoa: 'PJ' })
+  })).json();
+  const aprovado = await (await fetch(`${BASE_URL}/api/admin/clientes/${criado.cliente.id}/revenda`, {
+    method: 'PATCH', headers: auth, body: JSON.stringify({ revenda_aprovada: true, observacao: 'teste worker' })
+  })).json();
+  assert.equal(aprovado.sucesso, true, JSON.stringify(aprovado));
+  const itens = resposta([{ nome: 'beijinho', tamanho: 'P', quantidade: 100 }]).itens;
+  const a = await W.adicionarLote(cli, { ...requisicao(novaConversa(), itens, null), telefone });
+  assert.equal(a.ok, true, JSON.stringify(a));
+  assert.equal(a.dados.carrinho.canal, 'Revenda');
+  assert.equal(a.dados.carrinho.itens[0].preco_numerico, 1.45);
 });
 
 let ok = 0;

@@ -65,6 +65,7 @@ import {
   classificarPreco,
   formatarMoeda,
   gerarIdPedido,
+  mensagemPedidoFechado,
   normalizeText,
   obterDataSaoPaulo,
   obterRecomendacaoSazonal,
@@ -2041,24 +2042,34 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
     status: 'convertido'
   });
 
-  // Salvar variável na conversa do Chatvolt
+  const atendimentoAtual: any = calcularStatusAtendimento();
+  if (!atendimentoAtual.aberto_agora) {
+    atendimentoAtual.aviso = 'Pedido registrado. A confirmação definitiva será feita no próximo dia útil.';
+  }
+  const requerAtendimentoHumano = pendencias.length > 0;
+
+  // Chatvolt: variáveis, confirmação ao cliente e, só depois de ela sair, a etapa
+  // "Cliente fechou a venda" (IA desligada; mover antes cortaria a mensagem).
+  // Sem confirmação enviada a conversa fica onde está e o agente avisa o cliente.
+  let confirmacaoEnviada = false;
   if (c.env.CHATVOLT_API_KEY && ehConversaChatvolt(chave)) {
     await salvarVariavelChatvolt(chave, 'ultimo_pedido_id', idPedido, c.env.CHATVOLT_API_KEY);
     await salvarVariavelChatvolt(chave, 'total_pedido', formatarMoeda(totalFinal), c.env.CHATVOLT_API_KEY);
-    // pedido fechado segue com a equipe: etapa "Cliente fechou a venda" (IA desligada)
-    if (c.env.CHATVOLT_ETAPA_VENDA_FECHADA) {
+    const confirmacao = mensagemPedidoFechado(novoPedido, itensValidados, {
+      estimado: !!resumoPreco.total_estimado,
+      revisao: requerAtendimentoHumano,
+      foraDoHorario: !atendimentoAtual.aberto_agora
+    });
+    const envio = await dispararEnvioChatvolt(chave, null, confirmacao, c.env.CHATVOLT_API_KEY);
+    confirmacaoEnviada = envio.success;
+    if (!envio.success) console.error(`Confirmação do pedido ${idPedido} não enviada:`, envio.error);
+    if (confirmacaoEnviada && c.env.CHATVOLT_ETAPA_VENDA_FECHADA) {
       await moverEtapaChatvolt(chave, c.env.CHATVOLT_ETAPA_VENDA_FECHADA, c.env.CHATVOLT_API_KEY);
     }
   }
 
   logChatbot('/api/chatbot/pedido', chave, 'PEDIDO_CRIADO', 200, inicioMs);
 
-  const atendimentoAtual: any = calcularStatusAtendimento();
-  if (!atendimentoAtual.aberto_agora) {
-    atendimentoAtual.aviso = 'Pedido registrado. A confirmação definitiva será feita no próximo dia útil.';
-  }
-
-  const requerAtendimentoHumano = pendencias.length > 0;
   const orientacoes: string[] = [];
   if (requerAtendimentoHumano) {
     orientacoes.push('Informe ao cliente que a equipe comercial vai revisar os itens (personalização e/ou preço a definir) e confirmar os detalhes e o valor antes da produção. Não informe preço para itens sem preço definido.');
@@ -2080,7 +2091,10 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
     requer_atendimento_humano: requerAtendimentoHumano,
     pendencias,
     ...resumoPreco,
-    ...(orientacoes.length ? { mensagem_agente: orientacoes.join(' ') } : {}),
+    confirmacao_enviada: confirmacaoEnviada,
+    ...(confirmacaoEnviada
+      ? { mensagem_agente: 'O sistema já enviou a confirmação do pedido ao cliente e passou a conversa para a equipe. Não envie outro resumo nem outra confirmação.' }
+      : orientacoes.length ? { mensagem_agente: orientacoes.join(' ') } : {}),
     atendimento: atendimentoAtual
   });
 };
@@ -2120,7 +2134,7 @@ const fecharAposCadastro = async (c: any, conversationId: string, telefone: stri
 // aparece quando a conversa foi movida de fato (pedido fechado)
 const camposDoFechamento = (c: any, fechamento: any) => !fechamento ? {} : {
   fechamento,
-  ...(fechamento.pedido_fechado && c.env.CHATVOLT_ETAPA_VENDA_FECHADA && ehConversaChatvolt(fechamento.pedido?.conversation_id)
+  ...(fechamento.pedido_fechado && fechamento.confirmacao_enviada && c.env.CHATVOLT_ETAPA_VENDA_FECHADA
     ? { etapa_crm: c.env.CHATVOLT_ETAPA_VENDA_FECHADA }
     : {})
 };

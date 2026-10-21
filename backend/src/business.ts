@@ -1,4 +1,5 @@
 // Utilitários e Regras de Negócio da Casa do Doce
+import type { Pedido } from './types.js';
 
 export function normalizeText(text: string): string {
   if (!text) return '';
@@ -446,3 +447,42 @@ export function gerarIdPedido(): string {
   const random4 = Math.floor(1000 + Math.random() * 9000);
   return `PED-${ano}${mes}${dia}-${random4}`;
 }
+
+// Confirmação do pedido enviada pelo próprio sistema. A conversa vai em seguida
+// para "Cliente fechou a venda" (IA desligada), o que corta a resposta do agente.
+export const mensagemPedidoFechado = (
+  pedido: Pedido,
+  itens: any[],
+  { estimado, revisao, foraDoHorario }: { estimado: boolean; revisao: boolean; foraDoHorario: boolean }
+) => {
+  const qtd = (n: any) => String(n).replace('.', ',');
+  const linhas = itens.map((i: any) => {
+    const kg = (i.unidade || '').toLowerCase() === 'kg';
+    const valor = classificarPreco(i) === 'sob_consulta' || !(Number(i.preco_numerico) > 0)
+      ? 'preço a definir'
+      : formatarMoeda(Number(i.subtotal) || 0);
+    return `• ${kg ? `${qtd(i.quantidade)} kg de` : `${qtd(i.quantidade)}x`} ${i.nome}${i.tamanho ? ` (${i.tamanho})` : ''} - ${valor}`;
+  });
+  const [ano, mes, dia] = String(pedido.data_encomenda || '').slice(0, 10).split('-');
+  const data = dia ? `${dia}/${mes}/${ano}` : '';
+  const quando = pedido.horario_entrega || pedido.periodo_entrega || '';
+  const entrega = pedido.retirada_ou_entrega === 'Entrega';
+  const recebimento = entrega
+    ? `🛵 *Entrega:* ${data}${pedido.horario_entrega ? `, por volta das ${pedido.horario_entrega} (horário aproximado, depende da rota do motoboy)` : quando ? ` (${quando})` : ''}`
+    : `🏪 *Retirada:* ${data}${pedido.horario_entrega ? ` às ${pedido.horario_entrega}` : quando ? ` (${quando})` : ''}${pedido.loja ? ` em ${pedido.loja}` : ''}`;
+  return [
+    `✅ *Pedido ${pedido.id_pedido} registrado!*`,
+    '',
+    ...linhas,
+    '',
+    `💰 *Total${estimado ? ' estimado' : ''}:* ${formatarMoeda(pedido.total_final)}`,
+    recebimento,
+    ...(entrega && pedido.endereco ? [`📍 ${pedido.endereco}`] : []),
+    ...(estimado ? ['', 'Itens vendidos por kg têm o valor final ajustado na pesagem.'] : []),
+    ...(revisao ? ['', 'Nossa equipe vai revisar os detalhes (personalização e/ou preço a definir) e confirmar o valor antes da produção.'] : []),
+    '',
+    foraDoHorario
+      ? 'Nossa equipe confirma o pedido e o pagamento no próximo dia útil. Obrigado! 🧡'
+      : 'Agora nossa equipe continua o atendimento com você para o pagamento. Obrigado! 🧡'
+  ].join('\n');
+};

@@ -1,5 +1,7 @@
-// Casa do Doce: Worker de pedidos (v3.7, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
+// Casa do Doce: Worker de pedidos (v3.8, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
 // Gerado a partir de src/ do projeto casa-do-doce-worker. Não precisa de nodejs_compat.
+// v3.8 (21/10/2026): telefone do WhatsApp enviado pela ferramenta (campo "telefone") vai para a API, que decide o canal
+// pelo cadastro; data, retirada/entrega, loja e horário ditos pelo cliente são gravados no carrinho (/api/chatbot/encomenda).
 // v3.7 (20/10/2026): alteração de item do carrinho (produto_id + modo_atualizacao "substituir"),
 // CATEGORIA_INCOMPLETA respondida troca o item genérico, confirmação com o nome do catálogo.
 //
@@ -63,11 +65,11 @@ var LOG = { detalhado: false };
 function configurarLog(env) {
   LOG.detalhado = ["1", "true", "sim"].includes(String(env.LOG_DETALHADO ?? "").trim().toLowerCase());
 }
-var CHAVES_SENSIVEIS = /* @__PURE__ */ new Set(["telefone", "endereco", "nome", "cliente", "email", "cpf", "cnpj", "documento"]);
+var CHAVES_SENSIVEIS = /* @__PURE__ */ new Set(["telefone", "telefone_whatsapp", "endereco", "nome", "cliente", "email", "cpf", "cnpj", "documento"]);
 function mascararValor(chave, valor) {
   if (valor === null || valor === void 0 || valor === "") return valor;
   const s = String(valor);
-  if (chave === "telefone") {
+  if (chave === "telefone" || chave === "telefone_whatsapp") {
     const digitos = s.replace(/\D/g, "");
     return digitos.length > 4 ? `***${digitos.slice(-4)}` : "***";
   }
@@ -1407,7 +1409,7 @@ async function handleQueue(batch, env, _ctx) {
       continue;
     }
     try {
-      const r = await processarConversa(env, cfg, conversationId, message.body.processingId ?? null);
+      const r = await processarConversa(env, cfg, conversationId, message.body.processingId ?? null, message.body.telefone ?? null);
       if (r.tipo === "retry") message.retry({ delaySeconds: r.delaySegundos });
       else message.ack();
     } catch (err) {
@@ -1421,7 +1423,7 @@ async function handleQueue(batch, env, _ctx) {
     }
   }
 }
-async function processarConversa(env, cfg, conversationId, processingId) {
+async function processarConversa(env, cfg, conversationId, processingId, telefone) {
   const db = env.WORKER_DB;
   const owner = crypto.randomUUID();
   if (!await adquirirLock(db, conversationId, owner, cfg.lockTtlMs)) {
@@ -1431,6 +1433,7 @@ async function processarConversa(env, cfg, conversationId, processingId) {
   const c = { env, cfg, db, conversationId, processingId, owner, sistema: criarClienteSistema(env, cfg) };
   try {
     await desmarcarJob(db, conversationId);
+    if (telefone) await guardarTelefoneContato(db, conversationId, telefone);
     console.log(`[Queue] processando ${conversationId} (processingId ${processingId ?? "-"})`);
     for (let ciclo = 0; ciclo < 3; ciclo++) {
       let proc = await buscarProcessamentoAberto(db, conversationId);
@@ -1452,6 +1455,13 @@ async function processarConversa(env, cfg, conversationId, processingId) {
   } finally {
     await liberarLock(db, conversationId, owner).catch((e) => console.error("[Queue] falha ao liberar lock:", e));
   }
+}
+// Telefone do WhatsApp fica no estado da conversa: mensagens que chegam com um job
+// já pendente (sem passar pela fila) e reprocessamentos usam o mesmo número
+async function guardarTelefoneContato(db, conversationId, telefone) {
+  const estado = await carregarEstado(db, conversationId);
+  if (estado.dados_cliente.telefone_whatsapp === telefone) return;
+  await salvarEstado(db, { ...estado, dados_cliente: { ...estado.dados_cliente, telefone_whatsapp: telefone } });
 }
 async function lerVariaveis(c) {
   try {
@@ -1853,7 +1863,7 @@ async function executarProcessamento(c, proc) {
     sourceMessageIds: proc.source_mensagens.map((m) => m.id),
     canal: canalFinal,
     canal_origem: canalFinal === canal.canal ? canal.origem : "sistema",
-    telefone: estado.dados_cliente.telefone ?? null,
+    telefone: estado.dados_cliente.telefone_whatsapp ?? estado.dados_cliente.telefone ?? null,
     itens: plano.lote,
     pedido: estado.dados_pedido,
     dados_cliente: estado.dados_cliente
@@ -1883,6 +1893,7 @@ async function executarProcessamento(c, proc) {
       if (plano.tinhaPendencia) extras.push(comandoEncerrarPendencia(db, conversationId, "RESOLVIDA"));
       await atualizarProcessamento(db, proc, { carrinho: r.dados, etapa: "ITENS_ADICIONADOS" }, extras);
       canalGravado = canalFinal;
+      await salvarEncomenda(c.sistema, conversationId, requisicao(canalFinal).telefone, estado.dados_pedido);
       console.log(`[Queue] ${plano.lote.length} item(ns) gravados para ${conversationId}${r.dados.reprocessado || r.dados.duplicado ? " (API devolveu o resultado anterior: duplicado)" : ""}`);
     }
   } catch (err) {
@@ -1899,6 +1910,28 @@ async function executarProcessamento(c, proc) {
   await atualizarVariavelCanal(c, canalGravado, canal.variavel);
   const mensagem = MENSAGENS.itensAdicionados(plano.lote, proc.carrinho);
   return concluir(c, proc, mensagem);
+}
+// Data, retirada/entrega, loja e horário ditos pelo cliente vão para o carrinho.
+// /api/chatbot/encomenda grava sem validar (quem valida é o fechamento); falha
+// aqui não impede nada: o Agente de Vendas confere os dados ao fechar.
+var CAMPOS_ENCOMENDA = ["retirada_ou_entrega", "loja", "periodo_entrega", "horario_entrega"];
+function dataIso(v) {
+  const s = String(v ?? "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+  return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
+}
+async function salvarEncomenda(cli, conversationId, telefone, pedido) {
+  const dados = {};
+  const data = dataIso(pedido?.data_encomenda);
+  if (data) dados.data_encomenda = data;
+  for (const k of CAMPOS_ENCOMENDA) if (pedido?.[k]) dados[k] = pedido[k];
+  if (!Object.keys(dados).length) return;
+  try {
+    await post(cli, "/api/chatbot/encomenda", { conversationId, ...telefone ? { telefone } : {}, ...dados });
+  } catch (err) {
+    console.warn(`[Sistema] ${conversationId}: dados da encomenda não gravados no carrinho:`, err?.message ?? err);
+  }
 }
 async function abrirPendencia(c, proc, plano, lote, finalizar, pendenciasBrutas) {
   const pendencias = completarProdutos(pendenciasBrutas, plano.lote);
@@ -2082,6 +2115,11 @@ function extrairSegredo(request) {
 }
 var INSTRUCAO_AGENTE = "Pedido recebido para processamento. Os itens AINDA N\xC3O foram adicionados. N\xE3o diga ao cliente que adicionou, registrou ou anotou, e n\xE3o liste itens nem pre\xE7os: o sistema vai enviar a confirma\xE7\xE3o ou as perguntas em instantes.";
 var ID_VALIDO = /^[A-Za-z0-9_\-:.]{1,200}$/;
+function telefoneDoCorpo(body) {
+  const bruto = body?.telefone ?? body?.phone;
+  const digitos = typeof bruto === "string" || typeof bruto === "number" ? String(bruto).replace(/\D/g, "") : "";
+  return digitos.length >= 10 && digitos.length <= 15 ? digitos : null;
+}
 async function handleFetch(request, env, _ctx) {
   const url = new URL(request.url);
   if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
@@ -2117,6 +2155,8 @@ async function handleFetch(request, env, _ctx) {
   if (!conversationId || !ID_VALIDO.test(conversationId)) {
     return resposta(400, { sucesso: false, erro: "O campo 'conversationId' \xE9 obrigat\xF3rio e deve ser v\xE1lido." });
   }
+  // telefone do contato no WhatsApp, enviado pela ferramenta do Chatvolt (opcional)
+  const telefone = telefoneDoCorpo(body);
   const queue = env.QUEUE_BINDING || env.CHAT_QUEUE;
   if (!queue || typeof queue.send !== "function") {
     console.error("[Producer] binding da fila n\xE3o configurado.");
@@ -2133,10 +2173,11 @@ async function handleFetch(request, env, _ctx) {
     aviso = "D1 do Worker indispon\xEDvel (binding WORKER_DB ausente ou tabelas n\xE3o criadas). O consumer n\xE3o vai processar. Veja GET /diagnostico.";
   }
   if (!marcou) {
+    if (telefone) await guardarTelefoneContato(env.WORKER_DB, conversationId, telefone).catch(() => void 0);
     console.log(`[Producer] job j\xE1 pendente para ${conversationId}; nova mensagem ser\xE1 lida por ele.`);
     return resposta(202, { status: "recebido", enfileirado: false, motivo: "processamento_ja_agendado", conversationId, instrucao_agente: INSTRUCAO_AGENTE });
   }
-  const payload = { conversationId, processingId, enqueuedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  const payload = { conversationId, processingId, enqueuedAt: (/* @__PURE__ */ new Date()).toISOString(), ...telefone ? { telefone } : {} };
   try {
     await queue.send(payload, { delaySeconds: cfg.debounceSegundos });
   } catch (err) {

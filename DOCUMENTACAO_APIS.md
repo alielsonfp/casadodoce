@@ -556,7 +556,8 @@ Finaliza o carrinho e gera um novo pedido registrado no D1.
   * o carrinho fica com `status: "aguardando_cadastro"`, guardando também data, horário, entrega e loja enviados nesta chamada;
   * a resposta é `CADASTRO_NECESSARIO`, com `campo` = `cadastro` (cliente não encontrado) ou `endereco` (entrega sem endereço).
 * **Fechamento automático**: quando o cadastro é salvo por `/api/chatbot/cliente` com a mesma `conversationId` e o carrinho está `aguardando_cadastro`, o próprio cadastro fecha o pedido (veja lá o campo `fechamento`). Alterar o carrinho antes disso (item, lote) o devolve para `aberto`: o cliente confirma de novo com o Vendas.
-* **CRM**: com pedido criado numa conversa do Chatvolt, a API move a conversa para a etapa configurada em `CHATVOLT_ETAPA_VENDA_FECHADA` ("Cliente fechou a venda", `cmt1ouypf0eu5rm9k7do29zme`, IA desligada). O fechamento manual pelo painel usa a mesma etapa. Sem a variável configurada, não move.
+* **CRM**: com pedido criado numa conversa do Chatvolt, a API move a conversa para a etapa configurada em `CHATVOLT_ETAPA_VENDA_FECHADA` ("Cliente fechou a venda", `cmt1ouypf0eu5rm9k7do29zme`, IA desligada). O fechamento manual pelo painel usa a mesma etapa.
+* **Confirmação ao cliente**: numa conversa do Chatvolt, a própria API envia ao cliente a confirmação do pedido (número, itens, total, data, retirada/entrega e horário; total estimado, revisão da equipe e horário aproximado quando for o caso) e **só depois** move a conversa para "Cliente fechou a venda" (mover antes cortava a resposta do agente). A resposta traz `confirmacao_enviada`: `true` = o agente não deve repetir resumo nem confirmação (`mensagem_agente` avisa); `false` (envio falhou) = a conversa não é movida e o agente confirma ao cliente com os dados do pedido. Sem a variável configurada, não move.
 
 ##### Resposta (cadastro necessário, nenhum pedido criado):
 ```json

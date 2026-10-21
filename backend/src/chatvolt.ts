@@ -11,9 +11,10 @@ export interface ChatvoltMessageResponse {
   error?: string;
 }
 
+// Mensagem na conversa; anexo null = só texto
 export async function dispararEnvioChatvolt(
   conversationId: string,
-  anexo: ChatvoltAttachment,
+  anexo: ChatvoltAttachment | null,
   mensagemTexto: string,
   apiKey: string
 ): Promise<ChatvoltMessageResponse> {
@@ -24,7 +25,7 @@ export async function dispararEnvioChatvolt(
   const endpoint = `https://api.chatvolt.ai/conversation/message/conversationId/${encodeURIComponent(conversationId)}`;
   const payload = {
     message: mensagemTexto,
-    attachments: [anexo]
+    ...(anexo ? { attachments: [anexo] } : {})
   };
 
   try {
