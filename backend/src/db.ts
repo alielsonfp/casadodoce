@@ -1009,20 +1009,23 @@ export async function buscarClientePorTelefone(db: D1Database, telefone: string)
 
   if (!sufixo8) return null;
 
+  // Só igualdades em colunas indexadas: um LIKE '%...' aqui lia a tabela inteira
+  // a cada busca (o bot busca o cliente em quase toda chamada). telefone_sufixo8
+  // já cobre "termina com os mesmos 8 dígitos".
   let cliente = await db.prepare(`
-    SELECT * FROM clientes 
-    WHERE telefone_sufixo8 = ? OR telefone_clean = ? OR telefone_clean LIKE ?
+    SELECT * FROM clientes
+    WHERE telefone_sufixo8 = ? OR telefone_clean = ?
     ORDER BY id ASC LIMIT 1
-  `).bind(sufixo8, limpo, `%${sufixo8}`).first<Cliente>();
+  `).bind(sufixo8, limpo).first<Cliente>();
 
   // Não achou no principal: procura nos telefones extras do cliente
   if (!cliente) {
     cliente = await db.prepare(`
       SELECT c.* FROM clientes_telefones t
       JOIN clientes c ON c.id = t.cliente_id
-      WHERE t.telefone_sufixo8 = ? OR t.telefone_clean = ?
+      WHERE t.telefone_sufixo8 = ?
       ORDER BY c.id ASC LIMIT 1
-    `).bind(sufixo8, limpo).first<Cliente>();
+    `).bind(sufixo8).first<Cliente>();
   }
 
   if (cliente) {
@@ -1105,10 +1108,7 @@ export async function listarClientes(
   params.push(limite, offset);
 
   const querySql = `
-    SELECT c.*, 
-      (SELECT COUNT(*) FROM pedidos p WHERE p.telefone LIKE '%' || c.telefone_sufixo8
-        OR EXISTS (SELECT 1 FROM clientes_telefones t WHERE t.cliente_id = c.id AND p.telefone LIKE '%' || t.telefone_sufixo8)) as total_pedidos
-    FROM clientes c
+    SELECT c.* FROM clientes c
     ${whereSql}
     ORDER BY c.atualizado_em DESC, c.id DESC
     LIMIT ? OFFSET ?
@@ -1118,7 +1118,32 @@ export async function listarClientes(
   const clientes = results || [];
   const extras = await listarTelefonesExtras(db, clientes.map(c => c.id));
   clientes.forEach(c => { c.telefones_extras = extras[c.id] || []; });
+  await contarPedidosDosClientes(db, clientes);
   return { total, clientes };
+}
+
+// total_pedidos da página: uma leitura de pedidos para todos os clientes, pelos
+// últimos 8 dígitos do telefone (principal e extras). Antes era uma subconsulta
+// por cliente, que lia a tabela de pedidos inteira 100 vezes por página.
+async function contarPedidosDosClientes(db: D1Database, clientes: Cliente[]): Promise<void> {
+  if (clientes.length === 0) return;
+  const donos = new Map<string, Set<number>>();
+  for (const c of clientes) {
+    c.total_pedidos = 0;
+    const telefones = [c.telefone, ...(c.telefones_extras || [])];
+    for (const sufixo of new Set(telefones.map(t => extrairSufixo8(t || '')).filter(s => s.length === 8))) {
+      if (!donos.has(sufixo)) donos.set(sufixo, new Set());
+      donos.get(sufixo)!.add(c.id);
+    }
+  }
+  const { results } = await db.prepare(`SELECT telefone FROM pedidos WHERE telefone IS NOT NULL AND telefone != ''`)
+    .all<{ telefone: string }>();
+  const porId = new Map(clientes.map(c => [c.id, c]));
+  for (const p of results || []) {
+    for (const id of donos.get(extrairSufixo8(p.telefone)) || []) {
+      porId.get(id)!.total_pedidos! += 1;
+    }
+  }
 }
 
 // --- cadastro com CEP: constantes e funções auxiliares ---

@@ -175,8 +175,9 @@ export const CustomersManagement: React.FC = () => {
     isFetching
   } = useQuery({
     queryKey: ['clientes', searchTerm],
-    queryFn: () => api.getCustomers({ termo: searchTerm, limite: 100 }),
-    refetchInterval: 20000
+    // sem recarga automática: cada carregamento lê a base de clientes e de pedidos
+    // (limite diário de leituras do D1); atualiza ao abrir, buscar ou salvar
+    queryFn: () => api.getCustomers({ termo: searchTerm, limite: 100 })
   });
 
   // 2. Query: Detalhes e Pedidos do Cliente Selecionado

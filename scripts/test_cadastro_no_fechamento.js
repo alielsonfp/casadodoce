@@ -149,6 +149,11 @@ teste('6. cadastro da Recepção fecha o pedido sozinho, com o nome do cadastro'
   assert.equal((await carrinho(conv)).status, 'convertido');
   assert.equal((await pedidosDaConversa(conv)).length, 1);
 
+  // tela Clientes do painel conta o pedido pelo telefone
+  const lista = await chamar('GET', `/api/admin/clientes?termo=${tel}`, null, tokenAdmin);
+  const doCliente = (lista.clientes || []).find(c => c.telefone_sufixo8 === tel.slice(-8));
+  assert.equal(doCliente?.total_pedidos, 1, JSON.stringify(lista).slice(0, 300));
+
   // cadastro de novo: nada a fechar, não duplica
   const r2 = await cadastrar(conv, tel);
   assert.equal(r2.sucesso, true);
