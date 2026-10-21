@@ -95,8 +95,9 @@ import {
   validarLote
 } from './carrinhoLote.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
-import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt } from './chatvolt.js';
+import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt, moverEtapaChatvolt } from './chatvolt.js';
 import {
+  canalDaChamada,
   canalDoCarrinho,
   identificacaoDaRequisicao,
   revendaAprovada,
@@ -1299,9 +1300,10 @@ const handleChatbotProdutos = async (c: any) => {
   }
 
   const termo = params.termo || params.q || params.busca || '';
+  const identificacao = identificacaoDaRequisicao(params);
   const autorizacao = await verificarAutorizacaoRevenda(c.env.DB, {
-    ...identificacaoDaRequisicao(params),
-    canal: params.canal || 'Cliente'
+    ...identificacao,
+    canal: await canalDaChamada(c.env.DB, { ...identificacao, canal: params.canal })
   });
   if (!autorizacao.ok) {
     return c.json({ ...autorizacao.resposta, total: 0, produtos: [] });
@@ -1485,7 +1487,7 @@ const handleChatbotAdicionarItem = async (c: any) => {
   }
 
   const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
-  const canal = conferirCanal(body.canal, carrinhoAtual);
+  const canal = conferirCanal(await canalDaChamada(c.env.DB, body, carrinhoAtual), carrinhoAtual);
   if (typeof canal !== 'string') {
     return c.json({ ...canal, erro: canal.mensagem });
   }
@@ -1594,6 +1596,7 @@ const handleChatbotLote = (gravar: boolean) => async (c: any) => {
   }
 
   const carrinhoAtual = await obterCarrinho(c.env.DB, conversationId);
+  body.canal = await canalDaChamada(c.env.DB, body, carrinhoAtual);
   const autorizacao = await verificarAutorizacaoRevenda(c.env.DB, {
     telefone: body.telefone || carrinhoAtual?.telefone || '',
     canal: body.canal
@@ -1857,13 +1860,16 @@ app.all('/api/chatbot/definir-dados-encomenda', handleChatbotEncomenda);
 
 // Fechamento de Pedido
 
-const handleChatbotPedido = async (c: any) => {
+// Fechamento usado pela ferramenta do agente e, depois do cadastro, pelo próprio
+// cadastro: devolve a resposta e o status HTTP em vez de responder.
+const responder = (resposta: any, status = 200) => ({ resposta, status });
+
+const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; status: number }> => {
   const inicioMs = Date.now();
-  const body = await c.req.json().catch(() => ({}));
   const chave = body.conversationId || body.conversation_id || body.telefone || '';
 
   if (!chave) {
-    return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
+    return responder({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
   }
 
   const telefone = body.telefone || '';
@@ -1877,7 +1883,7 @@ const handleChatbotPedido = async (c: any) => {
   `).bind(chave, telefone) as any).first() as Pedido | null;
 
   if (pedidoDuplicado) {
-    return c.json({
+    return responder({
       sucesso: true,
       mensagem: 'Este pedido já havia sido fechado há poucos minutos (repetição detectada) — devolvendo o pedido já existente.',
       duplicado: true,
@@ -1898,7 +1904,7 @@ const handleChatbotPedido = async (c: any) => {
   }
 
   if (itens.length === 0 && !body.itens_lista) {
-    return c.json({ sucesso: false, erro: 'Não é possível fechar um pedido com carrinho vazio.' }, 400);
+    return responder({ sucesso: false, erro: 'Não é possível fechar um pedido com carrinho vazio.' }, 400);
   }
 
   // Revenda é conferida de novo aqui: a aprovação pode ter sido revogada
@@ -1911,7 +1917,7 @@ const handleChatbotPedido = async (c: any) => {
     });
     if (!autorizacao.ok) {
       logChatbot('/api/chatbot/pedido', chave, autorizacao.resposta.codigo, 200, inicioMs);
-      return c.json({
+      return responder({
         ...autorizacao.resposta,
         mensagem: `${autorizacao.resposta.mensagem} O carrinho tem preços de Revenda: limpe-o e monte o pedido de novo como Cliente.`
       });
@@ -1924,7 +1930,7 @@ const handleChatbotPedido = async (c: any) => {
   const validacaoItens = await validarItensParaFechamento(c.env.DB, itens);
   if (!validacaoItens.valido) {
     logChatbot('/api/chatbot/pedido', chave, validacaoItens.codigo, 200, inicioMs);
-    return c.json({
+    return responder({
       sucesso: false,
       codigo: validacaoItens.codigo,
       atendimento_humano: validacaoItens.atendimento_humano,
@@ -1934,29 +1940,8 @@ const handleChatbotPedido = async (c: any) => {
     }, validacaoItens.codigo === 'ITEM_CARRINHO_INVALIDO' ? 400 : 200);
   }
 
-  // 3. Resolução de Cliente e Endereço
-  let clienteNome = body.cliente || carrinho?.cliente || '';
-  let clienteEndereco = body.endereco || carrinho?.endereco || '';
   const telFinal = telefone || carrinho?.telefone || '';
-
-  if ((!clienteNome || !clienteEndereco) && telFinal) {
-    const cliDb = await buscarClientePorTelefone(c.env.DB, telFinal);
-    if (cliDb) {
-      if (!clienteNome) clienteNome = cliDb.nome;
-      if (!clienteEndereco) clienteEndereco = cliDb.endereco;
-    }
-  }
-
   const retiradaOuEntrega = formaDeEntrega(body.retirada_ou_entrega || carrinho?.retirada_ou_entrega) || 'Retirada';
-
-  // 4. Validação de Entrega (Recusa de Negócio conforme log real)
-  if (retiradaOuEntrega.toLowerCase() === 'entrega' && (!clienteNome || !clienteEndereco)) {
-    return c.json({
-      sucesso: false,
-      mensagem: `Não é possível fechar o pedido: faltam nome e/ou endereço do cliente (chave: ${chave}). Telefone recebido nesta chamada (${telFinal || chave}), mas não foi encontrado na planilha de Clientes — confira se é o mesmo número cadastrado lá, e se os cabeçalhos das colunas contêm "nome"/"telefone"/"endereço". Alternativa: informe "cliente" e "endereco" nesta mesma chamada de fechar_pedido.`,
-      erro: `Não é possível fechar o pedido: faltam nome e/ou endereço do cliente (chave: ${chave}). Telefone recebido nesta chamada (${telFinal || chave}), mas não foi encontrado na planilha de Clientes — confira se é o mesmo número cadastrado lá, e se os cabeçalhos das colunas contêm "nome"/"telefone"/"endereço". Alternativa: informe "cliente" e "endereco" nesta mesma chamada de fechar_pedido.`
-    });
-  }
 
   const dataEncomenda = body.data_encomenda || carrinho?.data_encomenda || null;
   const horarioEntrega = body.horario_entrega || carrinho?.horario_entrega || '';
@@ -1973,7 +1958,7 @@ const handleChatbotPedido = async (c: any) => {
   });
   if (!validacaoHorario.valido) {
     logChatbot('/api/chatbot/pedido', chave, validacaoHorario.codigo || 'HORARIO_INVALIDO', 200, inicioMs);
-    return c.json({
+    return responder({
       sucesso: false,
       codigo: validacaoHorario.codigo,
       atendimento_humano: !!validacaoHorario.atendimento_humano,
@@ -1981,6 +1966,42 @@ const handleChatbotPedido = async (c: any) => {
       mensagem: validacaoHorario.mensagem
     });
   }
+
+  // Cadastro por último: o pedido só nasce para cliente achado pelo telefone (e,
+  // na entrega, com endereço). Sem ele, nada é criado: o carrinho fica guardado
+  // como 'aguardando_cadastro', com os dados desta chamada, e o cadastro feito
+  // pela Recepção fecha o pedido sozinho (fecharAposCadastro).
+  const cliDb = telFinal ? await buscarClientePorTelefone(c.env.DB, telFinal) : null;
+  const clienteEndereco = body.endereco || carrinho?.endereco || cliDb?.endereco || '';
+  if (!cliDb || (retiradaOuEntrega === 'Entrega' && !clienteEndereco)) {
+    await salvarCarrinho(c.env.DB, {
+      chave,
+      conversation_id: carrinho?.conversation_id || chave,
+      telefone: telFinal,
+      endereco: body.endereco || '',
+      itens_json: JSON.stringify(itens),
+      total_parcial: carrinho?.total_parcial || 0,
+      data_encomenda: dataEncomenda || '',
+      retirada_ou_entrega: retiradaOuEntrega,
+      loja: body.loja || '',
+      periodo_entrega: periodoEntrega || '',
+      horario_entrega: horarioEntrega,
+      status: 'aguardando_cadastro'
+    });
+    logChatbot('/api/chatbot/pedido', chave, 'CADASTRO_NECESSARIO', 200, inicioMs);
+    const mensagem = cliDb
+      ? 'Para entrega falta o endereço no cadastro do cliente. O pedido NÃO foi criado e o carrinho está guardado: encaminhe para o cadastro. Ao concluir o cadastro, o pedido é fechado automaticamente.'
+      : 'Cliente sem cadastro. O pedido NÃO foi criado e o carrinho está guardado: encaminhe para o cadastro. Ao concluir o cadastro, o pedido é fechado automaticamente.';
+    return responder({
+      sucesso: false,
+      codigo: 'CADASTRO_NECESSARIO',
+      campo: cliDb ? 'endereco' : 'cadastro',
+      carrinho_preservado: true,
+      mensagem,
+      erro: mensagem
+    });
+  }
+  const clienteNome = cliDb.nome || body.cliente || carrinho?.cliente || '';
 
   // 5. Gerar descrição dos itens (marca o que é estimado ou sem preço, para a equipe)
   const itensValidados = validacaoItens.itens;
@@ -2014,7 +2035,7 @@ const handleChatbotPedido = async (c: any) => {
     id_pedido: idPedido,
     conversation_id: chave,
     telefone: telFinal,
-    cliente: clienteNome || 'Cliente WhatsApp',
+    cliente: clienteNome,
     endereco: clienteEndereco,
     itens_lista: itensLista,
     total_final: totalFinal,
@@ -2043,6 +2064,10 @@ const handleChatbotPedido = async (c: any) => {
   if (c.env.CHATVOLT_API_KEY && ehConversaChatvolt(chave)) {
     await salvarVariavelChatvolt(chave, 'ultimo_pedido_id', idPedido, c.env.CHATVOLT_API_KEY);
     await salvarVariavelChatvolt(chave, 'total_pedido', formatarMoeda(totalFinal), c.env.CHATVOLT_API_KEY);
+    // pedido fechado segue com a equipe: etapa "Cliente fechou a venda" (IA desligada)
+    if (c.env.CHATVOLT_ETAPA_VENDA_FECHADA) {
+      await moverEtapaChatvolt(chave, c.env.CHATVOLT_ETAPA_VENDA_FECHADA, c.env.CHATVOLT_API_KEY);
+    }
   }
 
   logChatbot('/api/chatbot/pedido', chave, 'PEDIDO_CRIADO', 200, inicioMs);
@@ -2066,7 +2091,7 @@ const handleChatbotPedido = async (c: any) => {
     orientacoes.push(`O horário de entrega (${horarioEntrega}) é aproximado: depende da rota do motoboy e pode variar um pouco. Não confirme horário exato ao cliente.`);
   }
 
-  return c.json({
+  return responder({
     sucesso: true,
     mensagem: 'Pedido finalizado e registrado com sucesso!',
     pedido: novoPedido,
@@ -2079,6 +2104,12 @@ const handleChatbotPedido = async (c: any) => {
   });
 };
 
+const handleChatbotPedido = async (c: any) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { resposta, status } = await fecharPedidoChatbot(c, body);
+  return c.json(resposta, status);
+};
+
 app.post('/api/chatbot/pedido', handleChatbotPedido);
 app.all('/api/chatbot/fechar-carrinho', handleChatbotPedido);
 app.all('/api/chatbot/fechar-pedido', handleChatbotPedido);
@@ -2086,6 +2117,31 @@ app.all('/api/chatbot/fechar-pedido', handleChatbotPedido);
 // =========================================================================
 // 12. ENDPOINTS DE CLIENTES PARA O CHATBOT (APPS SCRIPT / CHATVOLT COMPAT)
 // =========================================================================
+// Cadastro concluído com carrinho esperando por ele (CADASTRO_NECESSARIO no
+// fechamento): fecha o pedido na hora, o cliente já confirmou com o Vendas.
+// Se o fechamento falhar, o caso vai para atendimento humano.
+const fecharAposCadastro = async (c: any, conversationId: string, telefone: string) => {
+  if (!conversationId) return null;
+  const carrinho = await obterCarrinho(c.env.DB, conversationId);
+  if (carrinho?.status !== 'aguardando_cadastro') return null;
+  const { resposta } = await fecharPedidoChatbot(c, { conversationId, telefone });
+  if (resposta.sucesso) return { pedido_fechado: true, ...resposta };
+  const motivo = resposta.mensagem || resposta.erro || 'falha ao fechar o pedido.';
+  return {
+    pedido_fechado: false,
+    atendimento_humano: true,
+    codigo: resposta.codigo || 'FECHAMENTO_FALHOU',
+    mensagem: `Cadastro salvo, mas o pedido não foi fechado: ${motivo} Encaminhe para atendimento humano.`
+  };
+};
+
+// Resultado do fechamento automático na resposta do cadastro; com pedido
+// fechado, a etapa do CRM passa a ser a de venda fechada
+const camposDoFechamento = (c: any, fechamento: any) => !fechamento ? {} : {
+  fechamento,
+  ...(fechamento.pedido_fechado && c.env.CHATVOLT_ETAPA_VENDA_FECHADA ? { etapa_crm: c.env.CHATVOLT_ETAPA_VENDA_FECHADA } : {})
+};
+
 const handleChatbotCliente = async (c: any) => {
   let params: any = {};
   if (c.req.method === 'POST') {
@@ -2197,6 +2253,7 @@ const handleChatbotCliente = async (c: any) => {
     if (conversationId && c.executionCtx) {
       c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
     }
+    const fechamento = await fecharAposCadastro(c, conversationId, telefone);
 
     if (cadastroParcial) {
       return c.json({
@@ -2208,7 +2265,8 @@ const handleChatbotCliente = async (c: any) => {
         atualizado: res.atualizado,
         mensagem: 'Cliente cadastrado. Não foi possível validar o CEP agora; o endereço ficou pendente e a equipe vai completar depois. Siga o atendimento normalmente.',
         cliente: res.cliente,
-        etapa_crm: 'cmt1oux6g0338bzi7vknnfv00'
+        etapa_crm: 'cmt1oux6g0338bzi7vknnfv00',
+        ...camposDoFechamento(c, fechamento)
       });
     }
 
@@ -2218,7 +2276,8 @@ const handleChatbotCliente = async (c: any) => {
       atualizado: res.atualizado,
       mensagem: res.criado ? 'Cliente cadastrado com sucesso!' : 'Cliente já era cadastrado — dados atualizados com sucesso!',
       cliente: res.cliente,
-      etapa_crm: 'cmt1oux6g0338bzi7vknnfv00'
+      etapa_crm: 'cmt1oux6g0338bzi7vknnfv00',
+      ...camposDoFechamento(c, fechamento)
     });
   }
 
@@ -2239,6 +2298,7 @@ const handleChatbotCliente = async (c: any) => {
     if (conversationId && c.executionCtx) {
       c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
     }
+    const fechamento = await fecharAposCadastro(c, conversationId, telefone);
 
     return c.json({
       sucesso: true,
@@ -2246,7 +2306,8 @@ const handleChatbotCliente = async (c: any) => {
       atualizado: res.atualizado,
       mensagem: res.criado ? 'Cliente cadastrado com sucesso!' : 'Cliente já era cadastrado — dados atualizados com sucesso!',
       cliente: res.cliente,
-      etapa_crm: 'cmt1oux6g0338bzi7vknnfv00'
+      etapa_crm: 'cmt1oux6g0338bzi7vknnfv00',
+      ...camposDoFechamento(c, fechamento)
     });
   }
 
@@ -2325,7 +2386,8 @@ app.all('/api/chatbot/enviar-catalogo', async (c) => {
     return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
   }
 
-  const bloqueioCanal = await autorizarCanalCatalogo(c.env.DB, params, params.canal || 'Cliente');
+  params.canal = await canalDaChamada(c.env.DB, { ...identificacaoDaRequisicao(params), canal: params.canal });
+  const bloqueioCanal = await autorizarCanalCatalogo(c.env.DB, params, params.canal);
   if (bloqueioCanal) return c.json(bloqueioCanal);
   const canal: string = normalizarCanal(params.canal) || 'Cliente';
 

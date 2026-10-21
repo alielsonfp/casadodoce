@@ -79,3 +79,25 @@ export async function canalDoCarrinho(db: D1Database, carrinho: Carrinho | null,
   `).bind(...ids).first<{ total: number }>();
   return (r?.total || 0) > 0 ? 'Revenda' : 'Cliente';
 }
+
+// Variável do Chatvolt ainda sem valor chega como o próprio nome: "{{canal}}"
+const VARIAVEL_SEM_VALOR = /^\{\{.*\}\}$/;
+
+// Canal da chamada quando o agente não informa: o do carrinho (já decidido) ou,
+// sem ele, Revenda para o telefone de cliente com revenda_aprovada e Cliente
+// para o resto, inclusive contato sem cadastro. Canal informado passa como veio
+// (verificarAutorizacaoRevenda continua barrando Revenda não aprovada).
+export async function canalDaChamada(
+  db: D1Database,
+  { canal, telefone, conversationId }: { canal?: any; telefone?: string; conversationId?: string },
+  carrinho?: Carrinho | null
+): Promise<any> {
+  const informado = String(canal ?? '').trim();
+  if (informado && !VARIAVEL_SEM_VALOR.test(informado)) return canal;
+  if (carrinho === undefined) carrinho = conversationId ? await obterCarrinho(db, conversationId) : null;
+  const doCarrinho = normalizarCanal(carrinho?.canal);
+  if (doCarrinho) return doCarrinho;
+  const tel = telefone || carrinho?.telefone || '';
+  const cliente = tel ? await buscarClientePorTelefone(db, tel) : null;
+  return revendaAprovada(cliente) ? 'Revenda' : 'Cliente';
+}

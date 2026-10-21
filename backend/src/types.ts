@@ -4,6 +4,8 @@ export interface Env {
   KV_CACHE: KVNamespace;
   ASSETS?: Fetcher;
   CHATVOLT_API_KEY: string;
+  // etapa do CRM "Cliente fechou a venda"; vazia = API não move a conversa
+  CHATVOLT_ETAPA_VENDA_FECHADA?: string;
   JWT_SECRET: string;
   BASE_URL_MIDIA: string;
   ADMIN_EMAIL?: string;
@@ -89,7 +91,8 @@ export interface Carrinho {
   periodo_entrega?: string;
   horario_entrega?: string;
   canal?: string;
-  status: 'aberto' | 'abandonado' | 'convertido';
+  // aguardando_cadastro: o fechamento pediu cadastro; o cadastro fecha o pedido
+  status: 'aberto' | 'abandonado' | 'convertido' | 'aguardando_cadastro';
   ultima_atualizacao?: string;
 }
 

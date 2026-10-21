@@ -41,21 +41,31 @@ const adicionar = (conversationId, itens, extra = {}) =>
   });
 const carrinho = async (conversationId) => (await post('/api/chatbot/carrinho', { conversationId })).carrinho;
 
+// Clientes criados pelo painel: o fechamento exige cadastro (achado pelo telefone)
+let authAdmin = null;
+async function criarCliente(nome) {
+  if (!authAdmin) {
+    const login = await post('/api/auth/login', {
+      email: process.env.ADMIN_EMAIL || 'admin@casadodoce.com.br',
+      senha: process.env.ADMIN_SENHA || 'SenhaForteSegura123!'
+    });
+    authAdmin = { 'Content-Type': 'application/json', Authorization: `Bearer ${login.token}` };
+  }
+  const telefone = `4898${String(Date.now() + ++seq).slice(-7)}`;
+  const criado = await (await fetch(`${BASE_URL}/api/admin/clientes`, {
+    method: 'POST', headers: authAdmin, body: JSON.stringify({ nome: `${nome} ${rodada}`, telefone, tipo_pessoa: 'PJ' })
+  })).json();
+  assert.equal(criado.sucesso, true, JSON.stringify(criado));
+  return { ...criado.cliente, telefone };
+}
+
 // Revenda exige cliente com revenda_aprovada (migração 0013): cria um pelo painel
 let telefoneRevenda = null;
 async function revendaAprovada() {
   if (telefoneRevenda) return { canal: 'Revenda', telefone: telefoneRevenda };
-  const login = await post('/api/auth/login', {
-    email: process.env.ADMIN_EMAIL || 'admin@casadodoce.com.br',
-    senha: process.env.ADMIN_SENHA || 'SenhaForteSegura123!'
-  });
-  const auth = { 'Content-Type': 'application/json', Authorization: `Bearer ${login.token}` };
-  const telefone = `4898${String(Date.now()).slice(-7)}`;
-  const criado = await (await fetch(`${BASE_URL}/api/admin/clientes`, {
-    method: 'POST', headers: auth, body: JSON.stringify({ nome: `Revenda teste lote ${rodada}`, telefone, tipo_pessoa: 'PJ' })
-  })).json();
-  const aprovado = await (await fetch(`${BASE_URL}/api/admin/clientes/${criado.cliente.id}/revenda`, {
-    method: 'PATCH', headers: auth, body: JSON.stringify({ revenda_aprovada: true, observacao: 'teste lote' })
+  const { id, telefone } = await criarCliente('Revenda teste lote');
+  const aprovado = await (await fetch(`${BASE_URL}/api/admin/clientes/${id}/revenda`, {
+    method: 'PATCH', headers: authAdmin, body: JSON.stringify({ revenda_aprovada: true, observacao: 'teste lote' })
   })).json();
   assert.equal(aprovado.sucesso, true, JSON.stringify(aprovado));
   telefoneRevenda = telefone;
@@ -209,11 +219,11 @@ teste('10. Preço enviado pelo bot é ignorado; produto_id precisa bater com nom
   assert.equal(pendencia(canalErrado).campo, 'canal');
 });
 
-teste('11. Canal: ausente -> CANAL_OBRIGATORIO; Revenda usa preço de Revenda; carrinho não mistura canais', async () => {
+teste('11. Canal: ausente -> Cliente (contato sem cadastro); Revenda usa preço de Revenda; carrinho não mistura canais', async () => {
   const semCanal = await post('/api/chatbot/carrinho/validar-lote', { conversationId: novaConversa(), itens: [{ nome: 'beijinho', tamanho: 'P', quantidade: 1 }] });
-  assert.equal(semCanal.codigo, 'CANAL_OBRIGATORIO');
+  assert.equal(semCanal.canal, 'Cliente', JSON.stringify(semCanal));
   const antigoSemCanal = await post('/api/chatbot/carrinho/item', { conversationId: novaConversa(), nome: 'beijinho', tamanho: 'P', quantidade: 1 });
-  assert.equal(antigoSemCanal.codigo, 'CANAL_OBRIGATORIO');
+  assert.equal(antigoSemCanal.carrinho.canal, 'Cliente', JSON.stringify(antigoSemCanal));
   const conv = novaConversa();
   const rev = await adicionar(conv, [{ nome: 'beijinho', tamanho: 'P', quantidade: 100 }], { ...(await revendaAprovada()), canal: 'revenda' });
   assert.equal(rev.sucesso, true, JSON.stringify(rev));
@@ -284,7 +294,8 @@ teste('16. adicionar-lote exige sourceMessageId e requestId', async () => {
 teste('17. Fechamento usa período e horário salvos no carrinho; limpar apaga os dados da encomenda', async () => {
   const conv = novaConversa();
   await adicionar(conv, [{ nome: 'brigadeiro', tamanho: 'P', quantidade: 10 }]);
-  const pedido = await post('/api/chatbot/pedido', { conversationId: conv, cliente: 'Teste Lote' });
+  const { telefone } = await criarCliente('Teste Lote');
+  const pedido = await post('/api/chatbot/pedido', { conversationId: conv, telefone });
   assert.equal(pedido.sucesso, true, JSON.stringify(pedido));
   assert.equal(pedido.pedido.periodo_entrega, 'tarde');
   assert.equal(pedido.pedido.horario_entrega, '15:00');
@@ -391,7 +402,8 @@ teste('Entrega: grava "Entrega" padronizado e avisa que o horário é aproximado
   const conv = novaConversa();
   const r = await adicionar(conv, [{ nome: 'beijinho', tamanho: 'P', quantidade: 10 }], { retirada_ou_entrega: 'entrega' });
   assert.equal(r.sucesso, true, JSON.stringify(r));
-  const p = await post('/api/chatbot/pedido', { conversationId: conv, cliente: 'Teste Entrega', endereco: 'Rua Teste, 1 - Centro' });
+  const { telefone } = await criarCliente('Teste Entrega');
+  const p = await post('/api/chatbot/pedido', { conversationId: conv, telefone, endereco: 'Rua Teste, 1 - Centro' });
   assert.equal(p.sucesso, true, JSON.stringify(p));
   assert.equal(p.pedido.retirada_ou_entrega, 'Entrega');
   assert.equal(p.horario_aproximado, true);
@@ -400,7 +412,7 @@ teste('Entrega: grava "Entrega" padronizado e avisa que o horário é aproximado
 
   const conv2 = novaConversa();
   await adicionar(conv2, [{ nome: 'beijinho', tamanho: 'P', quantidade: 10 }]);
-  const ret = await post('/api/chatbot/pedido', { conversationId: conv2 });
+  const ret = await post('/api/chatbot/pedido', { conversationId: conv2, telefone: (await criarCliente('Teste Retirada')).telefone });
   assert.equal(ret.sucesso, true, JSON.stringify(ret));
   assert.equal(ret.pedido.retirada_ou_entrega, 'Retirada');
   assert.equal(ret.horario_aproximado, undefined);
@@ -582,7 +594,8 @@ teste('Horário: período sai do horário e a entrega aparece como aproximada no
   const c = await carrinho(conv);
   assert.equal(c.periodo_entrega, 'tarde');
   assert.equal(c.horario_aproximado, true);
-  const p = await post('/api/chatbot/pedido', { conversationId: conv, cliente: 'Teste Horário', endereco: 'Rua Teste, 1 - Centro' });
+  const { telefone } = await criarCliente('Teste Horário');
+  const p = await post('/api/chatbot/pedido', { conversationId: conv, telefone, endereco: 'Rua Teste, 1 - Centro' });
   assert.equal(p.sucesso, true, JSON.stringify(p));
   assert.equal(p.pedido.periodo_entrega, 'tarde');
   assert.equal(p.horario_aproximado, true);

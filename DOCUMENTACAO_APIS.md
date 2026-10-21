@@ -169,6 +169,7 @@ Endpoints consumidos pelas ferramentas do agente de IA no Chatvolt.
 ```
 `motivo`: `TELEFONE_AUSENTE`, `CLIENTE_NAO_ENCONTRADO` ou `REVENDA_NAO_APROVADA`. É bloqueio comercial, não erro técnico: o agente segue como Cliente ou encaminha para a triagem de Revenda, sem informar preço de Revenda. Na busca, a resposta vem com `produtos: []`. Canal fora de `Cliente`/`Revenda` retorna `CANAL_INVALIDO`.
 * **Cliente aprovado** pode comprar como Cliente ou como Revenda; trocar de canal com itens no carrinho exige limpá-lo antes (`CANAL_DIVERGENTE`).
+* **Canal não informado** (ou a variável do Chatvolt sem valor, `"{{canal}}"`): a API decide. Vale o canal já gravado no carrinho da conversa; sem ele, `Revenda` para o telefone de cliente com `revenda_aprovada` e `Cliente` para o resto, inclusive contato sem cadastro. Vale na busca, no catálogo, no item avulso e no lote; `CANAL_OBRIGATORIO` não é mais devolvido. Canal informado pelo agente continua valendo.
 
 #### `GET / POST /api/chatbot/produtos`
 Permite buscar produtos por termo, canal (`Cliente` ou `Revenda`; Revenda exige `telefone` de cliente aprovado, veja *Autorização do canal Revenda*), catálogo ou tamanho. Suporta buscas fonéticas sem acentos (ex: `alema` acha `TORTA ALEMÃ`, `limao` acha `TORTA DE LIMÃO`).
@@ -274,7 +275,7 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
 ---
 
 #### `POST /api/chatbot/carrinho/item`
-Adiciona ou incrementa um item no carrinho da conversa. **O preço vem sempre do catálogo D1** (preço enviado pelo bot é ignorado) e valem as mesmas regras do lote: `canal` obrigatório, tamanho/variação obrigatórios quando o produto tem mais de uma opção, peso explícito com `unidade: "kg"` para produtos por kg e `PRODUTO_NAO_ENCONTRADO` em vez de item com preço zero (veja os códigos em *Itens em Lote*). `sourceMessageId` é opcional aqui. Também associa o nome e endereço do cliente caso o telefone já exista na base.
+Adiciona ou incrementa um item no carrinho da conversa. **O preço vem sempre do catálogo D1** (preço enviado pelo bot é ignorado) e valem as mesmas regras do lote: `canal` opcional (sem ele, a API decide pelo telefone), tamanho/variação obrigatórios quando o produto tem mais de uma opção, peso explícito com `unidade: "kg"` para produtos por kg e `PRODUTO_NAO_ENCONTRADO` em vez de item com preço zero (veja os códigos em *Itens em Lote*). `sourceMessageId` é opcional aqui. Também associa o nome e endereço do cliente caso o telefone já exista na base.
 * **Aliases aceitos**: `/api/chatbot/adicionar-item`, `/api/chatbot/adicionar-carrinho`.
 * **Suporte a Quantidades Decimais**: O campo `quantidade` aceita tanto inteiros quanto decimais (ex: `0.5`, `"0.5"`, `"0,5"`), essencial para itens vendidos por peso (`kg`), como Empadões e Tortas.
 
@@ -422,7 +423,7 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/chatbot/ca
 
 Produtos **personalizados** e **sob consulta** são válidos e não bloqueiam o lote; voltam em `avisos` com `mensagem_agente`.
 
-Erros gerais (fora de `pendencias`): `CANAL_OBRIGATORIO`, `CANAL_INVALIDO`, `CANAL_DIVERGENTE` (carrinho já tem itens de outro canal; limpar antes), `ITENS_OBRIGATORIOS`, `LOTE_MUITO_GRANDE` (máx. 50), `MODO_ATUALIZACAO_INVALIDO` (no corpo), e HTTP 400 para `CONVERSATION_ID_OBRIGATORIO`, `SOURCE_MESSAGE_ID_OBRIGATORIO`, `REQUEST_ID_OBRIGATORIO`.
+Erros gerais (fora de `pendencias`): `CANAL_INVALIDO`, `CANAL_DIVERGENTE` (carrinho já tem itens de outro canal; limpar antes), `ITENS_OBRIGATORIOS`, `LOTE_MUITO_GRANDE` (máx. 50), `MODO_ATUALIZACAO_INVALIDO` (no corpo), e HTTP 400 para `CONVERSATION_ID_OBRIGATORIO`, `SOURCE_MESSAGE_ID_OBRIGATORIO`, `REQUEST_ID_OBRIGATORIO`.
 
 ---
 
@@ -550,7 +551,23 @@ Finaliza o carrinho e gera um novo pedido registrado no D1.
 * **Horário de entrega aproximado**: na **entrega por motoboy**, `horario_entrega` (HH:mm) é a preferência do cliente para a rota, não garantia; a validação de data/expediente continua igual. A resposta traz `"horario_aproximado": true` e `mensagem_agente` orienta a não confirmar horário exato. Na **retirada**, é o horário combinado na loja. No painel (Kanban e cupom) o horário de entrega aparece como aproximado. O resumo do carrinho (consulta, item e lote) traz o mesmo `horario_aproximado` + `aviso_horario`.
 * **Período pelo horário**: `periodo_entrega` é opcional quando há `horario_entrega`: antes das 12:00 = manhã, a partir das 12:00 = tarde (também em `/encomenda`, item e lote).
 * **`retirada_ou_entrega`**: gravado sempre como `Entrega` ou `Retirada` (aceita minúsculo na chamada), em pedidos e carrinhos.
-* **Validação de Entrega**: Se o pedido for do tipo `"entrega"` e faltarem o nome ou endereço do cliente, o sistema recusa com mensagem explicativa para o bot solicitar os dados faltantes.
+* **Cadastro no fechamento**: o pedido só é criado para cliente cadastrado, achado pelo `telefone` (da chamada ou do carrinho). Cliente antigo só com nome e telefone conta como cadastrado. Na **entrega**, também precisa de endereço (da chamada, do carrinho ou do cadastro). Não existe mais pedido em nome de "Cliente WhatsApp". A conferência é a **última**, depois de Revenda, itens e horário, para o cadastro só ser pedido quando o resto já está certo. Faltando cadastro:
+  * nenhum pedido é criado;
+  * o carrinho fica com `status: "aguardando_cadastro"`, guardando também data, horário, entrega e loja enviados nesta chamada;
+  * a resposta é `CADASTRO_NECESSARIO`, com `campo` = `cadastro` (cliente não encontrado) ou `endereco` (entrega sem endereço).
+* **Fechamento automático**: quando o cadastro é salvo por `/api/chatbot/cliente` com a mesma `conversationId` e o carrinho está `aguardando_cadastro`, o próprio cadastro fecha o pedido (veja lá o campo `fechamento`). Alterar o carrinho antes disso (item, lote) o devolve para `aberto`: o cliente confirma de novo com o Vendas.
+* **CRM**: com pedido criado numa conversa do Chatvolt, a API move a conversa para a etapa configurada em `CHATVOLT_ETAPA_VENDA_FECHADA` ("Cliente fechou a venda", IA desligada). Sem a variável configurada, não move.
+
+##### Resposta (cadastro necessário, nenhum pedido criado):
+```json
+{
+  "sucesso": false,
+  "codigo": "CADASTRO_NECESSARIO",
+  "campo": "cadastro",
+  "carrinho_preservado": true,
+  "mensagem": "Cliente sem cadastro. O pedido NÃO foi criado e o carrinho está guardado: encaminhe para o cadastro. Ao concluir o cadastro, o pedido é fechado automaticamente."
+}
+```
 
 ##### 💻 cURL:
 ```bash
@@ -593,7 +610,11 @@ Verifica se o cliente já está cadastrado ou realiza o cadastro/atualização.
 * **Resposta da consulta**: com cliente encontrado, traz também `revenda_aprovada` (true/false) e `canal_padrao` (`Revenda` ou `Cliente`).
 * **`tipo_pessoa`**: só muda quando é informado (ou vem CNPJ). Atualização sem tipo mantém o do cadastro.
 * **Deduplicação Inteligente**: Compara pelos **últimos 8 dígitos** do telefone, dispensando inconsistências de DDI (`55`), DDD ou 9º dígito.
-* **Sincronização com Chatvolt CRM**: Dispara em background (`c.executionCtx.waitUntil`) a gravação das variáveis (`cliente_nome`, `cliente_telefone`, `cliente_endereco`) e transfere a conversa para a etapa **"Cliente Cadastrado"** (`cmt1oux6g0338bzi7vknnfv00`).
+* **Sincronização com Chatvolt**: dispara em background (`c.executionCtx.waitUntil`) a gravação das variáveis (`cliente_nome`, `cliente_telefone`, `cliente_endereco`). Não move a conversa de etapa: `etapa_crm` na resposta é só informativo.
+* **Fechamento automático após o cadastro**: se o carrinho da `conversationId` está `aguardando_cadastro` (o fechamento devolveu `CADASTRO_NECESSARIO`), o cadastro salvo fecha o pedido na hora e a resposta traz `fechamento`:
+  * `{ "pedido_fechado": true, "pedido": {...}, ... }`: mesma resposta de `/api/chatbot/pedido`; a conversa vai para "Cliente fechou a venda" e `etapa_crm` passa a ser essa etapa.
+  * `{ "pedido_fechado": false, "atendimento_humano": true, "codigo": "...", "mensagem": "..." }`: o cadastro foi salvo, mas o pedido não fechou (ex.: o horário deixou de valer). Encaminhar para atendimento humano.
+  * Sem carrinho esperando, `fechamento` não vem.
 
 ##### 💻 cURL (Consulta por Telefone):
 ```bash

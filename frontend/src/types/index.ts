@@ -80,7 +80,7 @@ export interface Cart {
   data_encomenda?: string;
   retirada_ou_entrega?: string;
   loja?: string;
-  status: 'aberto' | 'abandonado' | 'convertido';
+  status: 'aberto' | 'abandonado' | 'convertido' | 'aguardando_cadastro';
   ultima_atualizacao?: string;
 }
 

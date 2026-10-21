@@ -113,3 +113,25 @@ export async function obterVariaveisChatvolt(
     return null;
   }
 }
+
+// Move a conversa para uma etapa do CRM do Chatvolt
+export async function moverEtapaChatvolt(
+  conversationId: string,
+  destStepId: string,
+  apiKey: string
+): Promise<boolean> {
+  if (!conversationId || !destStepId) return false;
+  try {
+    const res = await fetch('https://api.chatvolt.ai/crm/step/move', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({ conversationId, destStepId })
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}

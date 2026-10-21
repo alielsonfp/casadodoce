@@ -130,6 +130,7 @@ export const CartsMonitor: React.FC = () => {
             <option value="aberto">Em Aberto (Ativos)</option>
             <option value="abandonado">Abandonados</option>
             <option value="convertido">Convertidos em Pedido</option>
+            <option value="aguardando_cadastro">Aguardando Cadastro</option>
           </select>
         </div>
       </div>
