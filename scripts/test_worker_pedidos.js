@@ -23,7 +23,7 @@ const codigo = readFileSync(join(raiz, 'casa-do-doce-cloudflare'), 'utf8');
 const nomes = [
   'normalizarItem', 'itemParaApi', 'interpretarRespostaAgente', 'montarPlano', 'aplicarTrava', 'ajustarAlteracoes',
   'buildAgentQueryPrompt', 'linhaCarrinho', 'textoPergunta', 'MENSAGENS', 'validarLote', 'adicionarLote', 'buscarCarrinho',
-  'telefoneDoCorpo', 'dataIso', 'salvarEncomenda', 'corpoLote'
+  'telefoneDoCorpo', 'dataIso', 'salvarEncomenda', 'corpoLote', 'clienteRecusouOpcoes', 'mesmaPergunta'
 ];
 const copia = join(mkdtempSync(join(tmpdir(), 'worker-')), 'worker.mjs');
 writeFileSync(copia, `${codigo}\nexport { ${nomes.join(', ')} };\n`);
@@ -183,6 +183,25 @@ teste('API: salgadinho respondido com o tipo grava o produto do catálogo', asyn
   const a = await W.adicionarLote(cli, requisicao(conv, itens));
   assert.equal(a.ok, true, JSON.stringify(a));
   assert.deepEqual(a.dados.itens_adicionados.map(i => i.nome), ['MINI QUICHES (Queijo)', 'MINI QUICHES (Alho poró)']);
+});
+
+// --- v3.9: não repetir a mesma pergunta ---
+
+teste('Recusa das opções: "nenhuma das opções", "não é isso"; resposta normal não conta', () => {
+  for (const t of ['Não seria nenhuma das opções', 'nenhuma', 'Nenhum desses', 'não é isso', 'Nao era esse', 'não quero nenhum', 'não serve esses']) {
+    assert.equal(W.clienteRecusouOpcoes([t]), true, t);
+  }
+  for (const t of ['A torta queria de 1.5kg', 'pode ser o de cenoura', 'sem nenhum açúcar, o de laranja', 'é isso mesmo', 'o M']) {
+    assert.equal(W.clienteRecusouOpcoes([t]), false, t);
+  }
+});
+
+teste('Mesma pergunta: igual ignorando maiúsculas, acentos e espaços; diferente ou vazia não', () => {
+  const a = W.MENSAGENS.pendencias([{ codigo: 'CATEGORIA_INCOMPLETA', produto: 'BOLO', campo: 'produto', opcoes: ['BOLO DE CENOURA', 'BOLO DE LARANJA'], pergunta: '', item_index: 0 }]);
+  assert.equal(W.mesmaPergunta(a, a.toUpperCase()), true);
+  assert.equal(W.mesmaPergunta(a, a.replace('CENOURA', 'CHOCOLATE')), false);
+  assert.equal(W.mesmaPergunta(null, a), false);
+  assert.match(W.MENSAGENS.encaminharEquipe(), /Não encontrei esse produto no nosso catálogo.*equipe.*orçamento/);
 });
 
 // --- v3.8: telefone do WhatsApp e dados da encomenda ---

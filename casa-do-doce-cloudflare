@@ -1,5 +1,8 @@
-// Casa do Doce: Worker de pedidos (v3.8, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
+// Casa do Doce: Worker de pedidos (v3.9, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
 // Gerado a partir de src/ do projeto casa-do-doce-worker. Não precisa de nodejs_compat.
+// v3.9 (21/10/2026): com pergunta em aberto, se o cliente recusar as opções ("nenhuma delas", "não é isso") ou a
+// pergunta nova for igual à anterior, o Worker não repete a lista: avisa que a equipe vai fazer o orçamento e,
+// com ETAPA_EQUIPE_ID configurada, move a conversa para essa etapa do CRM.
 // v3.8 (21/10/2026): telefone do WhatsApp enviado pela ferramenta (campo "telefone") vai para a API, que decide o canal
 // pelo cadastro; data, retirada/entrega, loja e horário ditos pelo cliente são gravados no carrinho (/api/chatbot/encomenda).
 // v3.7 (20/10/2026): alteração de item do carrinho (produto_id + modo_atualizacao "substituir"),
@@ -12,6 +15,8 @@
 // Variáveis e segredos (Settings > Variables and Secrets):
 //   Segredos: CHATVOLT_TOKEN, WEBHOOK_SECRET, SISTEMA_API_TOKEN (opcional)
 //   Texto:    SISTEMA_API_URL. AGENT_ID é opcional (padrão: cmtczqrf702v48nn32iqklka1).
+//             ETAPA_EQUIPE_ID (opcional): etapa do CRM para onde vai a conversa quando o Worker desiste de perguntar.
+//             HISTORICO_CONTEXTO (opcional, padrão 6): quantas mensagens anteriores o Intérprete recebe.
 //             LOG_DETALHADO=1 liga os logs completos (payloads) para depurar.
 // O Worker também precisa estar como consumer da fila (Queues > fila > Consumers).
 //
@@ -38,6 +43,7 @@ function lerConfig(env) {
   const lockTtlSegundos = numero(env.LOCK_TTL_SECONDS, 120);
   return {
     agentId: (env.AGENT_ID || "").trim() || DEFAULT_AGENT_ID,
+    etapaEquipeId: (env.ETAPA_EQUIPE_ID || "").trim() || null,
     sistemaApiUrl: getSistemaApiUrl(env),
     varCanal: (env.VAR_CANAL || "canal").trim(),
     debounceSegundos: numero(env.DEBOUNCE_SECONDS, 3),
@@ -228,6 +234,15 @@ async function queryAgent(agentId, query, token, timeoutMs) {
     throw new ErroTecnico(`[${ORIGEM}] resposta da query sem campo 'answer'`, true, ORIGEM);
   }
   return data.answer;
+}
+async function moveConversationStep(conversationId, destStepId, token, timeoutMs) {
+  const url = `${BASE_URL}/crm/step/move`;
+  const resp = await requisitar(
+    url,
+    { method: "POST", headers: cabecalhos(token, true), body: JSON.stringify({ conversationId, destStepId, shouldSendInitialMessage: false }) },
+    { timeoutMs, origem: ORIGEM }
+  );
+  await verificar(resp, "mover etapa do CRM");
 }
 async function sendConversationMessage(conversationId, message, token, timeoutMs) {
   const url = `${BASE_URL}/conversation/message/conversationId/${encodeURIComponent(conversationId)}`;
@@ -428,6 +443,7 @@ async function buscarPendenciaAberta(db, conversationId) {
     perguntas: json(r.perguntas, []),
     mensagens_originais: json(r.mensagens_originais, []),
     finalizar: Number(r.finalizar) === 1,
+    mensagem_enviada: r.mensagem_enviada ?? null,
     criado_em: Number(r.criado_em),
     expira_em: Number(r.expira_em)
   };
@@ -1216,6 +1232,10 @@ var MENSAGENS = {
   erroTecnico() {
     return "Desculpe, tive um problema para registrar seu pedido agora. Nossa equipe j\xE1 foi avisada. Pode tentar novamente em alguns minutos?";
   },
+  /** O Worker desistiu de perguntar: o cliente recusou as opções ou a pergunta se repetiria. */
+  encaminharEquipe() {
+    return "N\xE3o encontrei esse produto no nosso cat\xE1logo. Vou passar seu pedido para a nossa equipe, que vai fazer o or\xE7amento e continuar o atendimento com voc\xEA.";
+  },
   erroInterpretacao() {
     return "Desculpe, n\xE3o consegui entender seu pedido com seguran\xE7a. Pode me enviar de novo os produtos, com a quantidade e o tamanho de cada um?";
   },
@@ -1807,6 +1827,9 @@ async function executarProcessamento(c, proc) {
   if (!proc.plano) {
     const estado2 = await carregarEstado(db, conversationId);
     const pendencia = await buscarPendenciaAberta(db, conversationId);
+    if (pendencia && clienteRecusouOpcoes(proc.source_mensagens.map((m) => m.text))) {
+      return encaminharEquipe(c, proc, "cliente recusou as op\xE7\xF5es");
+    }
     await renovar(c);
     const gravadosPeloWorker = await itensJaAdicionados(db, conversationId, proc.request_id);
     const noCarrinho = await buscarCarrinho(c.sistema, conversationId);
@@ -1936,6 +1959,10 @@ async function salvarEncomenda(cli, conversationId, telefone, pedido) {
 async function abrirPendencia(c, proc, plano, lote, finalizar, pendenciasBrutas) {
   const pendencias = completarProdutos(pendenciasBrutas, plano.lote);
   const mensagem = MENSAGENS.pendencias(pendencias);
+  const anterior = plano.tinhaPendencia ? await buscarPendenciaAberta(c.db, c.conversationId) : null;
+  if (mesmaPergunta(anterior?.mensagem_enviada, mensagem)) {
+    return encaminharEquipe(c, proc, "mesma pergunta pela segunda vez");
+  }
   console.log(
     `[Queue] ${pendencias.length} pend\xEAncia(s) em ${c.conversationId}; ${proc.carrinho ? "itens j\xE1 gravados, falta resolver para fechar" : "nada foi adicionado ao carrinho"}`
   );
@@ -1953,6 +1980,26 @@ async function abrirPendencia(c, proc, plano, lote, finalizar, pendenciasBrutas)
     c.cfg.pendenciaTtlMs
   );
   return concluir(c, proc, mensagem, [cmd]);
+}
+// Recusa das opções de uma pergunta em aberto ("nenhuma delas", "não é isso")
+var RECUSA_OPCOES = /^nenhum(a|as|os)?\b|\bnenhum(a|as|os)? (dess|dest|del|das opc|dos opc|opc)|\bnao (e|eh|era|seria|foi) (isso|esse|essa|esses|essas|nenhum|nenhuma|nada disso)\b|\bnao (quero|serve|servem) (esse|essa|esses|essas|nenhum|nenhuma)\b/;
+function clienteRecusouOpcoes(textos) {
+  return textos.some((t) => RECUSA_OPCOES.test(normalizarTexto(t || "")));
+}
+function mesmaPergunta(a, b) {
+  return !!a && !!b && normalizarTexto(a) === normalizarTexto(b);
+}
+// Sem repetir a lista: avisa o cliente, descarta a pergunta em aberto e, com
+// ETAPA_EQUIPE_ID, move a conversa para a equipe (depois da mensagem, para não cortá-la)
+async function encaminharEquipe(c, proc, motivo) {
+  console.log(`[Pend\xEAncia] ${c.conversationId}: ${motivo}; encaminhando para a equipe`);
+  await concluir(c, proc, MENSAGENS.encaminharEquipe(), [comandoEncerrarPendencia(c.db, c.conversationId, "DESCARTADA")]);
+  if (!c.cfg.etapaEquipeId) return;
+  try {
+    await moveConversationStep(c.conversationId, c.cfg.etapaEquipeId, c.env.CHATVOLT_TOKEN, c.cfg.timeoutChatvoltMs);
+  } catch (err) {
+    console.warn(`[Pend\xEAncia] ${c.conversationId}: n\xE3o foi poss\xEDvel mover para a equipe:`, err?.message ?? err);
+  }
 }
 async function concluir(c, proc, mensagem, extras = []) {
   await atualizarProcessamento(c.db, proc, { mensagem_cliente: mensagem }, [...comandosConsumirMensagens(c.db, proc), ...extras]);
