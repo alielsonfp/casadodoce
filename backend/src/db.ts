@@ -1454,7 +1454,7 @@ export async function salvarOuAtualizarCliente(
     // Se não vier: zera quando um logradouro é informado, senão mantém o atual.
     endereco_pendente?: boolean;
   }
-): Promise<{ cliente: Cliente; criado: boolean; atualizado: boolean }> {
+): Promise<{ cliente: Cliente; criado: boolean; atualizado: boolean; telefone_vinculado?: boolean }> {
   // Ajuste de nome para PJ quando não fornecido explicitamente
   let nomeFinal = (dados.nome || '').trim();
   const razaoSocialFinal = (dados.razao_social || '').trim();
@@ -1526,6 +1526,13 @@ export async function salvarOuAtualizarCliente(
   }
   if (!existente && documentoLimpo) {
     existente = await buscarClientePorDocumento(db, documentoLimpo);
+    // Cliente já cadastrado falando de outro número: o número novo vira telefone
+    // extra dele e o cadastro fica como está (nome, telefone principal e dados)
+    if (existente && sufixo8 && sufixo8 !== existente.telefone_sufixo8) {
+      await db.prepare('INSERT INTO clientes_telefones (cliente_id, telefone, telefone_clean, telefone_sufixo8) VALUES (?, ?, ?, ?)')
+        .bind(existente.id, dados.telefone.trim(), telLimpo, sufixo8).run();
+      return { cliente: existente, criado: false, atualizado: false, telefone_vinculado: true };
+    }
   }
 
   const currentId = existente ? existente.id : (dados.id || 0);

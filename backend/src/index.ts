@@ -2388,7 +2388,12 @@ const handleChatbotCliente = async (c: any) => {
       sucesso: true,
       criado: res.criado,
       atualizado: res.atualizado,
-      mensagem: res.criado ? 'Cliente cadastrado com sucesso!' : 'Cliente já era cadastrado — dados atualizados com sucesso!',
+      ...(res.telefone_vinculado ? { telefone_vinculado: true } : {}),
+      mensagem: res.criado
+        ? 'Cliente cadastrado com sucesso!'
+        : res.telefone_vinculado
+          ? 'Cliente já era cadastrado com esse CPF/CNPJ: este número foi vinculado ao cadastro dele.'
+          : 'Cliente já era cadastrado — dados atualizados com sucesso!',
       cliente: res.cliente,
       ...camposDoFechamento(c, fechamento)
     });

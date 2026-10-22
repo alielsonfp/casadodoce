@@ -266,6 +266,26 @@ teste('12. CPF de outro cliente no telefone já cadastrado: CONFLITO_CLIENTE sem
   assert.deepEqual(faltando.campos.sort(), ['email', 'numero']);
 });
 
+teste('13. CPF de cliente cadastrado vindo de outro número: o número é vinculado ao cadastro e o pedido fecha nele', async () => {
+  const tel1 = novoTelefone();
+  const cpf = novoCpf();
+  const original = await cadastrar(novaConversa(), tel1, { cpf });
+  assert.equal(original.sucesso, true, JSON.stringify(original));
+  const conv = novaConversa();
+  const tel2 = novoTelefone();
+  await adicionarItem(conv, tel2, ITEM_CLIENTE);
+  assert.equal((await fechar(conv, tel2)).codigo, 'CADASTRO_NECESSARIO');
+  const r = await cadastrar(conv, tel2, { cpf, nome: 'Outra Pessoa' });
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.equal(r.telefone_vinculado, true);
+  assert.equal(r.cliente.id, original.cliente.id);
+  assert.equal(r.cliente.nome, original.cliente.nome);
+  assert.equal(r.cliente.telefone_sufixo8, original.cliente.telefone_sufixo8);
+  assert.equal(r.fechamento?.pedido_fechado, true, JSON.stringify(r.fechamento));
+  const consulta = await get(`/api/chatbot/cliente?telefone=${tel2}&conversationId=${novaConversa()}`);
+  assert.equal(consulta.existe, true, JSON.stringify(consulta));
+});
+
 let falhas = 0;
 for (const { nome, fn } of testes) {
   try {
