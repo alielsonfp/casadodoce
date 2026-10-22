@@ -1846,22 +1846,29 @@ app.all('/api/chatbot/definir-dados-encomenda', handleChatbotEncomenda);
 // Passagem para a Recepção quando o fechamento pede cadastro. Devolve true se a
 // mensagem saiu (aí a conversa foi para a etapa de cadastro); false = nada feito
 // e o agente segue o caminho antigo (ferramenta de transferência).
+// Ordem importa: mover para a etapa liga a IA (padrão da etapa), então a IA é
+// desligada DEPOIS de mover; assim a resposta que o Vendas escreve ao receber
+// esta ferramenta não sai. Religada 15 s depois, a Recepção atende os dados.
+const ESPERA_RELIGAR_IA_MS = 15000;
 const pedirCadastroNaConversa = async (c: any, conversationId: string): Promise<boolean> => {
   const apiKey = c.env.CHATVOLT_API_KEY;
   const etapa = c.env.CHATVOLT_ETAPA_CADASTRO;
   if (!apiKey || !etapa || !ehConversaChatvolt(conversationId)) return false;
-  await definirIaChatvolt(conversationId, false, apiKey);
+  if (!await moverEtapaChatvolt(conversationId, etapa, apiKey)) {
+    console.error(`Conversa ${conversationId} não foi movida para a etapa de cadastro`);
+    return false;
+  }
+  if (!await definirIaChatvolt(conversationId, false, apiKey)) {
+    console.error(`IA da conversa ${conversationId} não foi desligada`);
+  }
   const envio = await dispararEnvioChatvolt(conversationId, null, MENSAGEM_PEDIR_CADASTRO, apiKey);
   if (!envio.success) {
     console.error(`Pedido de cadastro não enviado para ${conversationId}:`, envio.error);
     await definirIaChatvolt(conversationId, true, apiKey);
     return false;
   }
-  if (!await moverEtapaChatvolt(conversationId, etapa, apiKey)) {
-    console.error(`Conversa ${conversationId} não foi movida para a etapa de cadastro`);
-  }
   const religar = (async () => {
-    await new Promise(r => setTimeout(r, 5000));
+    await new Promise(r => setTimeout(r, ESPERA_RELIGAR_IA_MS));
     await definirIaChatvolt(conversationId, true, apiKey);
   })();
   if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(religar);
