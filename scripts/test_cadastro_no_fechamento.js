@@ -202,7 +202,7 @@ teste('8. cliente já cadastrado fecha direto, sem passar pelo cadastro', async 
   assert.equal(segundo.pedido.conversation_id, conv2);
 });
 
-teste('9. entrega de cliente sem endereço: CADASTRO_NECESSARIO (endereco); cadastro com endereço fecha', async () => {
+teste('9. entrega de cliente cadastrado sem endereço: ENDERECO_NECESSARIO, sem cadastro; fecha com o endereço dado', async () => {
   const conv = novaConversa();
   const tel = novoTelefone();
   // cliente antigo, só nome e telefone (cadastrado pelo painel)
@@ -210,12 +210,15 @@ teste('9. entrega de cliente sem endereço: CADASTRO_NECESSARIO (endereco); cada
   assert.equal(antigo.sucesso, true, JSON.stringify(antigo));
   await adicionarItem(conv, tel, { ...ITEM_CLIENTE, retirada_ou_entrega: 'entrega', loja: '' });
   const f = await fechar(conv, tel);
-  assert.equal(f.codigo, 'CADASTRO_NECESSARIO', JSON.stringify(f));
+  assert.equal(f.codigo, 'ENDERECO_NECESSARIO', JSON.stringify(f));
   assert.equal(f.campo, 'endereco');
-  const r = await cadastrar(conv, tel);
-  assert.equal(r.fechamento?.pedido_fechado, true, JSON.stringify(r));
-  assert.equal(r.fechamento.pedido.retirada_ou_entrega, 'Entrega');
-  assert.match(r.fechamento.pedido.endereco, /Paulista/);
+  // não vai para cadastro: o carrinho segue aberto e o cadastro não muda
+  assert.equal((await carrinho(conv)).status, 'aberto');
+  const ok = await fechar(conv, tel, { endereco: 'Rua das Flores, 50 - Centro - Cocal do Sul/SC' });
+  assert.equal(ok.sucesso, true, JSON.stringify(ok));
+  assert.equal(ok.pedido.retirada_ou_entrega, 'Entrega');
+  assert.equal(ok.pedido.endereco, 'Rua das Flores, 50 - Centro - Cocal do Sul/SC');
+  assert.equal(ok.pedido.cliente, `Cliente Antigo ${rodada}`);
 });
 
 teste('10. carrinho alterado depois do CADASTRO_NECESSARIO volta a aberto: cadastro não fecha', async () => {

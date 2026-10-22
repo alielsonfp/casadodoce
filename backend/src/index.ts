@@ -1083,7 +1083,7 @@ app.get('/api/admin/clientes', authMiddleware, async (c) => {
   const limite = parseInt(c.req.query('limite') || '50', 10);
   const offset = parseInt(c.req.query('offset') || '0', 10);
 
-  const { total, clientes } = await listarClientes(c.env.DB, { termo, limite, offset });
+  const { total, clientes } = await listarClientes(c.env.DB, { termo, limite, offset }, c.env.KV_CACHE);
   return c.json({ sucesso: true, total, clientes });
 });
 
@@ -1313,7 +1313,7 @@ const handleChatbotProdutos = async (c: any) => {
   if (produtos.some(p => p.tipo_personalizado === 'linha_presente_personalizada')) {
     const { results } = await c.env.DB.prepare(`
       SELECT id, nome, preco, preco_numerico FROM produtos
-      WHERE ativo = 1 AND LOWER(canal) = 'cliente' AND nome LIKE 'Embalagem -%'
+      WHERE canal = 'Cliente' AND ativo = 1 AND nome LIKE 'Embalagem -%'
       ORDER BY id
     `).all();
     embalagensDisponiveis = results || [];
@@ -1971,13 +1971,27 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
     });
   }
 
-  // Cadastro por último: o pedido só nasce para cliente achado pelo telefone (e,
-  // na entrega, com endereço). Sem ele, nada é criado: o carrinho fica guardado
-  // como 'aguardando_cadastro', com os dados desta chamada, e o cadastro feito
-  // pela Recepção fecha o pedido sozinho (fecharAposCadastro).
+  // Cadastro por último: o pedido só nasce para cliente achado pelo telefone. Sem
+  // ele, nada é criado: o carrinho fica guardado como 'aguardando_cadastro', com
+  // os dados desta chamada, e o cadastro feito pela Recepção fecha o pedido
+  // sozinho (fecharAposCadastro).
   const cliDb = telFinal ? await buscarClientePorTelefone(c.env.DB, telFinal) : null;
   const clienteEndereco = body.endereco || carrinho?.endereco || cliDb?.endereco || '';
-  if (!cliDb || (retiradaOuEntrega === 'Entrega' && !clienteEndereco)) {
+  // Cliente já cadastrado não volta ao cadastro: na entrega sem endereço, o
+  // agente pergunta o endereço e fecha de novo com ele (vai no pedido, não no cadastro)
+  if (cliDb && retiradaOuEntrega === 'Entrega' && !clienteEndereco) {
+    logChatbot('/api/chatbot/pedido', chave, 'ENDERECO_NECESSARIO', 200, inicioMs);
+    const mensagem = 'Falta o endereço de entrega. O pedido NÃO foi criado e o carrinho continua igual: pergunte ao cliente o endereço completo (rua, número, bairro, cidade) e chame o fechamento de novo com o campo "endereco". Não encaminhe para cadastro.';
+    return responder({
+      sucesso: false,
+      codigo: 'ENDERECO_NECESSARIO',
+      campo: 'endereco',
+      carrinho_preservado: true,
+      mensagem,
+      erro: mensagem
+    });
+  }
+  if (!cliDb) {
     await salvarCarrinho(c.env.DB, {
       chave,
       conversation_id: carrinho?.conversation_id || chave,
@@ -1993,13 +2007,11 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
       status: 'aguardando_cadastro'
     });
     logChatbot('/api/chatbot/pedido', chave, 'CADASTRO_NECESSARIO', 200, inicioMs);
-    const mensagem = cliDb
-      ? 'Para entrega falta o endereço no cadastro do cliente. O pedido NÃO foi criado e o carrinho está guardado: encaminhe para o cadastro. Ao concluir o cadastro, o pedido é fechado automaticamente.'
-      : 'Cliente sem cadastro. O pedido NÃO foi criado e o carrinho está guardado: encaminhe para o cadastro. Ao concluir o cadastro, o pedido é fechado automaticamente.';
+    const mensagem = 'Cliente sem cadastro. O pedido NÃO foi criado e o carrinho está guardado: encaminhe para o cadastro. Ao concluir o cadastro, o pedido é fechado automaticamente.';
     return responder({
       sucesso: false,
       codigo: 'CADASTRO_NECESSARIO',
-      campo: cliDb ? 'endereco' : 'cadastro',
+      campo: 'cadastro',
       carrinho_preservado: true,
       mensagem,
       erro: mensagem

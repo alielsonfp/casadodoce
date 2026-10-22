@@ -215,8 +215,8 @@ export async function buscarProdutos(
   }
 
   if (filtros.canal) {
-    whereClauses.push('LOWER(canal) = LOWER(?)');
-    params.push(filtros.canal);
+    whereClauses.push('canal = ?');
+    params.push(canalGravado(filtros.canal));
   }
 
   if (filtros.catalogo && filtros.catalogo.toLowerCase() !== 'todos') {
@@ -360,6 +360,15 @@ export async function reindexarProdutos(db: D1Database): Promise<{ total: number
   return { total: produtos.length, atualizados };
 }
 
+// Canal como gravado nos produtos ('Cliente' | 'Revenda'). As consultas comparam
+// canal = ? para usar os índices (canal, ativo, nome_normalizado) e
+// (canal, grupo_variacao); LOWER(canal) obrigava a ler o catálogo inteiro.
+export function canalGravado(canal: any): string {
+  const v = String(canal ?? '').trim();
+  const n = v.toLowerCase();
+  return n === 'revenda' ? 'Revenda' : n === 'cliente' ? 'Cliente' : v;
+}
+
 export async function criarProduto(
   db: D1Database,
   produto: {
@@ -403,7 +412,7 @@ export async function criarProduto(
     produto.classe || null,
     classeNorm,
     produto.catalogo || null,
-    produto.canal || 'Cliente',
+    canalGravado(produto.canal || 'Cliente'),
     produto.sob_consulta || 0,
     produto.ativo !== undefined ? produto.ativo : 1
   ).run();
@@ -466,7 +475,7 @@ export async function atualizarProduto(
   }
   if (dados.canal !== undefined) {
     sets.push('canal = ?');
-    params.push(dados.canal);
+    params.push(canalGravado(dados.canal));
   }
   if (dados.catalogo !== undefined) {
     sets.push('catalogo = ?');
@@ -919,8 +928,8 @@ export async function buscarCandidatosProduto(
     .map(p => p.trim())
     .filter(p => p.length > 0 && !STOP_WORDS.has(p));
 
-  const whereClauses: string[] = ['LOWER(canal) = LOWER(?)', 'ativo = 1'];
-  const params: any[] = [canal];
+  const whereClauses: string[] = ['canal = ?', 'ativo = 1'];
+  const params: any[] = [canalGravado(canal)];
 
   if (palavras.length === 0) {
     whereClauses.push('(nome_normalizado LIKE ? OR LOWER(nome) LIKE ?)');
@@ -949,9 +958,9 @@ export async function buscarProdutosPorAlgumaPalavra(db: D1Database, palavras: s
   const variantes = Array.from(new Set(palavras.flatMap(gerarVariantesToken)));
   const { results } = await db.prepare(`
     SELECT * FROM produtos
-    WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND (${variantes.map(() => `${COLUNAS_NOME} LIKE ?`).join(' OR ')})
+    WHERE canal = ? AND ativo = 1 AND (${variantes.map(() => `${COLUNAS_NOME} LIKE ?`).join(' OR ')})
     LIMIT 300
-  `).bind(canal, ...variantes.map(v => `%${v}%`)).all<Produto>();
+  `).bind(canalGravado(canal), ...variantes.map(v => `%${v}%`)).all<Produto>();
   return results || [];
 }
 
@@ -960,9 +969,9 @@ export async function listarProdutosPorNomes(db: D1Database, canal: string, nome
   if (nomesNormalizados.length === 0) return [];
   const { results } = await db.prepare(`
     SELECT * FROM produtos
-    WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND nome_normalizado IN (${nomesNormalizados.map(() => '?').join(', ')})
+    WHERE canal = ? AND ativo = 1 AND nome_normalizado IN (${nomesNormalizados.map(() => '?').join(', ')})
     ORDER BY id ASC
-  `).bind(canal, ...nomesNormalizados).all<Produto>();
+  `).bind(canalGravado(canal), ...nomesNormalizados).all<Produto>();
   return results || [];
 }
 
@@ -970,9 +979,9 @@ export async function listarProdutosPorNomes(db: D1Database, canal: string, nome
 export async function listarProdutosDoCatalogo(db: D1Database, canal: string, catalogo: string): Promise<Produto[]> {
   const { results } = await db.prepare(`
     SELECT * FROM produtos
-    WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND LOWER(catalogo) = LOWER(?)
+    WHERE canal = ? AND ativo = 1 AND LOWER(catalogo) = LOWER(?)
     ORDER BY classe ASC, nome ASC, id ASC
-  `).bind(canal, catalogo).all<Produto>();
+  `).bind(canalGravado(canal), catalogo).all<Produto>();
   return results || [];
 }
 
@@ -980,9 +989,9 @@ export async function listarProdutosDoCatalogo(db: D1Database, canal: string, ca
 export async function listarProdutosComGrupo(db: D1Database, canal: string): Promise<Produto[]> {
   const { results } = await db.prepare(`
     SELECT * FROM produtos
-    WHERE LOWER(canal) = LOWER(?) AND ativo = 1 AND grupo_variacao IS NOT NULL AND grupo_variacao != ''
+    WHERE canal = ? AND ativo = 1 AND grupo_variacao IS NOT NULL AND grupo_variacao != ''
     ORDER BY id ASC
-  `).bind(canal).all<Produto>();
+  `).bind(canalGravado(canal)).all<Produto>();
   return results || [];
 }
 
@@ -1076,7 +1085,8 @@ export async function buscarClientePorNome(db: D1Database, termoNome: string): P
 
 export async function listarClientes(
   db: D1Database,
-  filtros: { termo?: string; limite?: number; offset?: number } = {}
+  filtros: { termo?: string; limite?: number; offset?: number } = {},
+  cache?: KVNamespace
 ): Promise<{ total: number; clientes: Cliente[] }> {
   let whereClauses: string[] = [];
   let params: any[] = [];
@@ -1098,10 +1108,18 @@ export async function listarClientes(
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-  const countRes = await db.prepare(`SELECT COUNT(*) as total FROM clientes ${whereSql}`)
+  // Sem filtro, o total (que lê a tabela inteira) vem do cache por 10 min
+  const contar = async () => (await db.prepare(`SELECT COUNT(*) as total FROM clientes ${whereSql}`)
     .bind(...params)
-    .first<{ total: number }>();
-  const total = countRes?.total || 0;
+    .first<{ total: number }>())?.total || 0;
+  let total: number;
+  const emCache = !whereSql && cache ? Number(await cache.get('clientes_total').catch(() => null)) : NaN;
+  if (Number.isFinite(emCache) && emCache > 0) {
+    total = emCache;
+  } else {
+    total = await contar();
+    if (!whereSql && cache) await cache.put('clientes_total', String(total), { expirationTtl: 600 }).catch(() => {});
+  }
 
   const limite = filtros.limite || 50;
   const offset = filtros.offset || 0;
