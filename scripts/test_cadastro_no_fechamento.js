@@ -129,6 +129,8 @@ teste('5. fechar sem cadastro: CADASTRO_NECESSARIO, nenhum pedido, carrinho guar
   assert.equal(f.codigo, 'CADASTRO_NECESSARIO');
   assert.equal(f.campo, 'cadastro');
   assert.equal(f.carrinho_preservado, true);
+  // conversa local (não é do Chatvolt): a API não manda mensagem nem transfere
+  assert.equal(f.cadastro_solicitado, false);
   assert.equal((await pedidosDaConversa(conv)).length, 0);
   const c = await carrinho(conv);
   assert.equal(c.status, 'aguardando_cadastro');

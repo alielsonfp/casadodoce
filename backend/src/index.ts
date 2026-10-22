@@ -65,6 +65,7 @@ import {
   classificarPreco,
   formatarMoeda,
   gerarIdPedido,
+  MENSAGEM_PEDIR_CADASTRO,
   mensagemPedidoFechado,
   normalizeText,
   obterDataSaoPaulo,
@@ -96,7 +97,7 @@ import {
   validarLote
 } from './carrinhoLote.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
-import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt, moverEtapaChatvolt } from './chatvolt.js';
+import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt, moverEtapaChatvolt, definirIaChatvolt } from './chatvolt.js';
 import {
   canalDaChamada,
   canalDoCarrinho,
@@ -1842,6 +1843,32 @@ app.all('/api/chatbot/definir-dados-encomenda', handleChatbotEncomenda);
 
 // Fechamento de Pedido
 
+// Passagem para a Recepção quando o fechamento pede cadastro. Devolve true se a
+// mensagem saiu (aí a conversa foi para a etapa de cadastro); false = nada feito
+// e o agente segue o caminho antigo (ferramenta de transferência).
+const pedirCadastroNaConversa = async (c: any, conversationId: string): Promise<boolean> => {
+  const apiKey = c.env.CHATVOLT_API_KEY;
+  const etapa = c.env.CHATVOLT_ETAPA_CADASTRO;
+  if (!apiKey || !etapa || !ehConversaChatvolt(conversationId)) return false;
+  await definirIaChatvolt(conversationId, false, apiKey);
+  const envio = await dispararEnvioChatvolt(conversationId, null, MENSAGEM_PEDIR_CADASTRO, apiKey);
+  if (!envio.success) {
+    console.error(`Pedido de cadastro não enviado para ${conversationId}:`, envio.error);
+    await definirIaChatvolt(conversationId, true, apiKey);
+    return false;
+  }
+  if (!await moverEtapaChatvolt(conversationId, etapa, apiKey)) {
+    console.error(`Conversa ${conversationId} não foi movida para a etapa de cadastro`);
+  }
+  const religar = (async () => {
+    await new Promise(r => setTimeout(r, 5000));
+    await definirIaChatvolt(conversationId, true, apiKey);
+  })();
+  if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(religar);
+  else await religar;
+  return true;
+};
+
 // Fechamento usado pela ferramenta do agente e, depois do cadastro, pelo próprio
 // cadastro: devolve a resposta e o status HTTP em vez de responder.
 const responder = (resposta: any, status = 200) => ({ resposta, status });
@@ -1992,6 +2019,7 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
     });
   }
   if (!cliDb) {
+    const jaPediuCadastro = carrinho?.status === 'aguardando_cadastro';
     await salvarCarrinho(c.env.DB, {
       chave,
       conversation_id: carrinho?.conversation_id || chave,
@@ -2007,12 +2035,20 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
       status: 'aguardando_cadastro'
     });
     logChatbot('/api/chatbot/pedido', chave, 'CADASTRO_NECESSARIO', 200, inicioMs);
-    const mensagem = 'Cliente sem cadastro. O pedido NÃO foi criado e o carrinho está guardado: encaminhe para o cadastro. Ao concluir o cadastro, o pedido é fechado automaticamente.';
+    // A API mesma pede os dados e passa a conversa para a Recepção: IA desligada
+    // (a resposta que o Vendas está escrevendo não sai), mensagem fixa, etapa de
+    // cadastro e IA religada depois de 5 s. Só na primeira vez: carrinho que já
+    // esperava cadastro não recebe a mensagem de novo.
+    const cadastroSolicitado = jaPediuCadastro || await pedirCadastroNaConversa(c, chave);
+    const mensagem = cadastroSolicitado
+      ? 'Cliente sem cadastro. O pedido NÃO foi criado e o carrinho está guardado. O sistema JÁ pediu os dados ao cliente e passou a conversa para o cadastro: não escreva nada sobre isso e não chame ferramenta de transferência. Ao concluir o cadastro, o pedido é fechado automaticamente.'
+      : 'Cliente sem cadastro. O pedido NÃO foi criado e o carrinho está guardado: encaminhe para o cadastro. Ao concluir o cadastro, o pedido é fechado automaticamente.';
     return responder({
       sucesso: false,
       codigo: 'CADASTRO_NECESSARIO',
       campo: 'cadastro',
       carrinho_preservado: true,
+      cadastro_solicitado: cadastroSolicitado,
       mensagem,
       erro: mensagem
     });

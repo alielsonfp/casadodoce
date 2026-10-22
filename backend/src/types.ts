@@ -6,6 +6,8 @@ export interface Env {
   CHATVOLT_API_KEY: string;
   // etapa do CRM "Cliente fechou a venda"; vazia = API não move a conversa
   CHATVOLT_ETAPA_VENDA_FECHADA?: string;
+  // etapa do CRM "Cadastro para finalizar pedido"; vazia = a API não transfere
+  CHATVOLT_ETAPA_CADASTRO?: string;
   JWT_SECRET: string;
   BASE_URL_MIDIA: string;
   ADMIN_EMAIL?: string;

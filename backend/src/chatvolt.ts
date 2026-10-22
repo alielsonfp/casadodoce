@@ -115,7 +115,7 @@ export async function obterVariaveisChatvolt(
   }
 }
 
-// Move a conversa para uma etapa do CRM do Chatvolt
+// Move a conversa para uma etapa do CRM do Chatvolt, sem a mensagem inicial da etapa
 export async function moverEtapaChatvolt(
   conversationId: string,
   destStepId: string,
@@ -129,7 +129,30 @@ export async function moverEtapaChatvolt(
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
       },
-      body: JSON.stringify({ conversationId, destStepId })
+      body: JSON.stringify({ conversationId, destStepId, shouldSendInitialMessage: false })
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+// Liga ou desliga a IA da conversa (desligada, a resposta que o agente está
+// escrevendo não sai: assim a passagem de um agente para outro fica limpa)
+export async function definirIaChatvolt(
+  conversationId: string,
+  enabled: boolean,
+  apiKey: string
+): Promise<boolean> {
+  if (!conversationId) return false;
+  try {
+    const res = await fetch(`https://api.chatvolt.ai/conversations/${encodeURIComponent(conversationId)}/set-ai-enabled`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({ enabled })
     });
     return res.ok;
   } catch {

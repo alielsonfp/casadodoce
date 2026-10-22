@@ -1,7 +1,7 @@
 // Mensagem de confirmação que a API envia ao cliente quando o pedido fecha
 // Uso: npx tsx scripts/test_confirmacao_pedido.js
 import assert from 'node:assert';
-import { mensagemPedidoFechado } from '../backend/src/business.ts';
+import { MENSAGEM_PEDIR_CADASTRO, mensagemPedidoFechado } from '../backend/src/business.ts';
 
 const base = {
   id_pedido: 'PED-20261027-1234',
@@ -57,6 +57,14 @@ teste('kg com vírgula e total estimado; preço a definir; revisão e fora do ho
 teste('só período, sem horário', () => {
   const m = mensagemPedidoFechado({ ...base, horario_entrega: '' }, [brigadeiro], sem);
   assert.match(m, /Retirada:\* 27\/10\/2026 \(tarde\) em Cocal do Sul/);
+});
+
+teste('pedido de cadastro: todos os dados de uma vez, sem pedir telefone', () => {
+  for (const campo of [/Nome completo/, /CPF \(ou CNPJ/, /Data de nascimento/, /E-mail/, /CEP e número/]) {
+    assert.match(MENSAGEM_PEDIR_CADASTRO, campo);
+  }
+  assert.doesNotMatch(MENSAGEM_PEDIR_CADASTRO, /telefone/i);
+  assert.match(MENSAGEM_PEDIR_CADASTRO, /carrinho fica guardado/);
 });
 
 process.exit(falhas ? 1 : 0);

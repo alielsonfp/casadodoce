@@ -486,3 +486,16 @@ export const mensagemPedidoFechado = (
       : 'Agora nossa equipe continua o atendimento com você para o pagamento. Obrigado! 🧡'
   ].join('\n');
 };
+
+// Mensagem que a API manda quando o fechamento pede cadastro: todos os dados de
+// uma vez, sem IA. A Recepção assume a conversa e completa o que faltar.
+export const MENSAGEM_PEDIR_CADASTRO = [
+  'Para finalizar seu pedido, preciso fazer seu cadastro (é só na primeira compra). Me envie, por favor:',
+  '• Nome completo',
+  '• CPF (ou CNPJ, se for empresa)',
+  '• Data de nascimento',
+  '• E-mail',
+  '• CEP e número da casa',
+  '',
+  'Seu carrinho fica guardado: assim que o cadastro estiver pronto, o pedido é fechado.'
+].join('\n');
