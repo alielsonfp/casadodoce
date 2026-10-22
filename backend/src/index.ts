@@ -2284,11 +2284,12 @@ const handleChatbotCliente = async (c: any) => {
     // consulta o CEP por dentro (função direta, não é ferramenta nova pro agente)
     const resultadoCep = await buscarEnderecoPorCep(params.cep);
     if (!resultadoCep.ok && resultadoCep.motivo === 'CEP_NAO_ENCONTRADO') {
-      // CEP não existe = para tudo aqui, não cadastra, vai pra atendimento humano
+      // CEP não existe = não cadastra; o agente pede para conferir e, na 2ª vez, atendimento humano
       return c.json({
         sucesso: false,
         codigo: resultadoCep.motivo,
-        mensagem: 'Não foi possível localizar o CEP. Atendimento humano necessário.'
+        campos: ['cep'],
+        mensagem: 'CEP não encontrado. Peça ao cliente para conferir o CEP e chame o cadastro de novo. Se o CEP não for encontrado pela segunda vez, encaminhe para atendimento de cadastro.'
       }, 200);
     }
     // Todas as APIs de CEP fora do ar = não bloqueia o atendimento: cadastra sem
