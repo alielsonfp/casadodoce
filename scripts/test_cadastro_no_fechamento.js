@@ -191,6 +191,15 @@ teste('8. cliente já cadastrado fecha direto, sem passar pelo cadastro', async 
   assert.equal(repetido.ja_convertido, true);
   assert.equal(repetido.pedido.id_pedido, f.pedido.id_pedido);
   assert.equal((await pedidosDaConversa(conv)).length, 1);
+
+  // 2º pedido do mesmo cliente em outra conversa, logo em seguida: pedido novo, não o anterior
+  const conv2 = novaConversa();
+  await adicionarItem(conv2, tel, ITEM_CLIENTE);
+  const segundo = await fechar(conv2, tel);
+  assert.equal(segundo.sucesso, true, JSON.stringify(segundo));
+  assert.equal(segundo.duplicado, undefined, JSON.stringify(segundo));
+  assert.notEqual(segundo.pedido.id_pedido, f.pedido.id_pedido);
+  assert.equal(segundo.pedido.conversation_id, conv2);
 });
 
 teste('9. entrega de cliente sem endereço: CADASTRO_NECESSARIO (endereco); cadastro com endereço fecha', async () => {

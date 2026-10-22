@@ -1877,13 +1877,15 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
     });
   }
 
-  // 1. Checagem de DUPLICIDADE / IDEMPOTÊNCIA (pedidos nos últimos 5 minutos)
+  // 1. Checagem de DUPLICIDADE / IDEMPOTÊNCIA (pedidos da conversa nos últimos 5 minutos).
+  // Só pela conversa: pelo telefone, o 2º pedido do mesmo cliente em outra conversa
+  // devolvia o pedido anterior e não criava o novo.
   const pedidoDuplicado = await (c.env.DB.prepare(`
-    SELECT * FROM pedidos 
-    WHERE (conversation_id = ? OR (telefone = ? AND telefone != ''))
+    SELECT * FROM pedidos
+    WHERE conversation_id = ?
       AND datetime(data_hora) >= datetime('now', '-5 minutes')
     ORDER BY data_hora DESC LIMIT 1
-  `).bind(chave, telefone) as any).first() as Pedido | null;
+  `).bind(chave) as any).first() as Pedido | null;
 
   if (pedidoDuplicado) {
     return responder({
