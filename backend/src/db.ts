@@ -1,5 +1,5 @@
 import { Carrinho, ItemCarrinho, OrderStatus, Pedido, Produto, Usuario, Cliente } from './types.js';
-import { classificarPreco, normalizeText, parsePreco } from './business.js';
+import { classificarPreco, gerarIdPedido, normalizeText, parsePreco } from './business.js';
 
 // Utilitário para sanitização de strings
 export function sanitize(val: any): string {
@@ -759,6 +759,15 @@ export function formaDeEntrega(valor?: string | null): string | null {
   if (v === 'entrega') return 'Entrega';
   if (v === 'retirada') return 'Retirada';
   return valor || null;
+}
+
+// O número tem só 4 dígitos por dia: sorteia de novo se já existe, senão o INSERT falha
+export async function gerarIdPedidoLivre(db: D1Database): Promise<string> {
+  for (let tentativa = 0; tentativa < 10; tentativa++) {
+    const id = gerarIdPedido();
+    if (!await db.prepare('SELECT 1 FROM pedidos WHERE id_pedido = ? LIMIT 1').bind(id).first()) return id;
+  }
+  throw new Error('Não foi possível gerar um número de pedido livre.');
 }
 
 export async function criarPedido(db: D1Database, pedido: Pedido): Promise<void> {

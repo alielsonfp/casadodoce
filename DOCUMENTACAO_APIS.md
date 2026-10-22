@@ -618,6 +618,8 @@ Verifica se o cliente já está cadastrado ou realiza o cadastro/atualização.
   * `{ "pedido_fechado": true, "pedido": {...}, ... }`: mesma resposta de `/api/chatbot/pedido`; a conversa vai para "Cliente fechou a venda" e `etapa_crm` passa a ser essa etapa.
   * `{ "pedido_fechado": false, "atendimento_humano": true, "codigo": "...", "mensagem": "..." }`: o cadastro foi salvo, mas o pedido não fechou (ex.: o horário deixou de valer). Encaminhar para atendimento humano.
   * Sem carrinho esperando, `fechamento` não vem.
+* **Dado errado no cadastro (HTTP 200, para o agente ler o motivo)**: nada é salvo e a resposta é `{ "sucesso": false, "codigo": "DADOS_INVALIDOS", "campos": ["cpf"], "erros": ["CPF inválido..."], "mensagem": "..." }`. `campos` lista os dados a corrigir (`nome`, `telefone`, `tipo_pessoa`, `cpf`, `cnpj`, `email`, `data_nascimento`, `numero`, `conversationId`). O agente pede ao cliente só a correção desses dados e chama o cadastro de novo; o carrinho continua `aguardando_cadastro`.
+* **CPF/CNPJ de outro cliente (HTTP 200)**: o telefone da conversa já é de um cliente e o documento informado é de outro. Resposta `{ "sucesso": false, "codigo": "CONFLITO_CLIENTE", "atendimento_humano": true, ... }`, sem o nome do outro cliente: encaminhar para atendimento humano.
 
 ##### 💻 cURL (Consulta por Telefone):
 ```bash
@@ -960,7 +962,7 @@ curl -X GET "https://casadodoce-sistema.anderson-9d7.workers.dev/api/admin/dashb
 | :---: | :--- | :--- |
 | **`200 OK`** | Sucesso | Consulta ou atualização concluída com êxito |
 | **`201 Created`** | Criado com Sucesso | Novo cliente ou pedido registrado no banco D1 |
-| **`400 Bad Request`** | Parâmetro Ausente/Inválido | Falta de nome/telefone ou carrinho vazio ao fechar pedido |
+| **`400 Bad Request`** | Parâmetro Ausente/Inválido | Carrinho vazio ao fechar pedido. O cadastro do chatbot (`/api/chatbot/cliente`) não usa 400: dado errado volta 200 com `DADOS_INVALIDOS` |
 | **`401 Unauthorized`** | Token Inválido ou Ausente | Acesso a rotas protegidas sem o cabeçalho `Bearer` |
 | **`403 Forbidden`** | Acesso Negado (RBAC) | Usuário com perfil `cozinha` tentando alterar preços |
 | **`404 Not Found`** | Recurso Não Encontrado | ID de cliente ou pedido inexistente |

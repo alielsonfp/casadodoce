@@ -234,6 +234,38 @@ teste('10. carrinho alterado depois do CADASTRO_NECESSARIO volta a aberto: cadas
   assert.equal(r.fechamento, undefined);
 });
 
+teste('11. CPF inválido: 200 com DADOS_INVALIDOS e o campo; corrigido, o cadastro fecha o pedido', async () => {
+  const conv = novaConversa();
+  const tel = novoTelefone();
+  await adicionarItem(conv, tel, ITEM_CLIENTE);
+  assert.equal((await fechar(conv, tel)).codigo, 'CADASTRO_NECESSARIO');
+  const ruim = await cadastrar(conv, tel, { cpf: '86420975384' });
+  assert.equal(ruim.status, 200, JSON.stringify(ruim));
+  assert.equal(ruim.sucesso, false);
+  assert.equal(ruim.codigo, 'DADOS_INVALIDOS');
+  assert.deepEqual(ruim.campos, ['cpf']);
+  assert.match(ruim.mensagem, /CPF inválido/);
+  assert.equal((await carrinho(conv)).status, 'aguardando_cadastro');
+  const bom = await cadastrar(conv, tel);
+  assert.equal(bom.fechamento?.pedido_fechado, true, JSON.stringify(bom));
+});
+
+teste('12. CPF de outro cliente no telefone já cadastrado: CONFLITO_CLIENTE sem o nome do outro; e-mail e número faltando apontam os campos', async () => {
+  const tel1 = novoTelefone();
+  const cpf = novoCpf();
+  assert.equal((await cadastrar(novaConversa(), tel1, { cpf })).sucesso, true);
+  const tel2 = novoTelefone();
+  assert.equal((await cadastrar(novaConversa(), tel2, { nome: 'Outra Pessoa' })).sucesso, true);
+  const conflito = await cadastrar(novaConversa(), tel2, { cpf, nome: 'Outra Pessoa' });
+  assert.equal(conflito.status, 200, JSON.stringify(conflito));
+  assert.equal(conflito.codigo, 'CONFLITO_CLIENTE', JSON.stringify(conflito));
+  assert.equal(conflito.atendimento_humano, true);
+  assert.doesNotMatch(JSON.stringify(conflito), new RegExp(`Cliente Novo ${rodada}`));
+  const faltando = await cadastrar(novaConversa(), novoTelefone(), { email: 'sem-arroba', numero: '' });
+  assert.equal(faltando.codigo, 'DADOS_INVALIDOS', JSON.stringify(faltando));
+  assert.deepEqual(faltando.campos.sort(), ['email', 'numero']);
+});
+
 let falhas = 0;
 for (const { nome, fn } of testes) {
   try {

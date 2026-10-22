@@ -29,6 +29,7 @@ import {
   buscarUsuarioPorEmail,
   buscarUsuarioPorId,
   criarPedido,
+  gerarIdPedidoLivre,
   criarProduto,
   criarUsuario,
   excluirCliente,
@@ -64,7 +65,6 @@ import {
   camposPreco,
   classificarPreco,
   formatarMoeda,
-  gerarIdPedido,
   MENSAGEM_PEDIR_CADASTRO,
   mensagemPedidoFechado,
   normalizeText,
@@ -330,7 +330,7 @@ app.post('/api/admin/pedidos', authMiddleware, async (c) => {
     return c.json({ sucesso: false, erro: 'Campos obrigatórios: cliente, telefone, itens_lista, total_final' }, 400);
   }
 
-  const idPedido = body.id_pedido || gerarIdPedido();
+  const idPedido = body.id_pedido || await gerarIdPedidoLivre(c.env.DB);
   const novoPedido: Pedido = {
     id_pedido: idPedido,
     conversation_id: body.conversation_id || '',
@@ -534,7 +534,7 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
   }
 
   // Criar número único do pedido
-  const idPedido = gerarIdPedido();
+  const idPedido = await gerarIdPedidoLivre(c.env.DB);
 
   // Montar lista legível de itens
   const itensLista = itensProcessados.map(i => {
@@ -2088,7 +2088,7 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
   const observacoesPedido = [body.observacoes || '', ...notasEquipe].filter(Boolean).join('\n');
 
   const totalFinal = parsePreco(body.total_final || (carrinho ? carrinho.total_parcial : 0));
-  const idPedido = gerarIdPedido();
+  const idPedido = await gerarIdPedidoLivre(c.env.DB);
 
   const novoPedido: Pedido = {
     id_pedido: idPedido,
@@ -2216,6 +2216,51 @@ const camposDoFechamento = (c: any, fechamento: any) => !fechamento ? {} : {
     : {})
 };
 
+// Erros de dado do cadastro voltam com HTTP 200 e o campo errado: com 400 o
+// agente não via o motivo (só "a ferramenta falhou") e mandava para o humano em
+// vez de pedir a correção.
+const CAMPOS_DOS_ERROS: [RegExp, string][] = [
+  [/conversationid/, 'conversationId'],
+  [/tipo_pessoa/, 'tipo_pessoa'],
+  [/cnpj/, 'cnpj'],
+  [/cpf/, 'cpf'],
+  [/e-?mail/, 'email'],
+  [/nascimento/, 'data_nascimento'],
+  [/numero do endereco/, 'numero'],
+  [/telefone/, 'telefone'],
+  [/nome|razao social/, 'nome']
+];
+const campoDoErro = (erro: string) =>
+  CAMPOS_DOS_ERROS.find(([re]) => re.test(normalizeText(erro)))?.[1] || 'cadastro';
+
+const respostaDadosInvalidos = (erros: string[]) => {
+  const mensagem = `Cadastro não salvo: ${erros.join(' ')} Diga ao cliente qual dado está errado e peça só a correção dele.`;
+  return {
+    sucesso: false,
+    codigo: 'DADOS_INVALIDOS',
+    campos: [...new Set(erros.map(campoDoErro))],
+    erros,
+    mensagem,
+    erro: mensagem
+  };
+};
+
+// CPF/CNPJ/telefone que já pertence a outro cliente: atendimento humano, sem
+// mostrar ao agente quem é o outro cliente
+const RESPOSTA_CONFLITO_CLIENTE = {
+  sucesso: false,
+  codigo: 'CONFLITO_CLIENTE',
+  atendimento_humano: true,
+  mensagem: 'Este CPF/CNPJ ou telefone já está cadastrado para outro cliente. Encaminhe para atendimento humano.',
+  erro: 'Este CPF/CNPJ ou telefone já está cadastrado para outro cliente. Encaminhe para atendimento humano.'
+};
+
+// Erro lançado ao salvar (validações do db.ts): conflito com outro cliente ou dado inválido
+const respostaErroCadastro = (err: any) => {
+  const texto = String(err?.message || 'Falha ao salvar cliente.');
+  return /j[aá] (cadastrado|pertence)/i.test(texto) ? RESPOSTA_CONFLITO_CLIENTE : respostaDadosInvalidos([texto]);
+};
+
 const handleChatbotCliente = async (c: any) => {
   let params: any = {};
   if (c.req.method === 'POST') {
@@ -2233,7 +2278,7 @@ const handleChatbotCliente = async (c: any) => {
 
   if (ehCadastro && temCamposNovos) {
     if (!telefone) {
-      return c.json({ sucesso: false, erro: 'Telefone é obrigatório.' }, 400);
+      return c.json(respostaDadosInvalidos(['Telefone é obrigatório.']));
     }
 
     // consulta o CEP por dentro (função direta, não é ferramenta nova pro agente)
@@ -2275,7 +2320,7 @@ const handleChatbotCliente = async (c: any) => {
     if (!params.numero && !cadastroParcial) erros.push('Número do endereço é obrigatório.');
 
     if (erros.length > 0) {
-      return c.json({ sucesso: false, erro: erros.join(' '), erros }, 400);
+      return c.json(respostaDadosInvalidos(erros));
     }
 
     const cpfLimpo = (params.cpf || '').replace(/\D/g, '');
@@ -2286,11 +2331,7 @@ const handleChatbotCliente = async (c: any) => {
       const porDocumento = await buscarClientePorDocumento(c.env.DB, documentoLimpo);
       const porTelefone = await buscarClientePorTelefone(c.env.DB, telefone);
       if (porDocumento && porTelefone && porDocumento.id !== porTelefone.id) {
-        return c.json({
-          sucesso: false,
-          codigo: 'CONFLITO_CLIENTE',
-          erro: 'Este CPF/CNPJ já está cadastrado com outro telefone. Encaminhando para atendimento humano.'
-        }, 409);
+        return c.json(RESPOSTA_CONFLITO_CLIENTE);
       }
     }
 
@@ -2321,7 +2362,7 @@ const handleChatbotCliente = async (c: any) => {
       endereco_pendente: cadastroParcial
       });
     } catch (err: any) {
-      return c.json({ sucesso: false, erro: err.message || 'Falha ao salvar cliente.' }, 400);
+      return c.json(respostaErroCadastro(err));
     }
 
     if (conversationId && c.executionCtx) {
@@ -2357,14 +2398,14 @@ const handleChatbotCliente = async (c: any) => {
   if (ehCadastro) {
     const endereco = params.endereco || params.address || '';
     if (!nome || !telefone) {
-      return c.json({ sucesso: false, erro: 'Nome e telefone são obrigatórios para cadastro.' }, 400);
+      return c.json(respostaDadosInvalidos([!nome ? 'Nome é obrigatório.' : 'Telefone é obrigatório.']));
     }
 
     let res: Awaited<ReturnType<typeof salvarOuAtualizarCliente>>;
     try {
       res = await salvarOuAtualizarCliente(c.env.DB, { nome, telefone, endereco });
     } catch (err: any) {
-      return c.json({ sucesso: false, erro: err.message || 'Falha ao salvar cliente.' }, 400);
+      return c.json(respostaErroCadastro(err));
     }
 
     if (conversationId && c.executionCtx) {
