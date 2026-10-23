@@ -1376,7 +1376,8 @@ const handleChatbotCarrinho = async (c: any) => {
       itens: itensCarrinho.map(i => ({ ...i, ...camposPreco(i) })),
       itens_count: itensCarrinho.length,
       ...resumoPrecoItens(itensCarrinho),
-      ...avisoHorarioEntrega(carrinho.retirada_ou_entrega, carrinho.horario_entrega)
+      ...avisoHorarioEntrega(carrinho.retirada_ou_entrega, carrinho.horario_entrega),
+      ...horarioInvalidoDoCarrinho(carrinho)
     } : {
       chave,
       itens: [],
@@ -1387,6 +1388,19 @@ const handleChatbotCarrinho = async (c: any) => {
     atendimento
   });
 };
+
+// Data e horário já gravados que o fechamento vai recusar (entrega às 19:00, domingo):
+// o agente vê ao consultar o carrinho e resolve antes do resumo, não só no fechamento
+function horarioInvalidoDoCarrinho(carrinho: any) {
+  if (!carrinho.data_encomenda || !carrinho.horario_entrega) return {};
+  const v = validarDataHorarioPedido({
+    data_encomenda: carrinho.data_encomenda,
+    retirada_ou_entrega: carrinho.retirada_ou_entrega,
+    periodo_entrega: carrinho.periodo_entrega,
+    horario_entrega: carrinho.horario_entrega
+  });
+  return v.valido ? {} : { horario_invalido: { codigo: v.codigo, mensagem: v.mensagem, atendimento_humano: !!v.atendimento_humano } };
+}
 
 app.all('/api/chatbot/carrinho', handleChatbotCarrinho);
 app.all('/api/chatbot/consultar-carrinho', handleChatbotCarrinho);

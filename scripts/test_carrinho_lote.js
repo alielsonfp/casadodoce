@@ -545,6 +545,34 @@ teste('Lista de doces por linha: camuflados, mini trufas e gourmet perguntam os 
   assert.deepEqual([r.itens[0].nome, r.itens[0].tamanho], ['PAÇOCA (CAMUFLADA)', 'M']);
 });
 
+teste('Lista do Intérprete com linhas: "DOCES ESPECIAIS" + item na variação e "todos os sabores" entram sem pergunta', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'BRIGADEIRO', tamanho: 'G', quantidade: 6 },
+    { nome: 'DOCES ESPECIAIS', variacao: 'Morango ao leite', quantidade: 4 },
+    { nome: 'DOCES ESPECIAIS', variacao: 'Morango branco', quantidade: 4 },
+    { nome: 'CAMUFLADOS', tamanho: 'M', quantidade: 2, variacao: 'todos os sabores' },
+    { nome: 'MINI TRUFAS', quantidade: 1, variacao: 'todos os sabores' }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r.pendencias || r));
+  const nomes = r.itens.map(i => i.nome);
+  assert.ok(nomes.includes('MORANGO AO LEITE') && nomes.includes('MORANGO BRANCO (DOCE ESPECIAL)'), JSON.stringify(nomes));
+  assert.ok(nomes.includes('PAÇOCA (CAMUFLADA)') && nomes.includes('AMARULA (MINI TRUFA)'), JSON.stringify(nomes));
+  const camuflados = r.itens.filter(i => i.tamanho === 'M' && i.quantidade === 2);
+  assert.ok(camuflados.length >= 10, `camuflados: ${camuflados.length}`);
+  assert.equal(r.itens.filter(i => /MINI TRUFA|AVELÃ/.test(i.nome)).length, 8, JSON.stringify(nomes));
+});
+
+teste('Consultar carrinho avisa horário gravado que o fechamento vai recusar (entrega 19:00)', async () => {
+  const conv = novaConversa();
+  const a = await adicionar(conv, [{ nome: 'brigadeiro', tamanho: 'M', quantidade: 10 }]);
+  assert.equal(a.sucesso, true, JSON.stringify(a));
+  await post('/api/chatbot/encomenda', { conversationId: conv, data_encomenda: '2026-12-15', retirada_ou_entrega: 'entrega', horario_entrega: '19:00' });
+  const c = await carrinho(conv);
+  assert.equal(c.horario_invalido?.codigo, 'HORARIO_FORA_DO_EXPEDIENTE', JSON.stringify(c));
+  await post('/api/chatbot/encomenda', { conversationId: conv, horario_entrega: '15:00' });
+  assert.equal((await carrinho(conv)).horario_invalido, undefined);
+});
+
 teste('"leitinho/ brigadeiro" = LEITINHO C/ BRIGADEIRO; tamanho em produtos sem tamanho só pergunta a opção', async () => {
   const r = await validar(novaConversa(), [{ nome: 'leitinho/ brigadeiro', tamanho: 'G', quantidade: 6 }]);
   assert.equal(r.sucesso, true, JSON.stringify(r));

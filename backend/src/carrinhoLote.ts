@@ -812,35 +812,45 @@ async function pendenciaCategoria(
   };
 }
 
-// Linha do catálogo agrupada por classe ("Doces Simples", "camuflados", "mini
-// trufas"): não é produto, então pergunta quais itens dela e quantos de cada.
-// Um produto da linha com esse mesmo nome e preço ("MINI MAÇÃ CARAMELIZADA") vale como produto.
-async function pendenciaClasse(db: D1Database, canal: Canal, nome: string, variacao: string, ctx: ContextoCatalogo): Promise<PendenciaItem | null> {
-  const semCategoria = (texto: string) => chaveNome(texto).split(' ').filter(t => t && !CATEGORIAS[t]).join(' ');
-  const pedido = semCategoria(`${nome} ${variacao}`);
+const semCategoria = (texto: string) => chaveNome(texto).split(' ').filter(t => t && !CATEGORIAS[t]).join(' ');
+const CATALOGOS_POR_CLASSE = unicos(Object.values(CATEGORIAS).filter(c => c.agruparPor === 'classe').map(c => c.catalogo));
+// "2 de cada sabor", "todos os sabores": a linha inteira
+const PEDE_TODOS = /\b(tod[oa]s|cada)\b/;
+
+// Linha do catálogo agrupada por classe ("Doces Simples", "camuflados", "mini trufas")
+// com esse nome, ou null. Um produto da linha com esse mesmo nome e preço ("MINI MAÇÃ
+// CARAMELIZADA") faz o texto valer como produto, não como linha.
+async function linhaDoCatalogo(db: D1Database, canal: Canal, texto: string, ctx: ContextoCatalogo) {
+  const pedido = semCategoria(texto);
   if (!pedido) return null;
   const cabecalho = (p: Produto) => normalizeText(p.nome) === normalizeText(p.classe || '') && semPrecoDefinido(p);
-  const catalogos = unicos(Object.values(CATEGORIAS).filter(c => c.agruparPor === 'classe').map(c => c.catalogo));
-  for (const catalogo of catalogos) {
+  for (const catalogo of CATALOGOS_POR_CLASSE) {
     const produtos = (await produtosDoCatalogo(db, canal, catalogo, ctx)).filter(p => semCategoria(p.classe || '') === pedido && !cabecalho(p));
     if (!produtos.length || produtos.some(p => semCategoria(p.nome) === pedido)) continue;
-    const classe = String(produtos[0].classe).trim();
     // nome inteiro do cadastro ("Paçoca (Camuflada)"): reenviado, cai neste produto e não no de outra linha
     const nomes = unicos(preferirSemRestricao(produtos, pedido).map(p => (p.grupo_variacao || p.nome).toUpperCase()));
-    const { opcoes, lista, extra } = limitarOpcoes(nomes.map(tituloProduto));
-    return {
-      item: nome,
-      campo: 'produto',
-      codigo: 'CATEGORIA_INCOMPLETA',
-      categoria: catalogo,
-      classe,
-      opcoes,
-      ...extra,
-      mensagem: `Quais ${classe.toLowerCase()} você deseja e quantos de cada? Temos ${lista}.`,
-      mensagem_agente: `"${nome}" é a linha ${classe} do catálogo, não um produto. Nada foi adicionado. Se o cliente pediu "X de cada", chame Adicionar de novo com cada item da lista (opcoes_todas, ou opcoes) com essa quantidade e o tamanho pedido; senão, pergunte quais itens e quantos de cada.`
-    };
+    return { catalogo, classe: String(produtos[0].classe).trim(), nomes };
   }
   return null;
+}
+
+// Linha pedida sem dizer os itens: pergunta quais itens dela e quantos de cada
+async function pendenciaClasse(db: D1Database, canal: Canal, nome: string, variacao: string, ctx: ContextoCatalogo): Promise<PendenciaItem | null> {
+  const linha = await linhaDoCatalogo(db, canal, `${nome} ${variacao}`, ctx);
+  if (!linha) return null;
+  const { catalogo, classe } = linha;
+  const { opcoes, lista, extra } = limitarOpcoes(linha.nomes.map(tituloProduto));
+  return {
+    item: nome,
+    campo: 'produto',
+    codigo: 'CATEGORIA_INCOMPLETA',
+    categoria: catalogo,
+    classe,
+    opcoes,
+    ...extra,
+    mensagem: `Quais ${classe.toLowerCase()} você deseja e quantos de cada? Temos ${lista}.`,
+    mensagem_agente: `"${nome}" é a linha ${classe} do catálogo, não um produto. Nada foi adicionado: pergunte quais itens e quantos de cada. Para "X de cada", o item vai com variacao "todos os sabores".`
+  };
 }
 
 // Resolve produto + quantidade e monta o item. Falha = pendência (nada gravado).
@@ -876,6 +886,12 @@ export async function resolverItem(
   if (!produtoId && nome) {
     const classe = await pendenciaClasse(db, canal, nome, variacao, ctx);
     if (classe) return { ok: false, pendencia: classe };
+    // linha no nome e o item na variação ("DOCES ESPECIAIS" + "morango ao leite"): o item é a
+    // variação, e a linha só escolhe entre cadastros de linhas diferentes (morango branco)
+    const linha = variacao ? await linhaDoCatalogo(db, canal, nome, ctx) : null;
+    if (linha && !(await linhaDoCatalogo(db, canal, variacao, ctx))) {
+      return resolverItem(db, canal, { ...entrada, nome: variacao, variacao: linha.classe }, ctx, exigirQuantidade);
+    }
   }
 
   // nome que é só categoria: sem variação pergunta o tipo; com ela, a variação diz o produto
@@ -1128,7 +1144,21 @@ export async function validarLote(db: D1Database, body: any, carrinho: Carrinho 
   const canal = conferirCanal(body.canal, carrinho);
   if (typeof canal !== 'string') return { ok: false, resposta: canal };
 
-  const entradas: EntradaItem[] = Array.isArray(body.itens) ? body.itens : [];
+  const recebidas: EntradaItem[] = Array.isArray(body.itens) ? body.itens : [];
+  const ctx = novoContextoCatalogo();
+  // "camuflados 2 de cada sabor": um item por sabor da linha, com a quantidade e o tamanho
+  // pedidos; a pendência de um deles aponta para o item recebido (origem)
+  const entradas: EntradaItem[] = [];
+  const origens: number[] = [];
+  for (const [origem, entrada] of recebidas.entries()) {
+    const linha = !entrada?.produto_id && PEDE_TODOS.test(normalizeText(String(entrada?.variacao || '')))
+      ? await linhaDoCatalogo(db, canal, String(entrada.nome || entrada.produto || ''), ctx)
+      : null;
+    for (const nome of linha ? linha.nomes : [null]) {
+      entradas.push(nome ? { ...entrada, nome, produto: undefined, variacao: '' } : entrada);
+      origens.push(origem);
+    }
+  }
   if (entradas.length === 0) {
     return { ok: false, resposta: { sucesso: false, codigo: 'ITENS_OBRIGATORIOS', mensagem: 'Envie a lista de itens em "itens".' } };
   }
@@ -1156,10 +1186,10 @@ export async function validarLote(db: D1Database, body: any, carrinho: Carrinho 
   const itens: ItemMontado[] = [];
   const modos: ModoAtualizacao[] = [];
   const avisos: any[] = [];
-  const ctx = novoContextoCatalogo();
 
-  for (let indice = 0; indice < entradas.length; indice++) {
-    const entrada = entradas[indice] || {};
+  for (let i = 0; i < entradas.length; i++) {
+    const entrada = entradas[i] || {};
+    const indice = origens[i];
     const modo = String(entrada.modo_atualizacao ?? '').trim() ? normalizarModo(entrada.modo_atualizacao) : modoLote;
     if (!modo) {
       pendencias.push({
@@ -1198,7 +1228,7 @@ export async function validarLote(db: D1Database, body: any, carrinho: Carrinho 
         mensagem: 'Nenhum item foi adicionado. Resolva as pendências e envie a lista completa novamente.',
         pendencias,
         itens_validos: itens.length,
-        itens_recebidos: entradas.length
+        itens_recebidos: recebidas.length
       }
     };
   }

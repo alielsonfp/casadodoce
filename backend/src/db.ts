@@ -127,6 +127,8 @@ const COLUNAS_BUSCA = `(IFNULL(nome_normalizado, '') || ' ' || LOWER(IFNULL(nome
 export function singularizarToken(token: string): string {
   if (token.endsWith('oes')) return token.slice(0, -3) + 'ao';
   if (token.endsWith('ns')) return token.slice(0, -2) + 'm';
+  // "especiais" -> "especial", "pastéis" -> "pastel" (palavras de 4 letras como "mais" ficam)
+  if (/[ae]is$/.test(token) && token.length > 4) return token.slice(0, -2) + 'l';
   // "-es" sai inteiro só depois de r/z/s (flores, nozes); quiches, doces, croquetes e mousses perdem só o "s"
   if (/[rzs]es$/.test(token) && !token.endsWith('sses') && token.length > 4) return token.slice(0, -2);
   if (token.endsWith('s') && !token.endsWith('ss') && token.length > 3) return token.slice(0, -1);
