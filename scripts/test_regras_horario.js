@@ -87,6 +87,25 @@ comAgora(`${HOJE} 10:00`, () => {
   assert.equal(base('2026-09-22', 'manha', '10:00').codigo, 'HORARIO_PASSADO');
   assert.equal(base(HOJE, 'tarde', '09:00').codigo, 'HORARIO_PASSADO');
 });
+// entrega: segunda a sábado 09:00-18:00, sem domingo; retirada segue a janela acima (agora = quarta 10:00)
+comAgora(`${HOJE} 10:00`, () => {
+  const TERCA = '2026-09-29', SABADO = '2026-09-26', DOMINGO = '2026-09-27';
+  const ent = (data, horario) => v({ data_encomenda: data, retirada_ou_entrega: 'Entrega', horario_entrega: horario });
+  for (const data of [TERCA, SABADO]) {
+    assert.equal(ent(data, '09:00').valido, true, data);
+    assert.equal(ent(data, '18:00').valido, true, data);
+    assert.equal(ent(data, '08:59').codigo, 'HORARIO_FORA_DO_EXPEDIENTE', data);
+    assert.equal(ent(data, '18:01').codigo, 'HORARIO_FORA_DO_EXPEDIENTE', data);
+    assert.equal(ent(data, '18:01').atendimento_humano, false, data);
+  }
+  const dom = ent(DOMINGO, '10:00');
+  assert.equal(dom.codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
+  assert.match(dom.mensagem, /domingo/);
+  assert.match(ent(TERCA, '20:00').mensagem, /Entregas: segunda a sábado das 09:00 às 18:00/);
+  // retirada no domingo e até 20:29 continua valendo
+  assert.equal(v({ data_encomenda: DOMINGO, retirada_ou_entrega: 'Retirada', horario_entrega: '20:29' }).valido, true);
+  assert.equal(v({ data_encomenda: TERCA, retirada_ou_entrega: 'Retirada', horario_entrega: '07:00' }).valido, true);
+});
 // período deduzido do horário e aviso de horário aproximado na entrega
 assert.equal(periodoDoHorario('07:00'), 'manhã');
 assert.equal(periodoDoHorario('11:59'), 'manhã');

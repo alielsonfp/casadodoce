@@ -180,7 +180,7 @@ export interface ValidacaoHorarioResultado {
   mensagem?: string;
 }
 
-const MENSAGEM_EXPEDIENTE = 'Para pedidos, entregas e retiradas: segunda a sexta das 07:00 às 20:30; sábado e domingo das 08:00 às 20:30. Feriados não estão disponíveis.';
+const MENSAGEM_EXPEDIENTE = 'Entregas: segunda a sábado das 09:00 às 18:00 (não há entrega aos domingos). Retiradas na loja: segunda a sexta das 07:00 às 20:30; sábado e domingo das 08:00 às 20:30. Feriados não estão disponíveis.';
 
 function invalido(codigo: string, erro: string, atendimento_humano = false, mensagem?: string): ValidacaoHorarioResultado {
   return { valido: false, codigo, atendimento_humano, erro, mensagem: mensagem || erro };
@@ -190,18 +190,29 @@ function paraIso(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-// Janela de retirada e entrega (limite final exclusivo): seg-sex 07:00-20:30,
-// sáb/dom 08:00-20:30. É separada do atendimento humano (calcularStatusAtendimento):
-// o chat fecha às 18:00, mas retirada/entrega seguem até 20:30.
+// Janelas de entrega e de retirada, separadas do atendimento humano
+// (calcularStatusAtendimento, o chat fecha às 18:00):
+// - entrega: seg-sáb 09:00-18:00 (18:00 incluso), sem domingo;
+// - retirada (ou tipo ainda não informado): seg-sex 07:00-20:30, sáb/dom 08:00-20:30 (20:30 exclusivo).
 // Recebe data AAAA-MM-DD e horário HH:mm já validados; feriado fica com quem chama.
-export function validarJanelaRetirada(data_encomenda: string, horario_entrega: string): ValidacaoHorarioResultado {
+export function validarJanelaHorario(data_encomenda: string, horario_entrega: string, retirada_ou_entrega?: string | null): ValidacaoHorarioResultado {
   const min = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
   const [ano, mes, dia] = data_encomenda.slice(0, 10).split('-').map(Number);
   const diaSemana = new Date(ano, mes - 1, dia).getDay();
-  const abertura = diaSemana === 0 || diaSemana === 6 ? min('08:00') : min('07:00');
   const minutosSolicitado = min(horario_entrega);
+  if (/entrega/i.test(retirada_ou_entrega || '')) {
+    if (diaSemana === 0) {
+      return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'Não há entrega aos domingos.', false,
+        'Não fazemos entregas aos domingos. Entregas: segunda a sábado das 09:00 às 18:00. Pode escolher outro dia ou retirar na loja.');
+    }
+    if (minutosSolicitado < min('09:00') || minutosSolicitado > min('18:00')) {
+      return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'O horário de entrega está fora da janela de entregas.', false, MENSAGEM_EXPEDIENTE);
+    }
+    return { valido: true };
+  }
+  const abertura = diaSemana === 0 || diaSemana === 6 ? min('08:00') : min('07:00');
   if (minutosSolicitado < abertura || minutosSolicitado >= min('20:30')) {
-    return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'O horário solicitado está fora da janela disponível para pedidos, entregas e retiradas.', false, MENSAGEM_EXPEDIENTE);
+    return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'O horário de retirada está fora da janela de retiradas.', false, MENSAGEM_EXPEDIENTE);
   }
   return { valido: true };
 }
@@ -252,8 +263,7 @@ export function validarDataHorarioPedido({
   if (!m || !dataPedido || paraIso(dataPedido) !== dataStr) {
     return invalido('DATA_INVALIDA', 'Data do pedido inválida ou inexistente (esperado AAAA-MM-DD).');
   }
-  // Feriados permanecem fechados. Domingo é permitido para pedidos,
-  // entregas e retiradas, das 08:00 às 20:30.
+  // Feriados permanecem fechados. Domingo só tem retirada (sem entrega): ver validarJanelaHorario.
   if (FERIADOS_LOJA.includes(dataStr)) {
     return invalido('DATA_LOJA_FECHADA', 'A loja não funciona nessa data (feriado). Por favor, escolha outra data para retirada/entrega.');
   }
@@ -283,7 +293,7 @@ export function validarDataHorarioPedido({
   }
 
   // O horário solicitado precisa estar dentro da janela de retirada/entrega da data escolhida.
-  const janela = validarJanelaRetirada(dataStr, horario_entrega as string);
+  const janela = validarJanelaHorario(dataStr, horario_entrega as string, retirada_ou_entrega);
   if (!janela.valido) return janela;
 
   if (dataStr < hojeIso || (ehHoje && minutosSolicitado <= minutosAgora)) {
