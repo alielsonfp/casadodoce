@@ -78,17 +78,13 @@ const teste = (nome, fn) => testes.push({ nome, fn });
 
 // --- exemplos da especificação ---
 
-teste('1. Beijinho sem tamanho -> TAMANHO_OBRIGATORIO P, M, G', async () => {
-  const r = await validar(novaConversa(), [{ nome: 'beijinho', quantidade: 20 }]);
-  assert.equal(r.sucesso, false);
-  assert.equal(r.codigo, 'ITENS_PENDENTES');
-  const p = pendencia(r);
-  assert.equal(p.codigo, 'TAMANHO_OBRIGATORIO');
-  assert.equal(p.item, 'BEIJINHO');
-  assert.equal(p.quantidade, 20);
-  assert.equal(p.campo, 'tamanho');
-  assert.deepEqual(p.opcoes, ['P', 'M', 'G']);
-  assert.equal(p.mensagem, 'Informe o tamanho do BEIJINHO: P, M ou G.');
+teste('1. Doce sem tamanho entra no M (padrão da casa); tamanho dito continua valendo', async () => {
+  const r = await validar(novaConversa(), [{ nome: 'beijinho', quantidade: 20 }, { nome: 'brigadeiro', tamanho: 'G', quantidade: 10 }]);
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.deepEqual(r.itens.map(i => [i.nome, i.tamanho]), [['BEIJINHO', 'M'], ['BRIGADEIRO', 'G']]);
+  // fora dos doces o tamanho continua sendo perguntado (torta decorada, cesta)
+  const t = pendencia(await validar(novaConversa(), [{ nome: 'torta decorada', quantidade: 1 }]));
+  assert.notEqual(t, undefined);
 });
 
 teste('2. Ameixa G -> TAMANHO_INVALIDO com opções P, M (do banco, não fixas)', async () => {
@@ -96,9 +92,9 @@ teste('2. Ameixa G -> TAMANHO_INVALIDO com opções P, M (do banco, não fixas)'
   const p = pendencia(r);
   assert.equal(p.codigo, 'TAMANHO_INVALIDO');
   assert.deepEqual(p.opcoes, ['P', 'M']);
-  // e Ameixa sem tamanho só oferece P e M
+  // e Ameixa sem tamanho entra no M
   const r2 = await validar(novaConversa(), [{ nome: 'Ameixa', quantidade: 10 }]);
-  assert.deepEqual(pendencia(r2).opcoes, ['P', 'M']);
+  assert.equal(r2.itens[0].tamanho, 'M', JSON.stringify(r2));
 });
 
 teste('3. Caixa de Doces sem opção -> VARIACAO_OBRIGATORIA 2/4/6/9/12; "6" resolve', async () => {
@@ -139,12 +135,15 @@ teste('5. "1 bolo de laranja de 2 kg" -> quantidade 2, unidade kg, R$ 78,00; pes
   assert.equal(pendencia(errado).campo, 'tamanho');
 });
 
-teste('6. Rosado ambíguo -> VARIACAO_OBRIGATORIA (nunca cai no copinho); Rosado M resolve o doce', async () => {
+teste('6. Rosado sem tamanho = doce M (nunca cai no copinho); Rosado M resolve o doce', async () => {
   const r = await validar(novaConversa(), [{ nome: 'rosado', quantidade: 30 }]);
-  const p = pendencia(r);
-  assert.equal(p.codigo, 'VARIACAO_OBRIGATORIA');
-  assert.deepEqual(p.opcoes.slice(0, 3), ['P', 'M', 'G']);
-  assert.equal(p.opcoes.length, 5);
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.equal(r.itens[0].tamanho, 'M');
+  assert.equal(r.itens[0].preco_numerico, 1.9);
+  // uva sem tamanho: pergunta só qual uva, sem preço nem tamanho repetido nas opções
+  const u = pendencia(await validar(novaConversa(), [{ nome: 'uva', quantidade: 5 }]));
+  assert.equal(u.codigo, 'VARIACAO_OBRIGATORIA', JSON.stringify(u));
+  assert.deepEqual(u.opcoes, ['UVA AO LEITE', 'UVA BRANCO']);
   const m = await validar(novaConversa(), [{ nome: 'rosado', tamanho: 'M', quantidade: 30 }]);
   assert.equal(m.sucesso, true, JSON.stringify(m));
   assert.equal(m.itens[0].preco_numerico, 1.9);
@@ -275,10 +274,10 @@ teste('14. Sob consulta/personalizado não bloqueia; "torta decorada" sem tamanh
 });
 
 teste('15. Data/horário inválidos viram pendência junto com as dos itens', async () => {
-  const r = await validar(novaConversa(), [{ nome: 'beijinho', quantidade: 5 }], { data_encomenda: '2026-12-25' });
+  const r = await validar(novaConversa(), [{ nome: 'ameixa', tamanho: 'G', quantidade: 5 }], { data_encomenda: '2026-12-25' });
   assert.equal(r.codigo, 'ITENS_PENDENTES');
   const codigos = r.pendencias.map(p => p.codigo).sort();
-  assert.deepEqual(codigos, ['DATA_LOJA_FECHADA', 'TAMANHO_OBRIGATORIO']);
+  assert.deepEqual(codigos, ['DATA_LOJA_FECHADA', 'TAMANHO_INVALIDO']);
   assert.equal(r.pendencias.find(p => p.codigo === 'DATA_LOJA_FECHADA').campo, 'data_encomenda');
 });
 

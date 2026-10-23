@@ -70,6 +70,7 @@ export interface EntradaItem {
 }
 
 const ORDEM_TAMANHO = ['P', 'M', 'G'];
+const TAMANHO_PADRAO = 'M';
 const LIMITE_ITENS_LOTE = 50;
 const LIMITE_OPCOES_CATEGORIA = 10;
 
@@ -309,7 +310,14 @@ function escolherNaFamilia(
   nomeExibicao: string,
   origem: 'nome' | 'grupo' | 'nomes_parecidos'
 ): Resolucao {
-  const membros = ordenarMembros(membrosBrutos);
+  let membros = ordenarMembros(membrosBrutos);
+  // doce sem tamanho dito: vale o M, padrão da casa, para uma lista não virar uma lista
+  // de perguntas (o tamanho aparece na confirmação e o cliente pode trocar). Cesta,
+  // torta decorada e presente continuam perguntando.
+  if (!tamanho) {
+    const doPadrao = membros.filter(p => tamanhoDoProduto(p) === TAMANHO_PADRAO && normalizeText(p.catalogo || '') === 'doces');
+    if (doPadrao.length) membros = doPadrao;
+  }
   // nomes parecidos que se reduziram a um único nome: vira família normal
   if (origem === 'nomes_parecidos' && unicos(membros.map(p => p.nome_normalizado || normalizeText(p.nome))).length === 1) {
     origem = 'nome';
