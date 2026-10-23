@@ -82,6 +82,10 @@ teste('1. Doce sem tamanho entra no M (padrão da casa); tamanho dito continua v
   const r = await validar(novaConversa(), [{ nome: 'beijinho', quantidade: 20 }, { nome: 'brigadeiro', tamanho: 'G', quantidade: 10 }]);
   assert.equal(r.sucesso, true, JSON.stringify(r));
   assert.deepEqual(r.itens.map(i => [i.nome, i.tamanho]), [['BEIJINHO', 'M'], ['BRIGADEIRO', 'G']]);
+  // Revenda sem tamanho: G; camuflado (sem G) fica no M
+  const rev = await validar(novaConversa(), [{ nome: 'beijinho', quantidade: 20 }, { nome: 'ameixa', quantidade: 10 }], await revendaAprovada());
+  assert.equal(rev.sucesso, true, JSON.stringify(rev));
+  assert.deepEqual(rev.itens.map(i => i.tamanho), ['G', 'M']);
   // fora dos doces o tamanho continua sendo perguntado (torta decorada, cesta)
   const t = pendencia(await validar(novaConversa(), [{ nome: 'torta decorada', quantidade: 1 }]));
   assert.notEqual(t, undefined);

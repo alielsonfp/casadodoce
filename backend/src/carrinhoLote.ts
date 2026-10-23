@@ -70,7 +70,9 @@ export interface EntradaItem {
 }
 
 const ORDEM_TAMANHO = ['P', 'M', 'G'];
-const TAMANHO_PADRAO = 'M';
+// Tamanho de doce quando o cliente não diz: M no varejo; G na Revenda (o que as revendas
+// pegam), e M nas linhas sem G (camuflados)
+const TAMANHOS_PADRAO: Record<Canal, string[]> = { Cliente: ['M'], Revenda: ['G', 'M'] };
 const LIMITE_ITENS_LOTE = 50;
 const LIMITE_OPCOES_CATEGORIA = 10;
 
@@ -311,12 +313,18 @@ function escolherNaFamilia(
   origem: 'nome' | 'grupo' | 'nomes_parecidos'
 ): Resolucao {
   let membros = ordenarMembros(membrosBrutos);
-  // doce sem tamanho dito: vale o M, padrão da casa, para uma lista não virar uma lista
-  // de perguntas (o tamanho aparece na confirmação e o cliente pode trocar). Cesta,
-  // torta decorada e presente continuam perguntando.
-  if (!tamanho) {
-    const doPadrao = membros.filter(p => tamanhoDoProduto(p) === TAMANHO_PADRAO && normalizeText(p.catalogo || '') === 'doces');
-    if (doPadrao.length) membros = doPadrao;
+  // doce sem tamanho dito: vale o padrão do canal (TAMANHOS_PADRAO), para uma lista não
+  // virar uma lista de perguntas (o tamanho aparece na confirmação e o cliente pode
+  // trocar). Cesta, torta decorada e presente continuam perguntando.
+  if (!tamanho && membros.length) {
+    const doces = membros.filter(p => normalizeText(p.catalogo || '') === 'doces');
+    for (const padrao of TAMANHOS_PADRAO[normalizarCanal(membros[0].canal) || 'Cliente']) {
+      const doPadrao = doces.filter(p => tamanhoDoProduto(p) === padrao);
+      if (doPadrao.length) {
+        membros = doPadrao;
+        break;
+      }
+    }
   }
   // nomes parecidos que se reduziram a um único nome: vira família normal
   if (origem === 'nomes_parecidos' && unicos(membros.map(p => p.nome_normalizado || normalizeText(p.nome))).length === 1) {

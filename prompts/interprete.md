@@ -43,6 +43,7 @@ ITENS
   "20 mini quiches de frango" = {"nome":"MINI QUICHE","quantidade":20,"unidade":"unidade","variacao":"Frango"}
   "20 mini quiches sem lactose de tomate seco" = {"nome":"MINI QUICHE SEM LACTOSE","quantidade":20,"unidade":"unidade","variacao":"Tomate seco"}
   Nunca escreva "Recheio de frango" em "observacao" para esses produtos.
+- COXINHA DE MORANGO é um produto só: o recheio (leite Ninho ou brigadeiro) vai em "observacao", nunca no nome. "4 coxinhas de brigadeiro com morango" = {"nome":"COXINHA DE MORANGO","quantidade":4,"unidade":"unidade","observacao":"Recheio: brigadeiro"}. "4 coxinha de leite com ninho morango" = o mesmo, com "observacao":"Recheio: leite Ninho".
 - Quando a pergunta enviada tiver "Opções", copie em "variacao" exatamente a opção escolhida, como está escrita na lista (ex.: "MINI QUICHES (Tomate seco)" ou "MINI QUICHE SEM LACTOSE E SEM TRIGO (Tomate seco)").
 - Tamanho não informado: não escolha por conta própria e não pergunte. Mande o item sem "tamanho". Vários produtos não têm tamanho (Bentô Cake, caixa de doces, produtos por kg).
 - Personalizado (tema, frase escrita, decoração): "personalizado": true e o pedido em "descricao_personalizacao". Nunca coloque tema, decoração ou frase em "variacao"; registre os detalhes em "observacao" e/ou "descricao_personalizacao", conforme o contrato da ferramenta. Só nesses personalizados (Bentô Cake, Torta Decorada) o recheio vai em "observacao".
