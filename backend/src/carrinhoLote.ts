@@ -1059,7 +1059,7 @@ export interface DadosEncomenda {
 
 function campoDoCodigoHorario(codigo?: string): string {
   if (!codigo) return 'horario_entrega';
-  if (codigo.startsWith('DATA_') || codigo === 'ATENDIMENTO_HUMANO_NECESSARIO') return 'data_encomenda';
+  if (codigo.startsWith('DATA_') || codigo === 'ATENDIMENTO_HUMANO_NECESSARIO' || codigo === 'ENTREGA_DOMINGO') return 'data_encomenda';
   if (codigo.startsWith('PERIODO_')) return 'periodo_entrega';
   return 'horario_entrega';
 }

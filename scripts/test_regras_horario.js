@@ -99,7 +99,8 @@ comAgora(`${HOJE} 10:00`, () => {
     assert.equal(ent(data, '18:01').atendimento_humano, false, data);
   }
   const dom = ent(DOMINGO, '10:00');
-  assert.equal(dom.codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
+  assert.equal(dom.codigo, 'ENTREGA_DOMINGO');
+  assert.equal(dom.atendimento_humano, true);
   assert.match(dom.mensagem, /domingo/);
   assert.match(ent(TERCA, '20:00').mensagem, /Entregas: segunda a sábado das 09:00 às 18:00/);
   // retirada no domingo e até 20:29 continua valendo

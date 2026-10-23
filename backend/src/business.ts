@@ -180,7 +180,7 @@ export interface ValidacaoHorarioResultado {
   mensagem?: string;
 }
 
-const MENSAGEM_EXPEDIENTE = 'Entregas: segunda a sábado das 09:00 às 18:00 (não há entrega aos domingos). Retiradas na loja: segunda a sexta das 07:00 às 20:30; sábado e domingo das 08:00 às 20:30. Feriados não estão disponíveis.';
+const MENSAGEM_EXPEDIENTE = 'Entregas: segunda a sábado das 09:00 às 18:00 (entrega no domingo só combinando com a equipe). Retiradas na loja: segunda a sexta das 07:00 às 20:30; sábado e domingo das 08:00 às 20:30. Feriados não estão disponíveis.';
 
 function invalido(codigo: string, erro: string, atendimento_humano = false, mensagem?: string): ValidacaoHorarioResultado {
   return { valido: false, codigo, atendimento_humano, erro, mensagem: mensagem || erro };
@@ -192,7 +192,7 @@ function paraIso(d: Date): string {
 
 // Janelas de entrega e de retirada, separadas do atendimento humano
 // (calcularStatusAtendimento, o chat fecha às 18:00):
-// - entrega: seg-sáb 09:00-18:00 (18:00 incluso), sem domingo;
+// - entrega: seg-sáb 09:00-18:00 (18:00 incluso), domingo vai para a equipe (ENTREGA_DOMINGO, atendimento humano);
 // - retirada (ou tipo ainda não informado): seg-sex 07:00-20:30, sáb/dom 08:00-20:30 (20:30 exclusivo).
 // Recebe data AAAA-MM-DD e horário HH:mm já validados; feriado fica com quem chama.
 export function validarJanelaHorario(data_encomenda: string, horario_entrega: string, retirada_ou_entrega?: string | null): ValidacaoHorarioResultado {
@@ -201,9 +201,10 @@ export function validarJanelaHorario(data_encomenda: string, horario_entrega: st
   const diaSemana = new Date(ano, mes - 1, dia).getDay();
   const minutosSolicitado = min(horario_entrega);
   if (/entrega/i.test(retirada_ou_entrega || '')) {
+    // entrega no domingo não é recusada: quem combina é a equipe
     if (diaSemana === 0) {
-      return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'Não há entrega aos domingos.', false,
-        'Não fazemos entregas aos domingos. Entregas: segunda a sábado das 09:00 às 18:00. Pode escolher outro dia ou retirar na loja.');
+      return invalido('ENTREGA_DOMINGO', 'Entrega no domingo é combinada com a equipe.', true,
+        'Entrega no domingo é combinada com a nossa equipe. Encaminhe para o atendimento humano.');
     }
     if (minutosSolicitado < min('09:00') || minutosSolicitado > min('18:00')) {
       return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'O horário de entrega está fora da janela de entregas.', false, MENSAGEM_EXPEDIENTE);

@@ -888,7 +888,7 @@ Regras atuais usadas no fechamento de pedidos:
 
 - Atendimento humano no chat: segunda a sexta das 07:00 às 18:00; sábado das 08:00 às 12:00; domingo fechado.
 - Pedidos para o mesmo dia, tanto entrega quanto retirada: somente até 11:00. Depois disso, retorna `PEDIDO_MESMO_DIA_FORA_LIMITE`.
-- Entregas: segunda a sábado das 09:00 às 18:00 (18:00 incluso); não há entrega aos domingos.
+- Entregas: segunda a sábado das 09:00 às 18:00 (18:00 incluso); entrega no domingo retorna `ENTREGA_DOMINGO` com `atendimento_humano: true` (a equipe combina).
 - Retiradas: segunda a sexta das 07:00 às 20:30; sábado e domingo das 08:00 às 20:30.
 - Feriados: não disponíveis para pedidos, entregas ou retiradas.
 - Pedido para o dia seguinte: limite permanece às 18:00 do dia anterior.
