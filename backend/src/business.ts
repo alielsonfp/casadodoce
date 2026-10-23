@@ -201,7 +201,7 @@ export function validarJanelaRetirada(data_encomenda: string, horario_entrega: s
   const abertura = diaSemana === 0 || diaSemana === 6 ? min('08:00') : min('07:00');
   const minutosSolicitado = min(horario_entrega);
   if (minutosSolicitado < abertura || minutosSolicitado >= min('20:30')) {
-    return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'O horário solicitado está fora da janela disponível para pedidos, entregas e retiradas.', true, MENSAGEM_EXPEDIENTE);
+    return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'O horário solicitado está fora da janela disponível para pedidos, entregas e retiradas.', false, MENSAGEM_EXPEDIENTE);
   }
   return { valido: true };
 }
