@@ -105,8 +105,9 @@ const FRASES_SINONIMAS: Array<[RegExp, string]> = [
 ];
 
 export function sanitizarTermoBusca(termo: string): string {
-  // "alho-poró" no texto do cliente, "alho poró" no catálogo
-  let limpo = normalizeText(termo).replace(/([a-z0-9])-(?=[a-z0-9])/g, '$1 ');
+  // "alho-poró" no texto do cliente, "alho poró" no catálogo; "leitinho/brigadeiro"
+  // e "leitinho c/ brigadeiro" viram palavras soltas ("c" é stop word)
+  let limpo = normalizeText(termo).replace(/([a-z0-9])-(?=[a-z0-9])/g, '$1 ').replace(/\//g, ' ');
 
   for (const [frase, valor] of FRASES_SINONIMAS) {
     limpo = limpo.replace(frase, valor);

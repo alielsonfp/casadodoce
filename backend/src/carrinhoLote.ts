@@ -162,7 +162,7 @@ export function tituloProduto(nome: string): string {
   return (nome || '')
     .toLowerCase()
     .split(/\s+/)
-    .map((p, i) => (i > 0 && STOP_WORDS.has(normalizeText(p)) ? p : p.charAt(0).toUpperCase() + p.slice(1)))
+    .map((p, i) => (i > 0 && STOP_WORDS.has(normalizeText(p)) ? p : p.replace(/^(\(?)(.)/, (_, abre, letra) => abre + letra.toUpperCase())))
     .join(' ');
 }
 
@@ -354,17 +354,8 @@ function escolherNaFamilia(
         }
       };
     }
-    return {
-      ok: false,
-      pendencia: {
-        item: nomeExibicao,
-        campo: 'tamanho',
-        codigo: 'VARIACAO_INVALIDA',
-        opcoes: rotulosLista,
-        opcoes_detalhe: opcoesDetalhe(membros, rotulos),
-        mensagem: `O ${nomeExibicao} não é vendido por tamanho P/M/G. Opções: ${listaOu(rotulosLista)}.`
-      }
-    };
+    // nenhum cadastro tem tamanho: o tamanho pedido não diz nada, pergunta só a opção
+    return escolherNaFamilia(membros, '', variacao, nomeExibicao, origem);
   }
 
   if (variacao) {
@@ -417,8 +408,15 @@ function escolherNaFamilia(
 }
 
 // Cache por requisição dos produtos com grupo_variacao (uma consulta por canal)
-export type ContextoCatalogo = { grupos: Map<string, Produto[]> };
-export const novoContextoCatalogo = (): ContextoCatalogo => ({ grupos: new Map() });
+// e dos catálogos lidos inteiros (um por canal e catálogo)
+export type ContextoCatalogo = { grupos: Map<string, Produto[]>; catalogos: Map<string, Produto[]> };
+export const novoContextoCatalogo = (): ContextoCatalogo => ({ grupos: new Map(), catalogos: new Map() });
+
+async function produtosDoCatalogo(db: D1Database, canal: Canal, catalogo: string, ctx: ContextoCatalogo): Promise<Produto[]> {
+  const chave = `${canal}|${catalogo}`;
+  if (!ctx.catalogos.has(chave)) ctx.catalogos.set(chave, await listarProdutosDoCatalogo(db, canal, catalogo));
+  return ctx.catalogos.get(chave)!;
+}
 
 async function gruposDoCanal(db: D1Database, canal: Canal, ctx: ContextoCatalogo): Promise<Produto[]> {
   if (!ctx.grupos.has(canal)) {
@@ -798,23 +796,22 @@ async function pendenciaCategoria(
   };
 }
 
-// Linha do catálogo agrupada por classe ("Doces Simples", que a pergunta de
-// "doces" oferece): não é produto, então pergunta quais itens dela e quantos.
-// Só é usada quando o nome não achou nenhum produto.
-async function pendenciaClasse(db: D1Database, canal: Canal, nome: string, variacao: string): Promise<PendenciaItem | null> {
+// Linha do catálogo agrupada por classe ("Doces Simples", "camuflados", "mini
+// trufas"): não é produto, então pergunta quais itens dela e quantos de cada.
+// Um produto da linha com esse mesmo nome e preço ("MINI MAÇÃ CARAMELIZADA") vale como produto.
+async function pendenciaClasse(db: D1Database, canal: Canal, nome: string, variacao: string, ctx: ContextoCatalogo): Promise<PendenciaItem | null> {
   const semCategoria = (texto: string) => chaveNome(texto).split(' ').filter(t => t && !CATEGORIAS[t]).join(' ');
   const pedido = semCategoria(`${nome} ${variacao}`);
   if (!pedido) return null;
+  const cabecalho = (p: Produto) => normalizeText(p.nome) === normalizeText(p.classe || '') && semPrecoDefinido(p);
   const catalogos = unicos(Object.values(CATEGORIAS).filter(c => c.agruparPor === 'classe').map(c => c.catalogo));
   for (const catalogo of catalogos) {
-    const produtos = (await listarProdutosDoCatalogo(db, canal, catalogo)).filter(p =>
-      semCategoria(p.classe || '') === pedido &&
-      !(normalizeText(p.nome) === normalizeText(p.classe || '') && semPrecoDefinido(p))
-    );
-    if (!produtos.length) continue;
+    const produtos = (await produtosDoCatalogo(db, canal, catalogo, ctx)).filter(p => semCategoria(p.classe || '') === pedido && !cabecalho(p));
+    if (!produtos.length || produtos.some(p => semCategoria(p.nome) === pedido)) continue;
     const classe = String(produtos[0].classe).trim();
-    const familias = unicos(preferirSemRestricao(produtos, pedido).map(p => (p.grupo_variacao || familiaDoNome(p.nome)).toUpperCase()));
-    const { opcoes, lista, extra } = limitarOpcoes(familias.map(tituloProduto));
+    // nome inteiro do cadastro ("Paçoca (Camuflada)"): reenviado, cai neste produto e não no de outra linha
+    const nomes = unicos(preferirSemRestricao(produtos, pedido).map(p => (p.grupo_variacao || p.nome).toUpperCase()));
+    const { opcoes, lista, extra } = limitarOpcoes(nomes.map(tituloProduto));
     return {
       item: nome,
       campo: 'produto',
@@ -824,7 +821,7 @@ async function pendenciaClasse(db: D1Database, canal: Canal, nome: string, varia
       opcoes,
       ...extra,
       mensagem: `Quais ${classe.toLowerCase()} você deseja e quantos de cada? Temos ${lista}.`,
-      mensagem_agente: `"${nome}" é a linha ${classe} do catálogo, não um produto: pergunte quais itens dela e quantos de cada. Nada foi adicionado. Lista completa em opcoes_todas.`
+      mensagem_agente: `"${nome}" é a linha ${classe} do catálogo, não um produto. Nada foi adicionado. Se o cliente pediu "X de cada", chame Adicionar de novo com cada item da lista (opcoes_todas, ou opcoes) com essa quantidade e o tamanho pedido; senão, pergunte quais itens e quantos de cada.`
     };
   }
   return null;
@@ -860,6 +857,11 @@ export async function resolverItem(
   const produtoId = produtoIdBruto && !isNaN(produtoIdBruto) ? produtoIdBruto : null;
   const variacao = String(entrada.variacao || '').trim();
 
+  if (!produtoId && nome) {
+    const classe = await pendenciaClasse(db, canal, nome, variacao, ctx);
+    if (classe) return { ok: false, pendencia: classe };
+  }
+
   // nome que é só categoria: sem variação pergunta o tipo; com ela, a variação diz o produto
   let nomeBusca = nome;
   let variacaoBusca = variacao;
@@ -877,10 +879,6 @@ export async function resolverItem(
   let resolucao = await resolverProduto(db, canal, { nome: nomeBusca, produto_id: produtoId, tamanho, variacao: variacaoBusca }, ctx);
   if (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' && !produtoId && nomeBusca) {
     resolucao = await resolverPeloNucleo(db, canal, nomeBusca, tamanho, variacaoBusca, ctx);
-  }
-  if (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' && !produtoId) {
-    const classe = await pendenciaClasse(db, canal, nome, variacao);
-    if (classe) return { ok: false, pendencia: classe };
   }
   // a variação levou a produto(s) de outra categoria ("salgadinho" + "coxinha" = só
   // coxinhas doces) ou a nenhum: pergunta de novo dentro da categoria
