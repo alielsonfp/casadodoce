@@ -1,5 +1,7 @@
-// Casa do Doce: Worker de pedidos (v3.9, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
+// Casa do Doce: Worker de pedidos (v3.10, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
 // Gerado a partir de src/ do projeto casa-do-doce-worker. Não precisa de nodejs_compat.
+// v3.10 (23/10/2026): timeout no envio de mensagem não reenvia (a Chatvolt entregou depois de 18s e o cliente
+// recebia a mesma lista 3 vezes e depois a de erro). O envio espera até TIMEOUT_ENVIO_MS (padrão 45s).
 // v3.9 (21/10/2026): com pergunta em aberto, se o cliente recusar as opções ("nenhuma delas", "não é isso") ou a
 // pergunta nova for igual à anterior, o Worker não repete a lista: avisa que a equipe vai fazer o orçamento e,
 // com ETAPA_EQUIPE_ID configurada, move a conversa para essa etapa do CRM.
@@ -61,6 +63,7 @@ function lerConfig(env) {
     quantidadeMensagens: 20,
     fusoHorario: (env.FUSO_HORARIO || "America/Sao_Paulo").trim(),
     timeoutChatvoltMs: numero(env.TIMEOUT_CHATVOLT_MS, 15e3),
+    timeoutEnvioMs: numero(env.TIMEOUT_ENVIO_MS, 45e3),
     timeoutAgenteMs: numero(env.TIMEOUT_AGENTE_MS, 6e4),
     timeoutSistemaMs: numero(env.TIMEOUT_SISTEMA_MS, 2e4)
   };
@@ -134,11 +137,13 @@ async function requisitar(url, init, opcoes) {
   } catch (err) {
     const e = err;
     const timeout = e?.name === "TimeoutError" || e?.name === "AbortError";
-    throw new ErroTecnico(
+    const erro = new ErroTecnico(
       `[${opcoes.origem}] ${timeout ? `timeout ap\xF3s ${opcoes.timeoutMs}ms` : "falha de rede"} em ${url}: ${e?.message ?? String(err)}`,
       true,
       opcoes.origem
     );
+    erro.timeout = timeout;
+    throw erro;
   }
 }
 async function lerJson(resp) {
@@ -1579,8 +1584,16 @@ async function falharProcessamento(c, proc, erro) {
     comandosConsumirMensagens(c.db, proc)
   );
 }
+// Timeout no envio não quer dizer que a mensagem não saiu: a Chatvolt já entregou depois de
+// 18s, e reenviar duplicava a mensagem para o cliente. Timeout conta como enviada; erro HTTP
+// e falha de rede continuam retentáveis.
 async function enviar(c, mensagem) {
-  await sendConversationMessage(c.conversationId, mensagem, c.env.CHATVOLT_TOKEN, c.cfg.timeoutChatvoltMs);
+  try {
+    await sendConversationMessage(c.conversationId, mensagem, c.env.CHATVOLT_TOKEN, c.cfg.timeoutEnvioMs);
+  } catch (err) {
+    if (!err?.timeout) throw err;
+    console.warn(`[Chatvolt] ${c.conversationId}: envio sem resposta em ${c.cfg.timeoutEnvioMs}ms; considerado enviado para n\xE3o duplicar`);
+  }
 }
 async function renovar(c) {
   await renovarLock(c.db, c.conversationId, c.owner, c.cfg.lockTtlMs).catch(() => void 0);
