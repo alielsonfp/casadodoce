@@ -73,7 +73,8 @@ const ORDEM_TAMANHO = ['P', 'M', 'G'];
 // Tamanho de doce quando o cliente não diz: M no varejo; G na Revenda (o que as revendas
 // pegam), e M nas linhas sem G (camuflados)
 const TAMANHOS_PADRAO: Record<Canal, string[]> = { Cliente: ['M'], Revenda: ['G', 'M'] };
-const LIMITE_ITENS_LOTE = 50;
+// conta os itens depois de abrir "X de cada" (uma lista de doces passa fácil de 50)
+const LIMITE_ITENS_LOTE = 100;
 const LIMITE_OPCOES_CATEGORIA = 10;
 
 // --- normalizações de entrada ---
