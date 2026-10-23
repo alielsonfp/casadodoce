@@ -45,6 +45,7 @@ export interface Pendencia {
   opcoes?: string[];
   opcoes_detalhe?: OpcaoProduto[];
   categoria?: string; // catálogo da categoria pedida (CATEGORIA_INCOMPLETA), para enviar o PDF
+  classe?: string; // CATEGORIA_INCOMPLETA de uma linha do catálogo ("DOCES SIMPLES")
   termos_buscados?: string[];
   opcoes_todas?: string[]; // CATEGORIA_INCOMPLETA: lista completa (opcoes traz só as primeiras)
   mensagem: string; // vai direto ao cliente (o Worker de pedidos repassa)
@@ -253,20 +254,18 @@ function tamanhosOrdenados(membros: Produto[]): string[] {
   return unicos(membros.map(tamanhoDoProduto)).sort((a, b) => ORDEM_TAMANHO.indexOf(a) - ORDEM_TAMANHO.indexOf(b));
 }
 
+// Produto sem tamanho: o tamanho pedido ("todos G") não muda nada, entra sem ele
 function conferirTamanhoUnico(p: Produto, tamanho: string, nomeExibicao: string): Resolucao {
-  if (!tamanho) return { ok: true, produto: p };
   const tam = tamanhoDoProduto(p);
-  if (tam === tamanho) return { ok: true, produto: p };
+  if (!tamanho || !tam || tam === tamanho) return { ok: true, produto: p };
   return {
     ok: false,
     pendencia: {
       item: nomeExibicao,
       campo: 'tamanho',
       codigo: 'TAMANHO_INVALIDO',
-      opcoes: tam ? [tam] : [],
-      mensagem: tam
-        ? `O ${nomeExibicao} só existe no tamanho ${tam}.`
-        : `O ${nomeExibicao} não tem opção de tamanho. Envie o item sem tamanho.`
+      opcoes: [tam],
+      mensagem: `O ${nomeExibicao} só existe no tamanho ${tam}.`
     }
   };
 }
@@ -515,8 +514,8 @@ export async function resolverProduto(
         return divergente('produto_id', `O produto_id ${p.id} é "${p.nome}", que não corresponde a "${nome}".`);
       }
     }
-    if (tamanho && tamanhoDoProduto(p) !== tamanho) {
-      return divergente('tamanho', `O produto_id ${p.id} (${p.nome}) é do tamanho ${tamanhoDoProduto(p) || 'único'}, mas foi pedido o tamanho ${tamanho}.`);
+    if (tamanho && tamanhoDoProduto(p) && tamanhoDoProduto(p) !== tamanho) {
+      return divergente('tamanho', `O produto_id ${p.id} (${p.nome}) é do tamanho ${tamanhoDoProduto(p)}, mas foi pedido o tamanho ${tamanho}.`);
     }
     return { ok: true, produto: p };
   }
@@ -764,6 +763,18 @@ async function opcoesDaCategoria(db: D1Database, canal: Canal, pedido: PedidoCat
   return unicos(opcoes);
 }
 
+// A mensagem vai direto ao cliente (o Worker repassa): poucas opções, escritas
+// igual em opcoes e no texto para não serem repetidas entre parênteses
+function limitarOpcoes(todas: string[]) {
+  const opcoes = todas.slice(0, LIMITE_OPCOES_CATEGORIA);
+  const cortou = todas.length > opcoes.length;
+  return {
+    opcoes,
+    lista: cortou ? `${opcoes.join(', ')}, entre outras opções` : listaOu(opcoes),
+    extra: cortou ? { opcoes_todas: todas } : {}
+  };
+}
+
 async function pendenciaCategoria(
   db: D1Database,
   canal: Canal,
@@ -771,13 +782,9 @@ async function pendenciaCategoria(
   nome: string,
   variacao: string
 ): Promise<PendenciaItem> {
-  const todas = (await opcoesDaCategoria(db, canal, pedido, `${nome} ${variacao}`)).map(tituloProduto);
-  // a mensagem vai direto ao cliente (o Worker repassa): poucas opções, escritas
-  // igual em opcoes e no texto para não serem repetidas entre parênteses
-  const opcoes = todas.slice(0, LIMITE_OPCOES_CATEGORIA);
+  const { opcoes, lista, extra } = limitarOpcoes((await opcoesDaCategoria(db, canal, pedido, `${nome} ${variacao}`)).map(tituloProduto));
   const catalogos = listaOu(pedido.categorias.map(c => c.catalogo.toLowerCase()));
   const naoAchou = variacao ? `Não encontramos "${variacao}" entre os ${catalogos}. ` : '';
-  const lista = todas.length > opcoes.length ? `${opcoes.join(', ')}, entre outras opções` : listaOu(opcoes);
   const temos = opcoes.length ? ` Temos ${lista}.` : '';
   return {
     item: nome,
@@ -785,10 +792,42 @@ async function pendenciaCategoria(
     codigo: 'CATEGORIA_INCOMPLETA',
     categoria: pedido.categorias.map(c => c.catalogo).join(', '),
     opcoes,
-    ...(todas.length > opcoes.length ? { opcoes_todas: todas } : {}),
+    ...extra,
     mensagem: `${naoAchou}Qual tipo você deseja para ${nome.toLowerCase()}?${temos}`,
     mensagem_agente: `"${nome}" é uma categoria, não um produto: pergunte o tipo e mantenha a quantidade pedida. Nada foi adicionado. Lista completa em opcoes_todas; o catálogo em PDF é o de ${pedido.categorias.map(c => c.catalogo).join(', ')}.`
   };
+}
+
+// Linha do catálogo agrupada por classe ("Doces Simples", que a pergunta de
+// "doces" oferece): não é produto, então pergunta quais itens dela e quantos.
+// Só é usada quando o nome não achou nenhum produto.
+async function pendenciaClasse(db: D1Database, canal: Canal, nome: string, variacao: string): Promise<PendenciaItem | null> {
+  const semCategoria = (texto: string) => chaveNome(texto).split(' ').filter(t => t && !CATEGORIAS[t]).join(' ');
+  const pedido = semCategoria(`${nome} ${variacao}`);
+  if (!pedido) return null;
+  const catalogos = unicos(Object.values(CATEGORIAS).filter(c => c.agruparPor === 'classe').map(c => c.catalogo));
+  for (const catalogo of catalogos) {
+    const produtos = (await listarProdutosDoCatalogo(db, canal, catalogo)).filter(p =>
+      semCategoria(p.classe || '') === pedido &&
+      !(normalizeText(p.nome) === normalizeText(p.classe || '') && semPrecoDefinido(p))
+    );
+    if (!produtos.length) continue;
+    const classe = String(produtos[0].classe).trim();
+    const familias = unicos(preferirSemRestricao(produtos, pedido).map(p => (p.grupo_variacao || familiaDoNome(p.nome)).toUpperCase()));
+    const { opcoes, lista, extra } = limitarOpcoes(familias.map(tituloProduto));
+    return {
+      item: nome,
+      campo: 'produto',
+      codigo: 'CATEGORIA_INCOMPLETA',
+      categoria: catalogo,
+      classe,
+      opcoes,
+      ...extra,
+      mensagem: `Quais ${classe.toLowerCase()} você deseja e quantos de cada? Temos ${lista}.`,
+      mensagem_agente: `"${nome}" é a linha ${classe} do catálogo, não um produto: pergunte quais itens dela e quantos de cada. Nada foi adicionado. Lista completa em opcoes_todas.`
+    };
+  }
+  return null;
 }
 
 // Resolve produto + quantidade e monta o item. Falha = pendência (nada gravado).
@@ -838,6 +877,10 @@ export async function resolverItem(
   let resolucao = await resolverProduto(db, canal, { nome: nomeBusca, produto_id: produtoId, tamanho, variacao: variacaoBusca }, ctx);
   if (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' && !produtoId && nomeBusca) {
     resolucao = await resolverPeloNucleo(db, canal, nomeBusca, tamanho, variacaoBusca, ctx);
+  }
+  if (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' && !produtoId) {
+    const classe = await pendenciaClasse(db, canal, nome, variacao);
+    if (classe) return { ok: false, pendencia: classe };
   }
   // a variação levou a produto(s) de outra categoria ("salgadinho" + "coxinha" = só
   // coxinhas doces) ou a nenhum: pergunta de novo dentro da categoria

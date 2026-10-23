@@ -495,6 +495,35 @@ teste('Categoria + tipo: a variação diz o produto, dentro da categoria', async
   assert.equal(n.sucesso, true, JSON.stringify(n));
 });
 
+// --- conversa de 23/10/2026 (Mercearia da Ju): 500 doces ---
+
+teste('Linha oferecida em "doces" ("Doces Simples") pergunta quais itens dela, não PRODUTO_NAO_ENCONTRADO', async () => {
+  for (const entrada of [{ nome: 'Doces simples' }, { nome: 'doce simples' }, { nome: 'doce', variacao: 'simples' }]) {
+    const p = pendencia(await validar(novaConversa(), [{ ...entrada, quantidade: 500 }]));
+    assert.equal(p.codigo, 'CATEGORIA_INCOMPLETA', `${JSON.stringify(entrada)}: ${JSON.stringify(p)}`);
+    assert.equal(p.classe, 'DOCES SIMPLES', JSON.stringify(p));
+    assert.equal(p.quantidade, 500);
+    const todas = (p.opcoes_todas || p.opcoes).map(o => o.toUpperCase());
+    assert.ok(todas.includes('BRIGADEIRO') && todas.includes('BEIJINHO'), JSON.stringify(todas));
+    assert.match(p.mensagem, /^Quais doces simples você deseja e quantos de cada\? Temos /);
+    assert.ok(p.opcoes.every(o => p.mensagem.includes(o)), p.mensagem);
+  }
+  // inexistente continua inexistente
+  assert.equal(pendencia(await validar(novaConversa(), [{ nome: 'doces xyzabc', quantidade: 5 }])).codigo, 'PRODUTO_NAO_ENCONTRADO');
+});
+
+teste('"Todos G" com produto sem tamanho: entra sem tamanho, sem pedir nada ao cliente', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'brigadeiro', tamanho: 'G', quantidade: 100 },
+    { nome: 'ninho', tamanho: 'G', quantidade: 100 }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.deepEqual(r.itens.map(i => [i.nome, i.tamanho || '']), [['BRIGADEIRO', 'G'], ['NINHO COM MORANGO', '']]);
+  // produto com tamanho continua recusando tamanho que não existe
+  const a = pendencia(await validar(novaConversa(), [{ nome: 'ameixa', tamanho: 'G', quantidade: 10 }]));
+  assert.equal(a.codigo, 'TAMANHO_INVALIDO');
+});
+
 teste('Variação que não existe no cadastro não some: "torta quatro leites" + "bombom" = VARIACAO_INVALIDA', async () => {
   const conv = novaConversa();
   const r = await adicionar(conv, [{ nome: 'torta quatro leites', variacao: 'bombom', quantidade: 1.5, unidade: 'kg' }]);
