@@ -683,6 +683,26 @@ async function resolverPeloNucleo(
     if (!r.ok && tamanhoTexto && r.pendencia.campo === 'tamanho') {
       r = await resolverProduto(db, canal, { nome: nucleo.nome, tamanho: '', variacao }, ctx);
     }
+    // "mini empada sem lactose" (não existe) não vira a EMPADA SEM LACTOSE de tamanho normal,
+    // com outro preço, sem o cliente confirmar. "Doce mini prestígio" = PRESTÍGIO P continua.
+    const pediuMini = chaveNome(nome).split(' ').includes('mini');
+    if (r.ok && pediuMini && !tamanhoDoProduto(r.produto) && !chaveNome(r.produto.nome).split(' ').includes('mini')) {
+      const p = r.produto;
+      const rotulo = `${p.nome} - ${p.preco}${p.unidade === 'kg' ? '/kg' : ' a unidade'}`;
+      return {
+        ok: false,
+        pendencia: {
+          item: nome,
+          campo: 'produto',
+          codigo: 'PRODUTO_NAO_ENCONTRADO',
+          termos_buscados: termos,
+          opcoes: [rotulo],
+          opcoes_detalhe: opcoesDetalhe([p], new Map([[p.id, rotulo]])),
+          mensagem: `Não temos "${nome}" no tamanho mini. Temos ${rotulo}, no tamanho normal. Pode ser esse?`,
+          mensagem_agente: 'O item mini não existe nessa versão; o encontrado é o de tamanho normal, com outro preço. Só adicione se o cliente confirmar (reenvie com o produto_id).'
+        }
+      };
+    }
     if (r.ok || r.pendencia.codigo !== 'PRODUTO_NAO_ENCONTRADO') return r;
   }
 

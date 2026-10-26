@@ -573,6 +573,17 @@ teste('Consultar carrinho avisa horário gravado que o fechamento vai recusar (e
   assert.equal((await carrinho(conv)).horario_invalido, undefined);
 });
 
+teste('"Mini empada sem lactose" (não existe) não vira a empada sem lactose de tamanho normal sem confirmar', async () => {
+  const p = pendencia(await validar(novaConversa(), [{ nome: 'MINI EMPADA SEM LACTOSE E SEM TRIGO', variacao: 'Palmito', quantidade: 10 }]));
+  assert.equal(p?.codigo, 'PRODUTO_NAO_ENCONTRADO', JSON.stringify(p));
+  assert.match(p.mensagem, /tamanho mini/);
+  assert.match(p.opcoes[0], /^EMPADA SEM LACTOSE E SEM TRIGO \(Palmito\) - R\$/);
+  assert.equal(p.opcoes_detalhe[0].nome, 'EMPADA SEM LACTOSE E SEM TRIGO (Palmito)');
+  // a mini quiche sem lactose existe e continua entrando direto
+  const q = await validar(novaConversa(), [{ nome: 'MINI QUICHE SEM LACTOSE E SEM TRIGO', variacao: 'Alho poró', quantidade: 10 }]);
+  assert.equal(q.sucesso, true, JSON.stringify(q));
+});
+
 teste('"leitinho/ brigadeiro" = LEITINHO C/ BRIGADEIRO; tamanho em produtos sem tamanho só pergunta a opção', async () => {
   const r = await validar(novaConversa(), [{ nome: 'leitinho/ brigadeiro', tamanho: 'G', quantidade: 6 }]);
   assert.equal(r.sucesso, true, JSON.stringify(r));
