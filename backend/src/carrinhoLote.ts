@@ -874,6 +874,60 @@ async function pendenciaClasse(db: D1Database, canal: Canal, nome: string, varia
   };
 }
 
+// Siglas do espelho do sistema da loja, que revendedoras colam no pedido: "DSG CAJU" =
+// doce simples grande (CAJUZINHO G); "DC MORANGO AO LEITE" = doce, sem dizer a linha
+const SIGLAS_DOCE = new Map<string, { tamanho?: string; linha?: string }>([
+  ['dsp', { tamanho: 'P', linha: 'Doces simples' }],
+  ['dsm', { tamanho: 'M', linha: 'Doces simples' }],
+  ['dsg', { tamanho: 'G', linha: 'Doces simples' }],
+  ['dc', {}]
+]);
+function expandirSigla(entrada: EntradaItem): EntradaItem {
+  const partes = /^(\S+)\s+(.+)$/.exec(String(entrada.nome || entrada.produto || '').trim());
+  const sigla = partes && SIGLAS_DOCE.get(normalizeText(partes[1]).replace(/[^a-z]/g, ''));
+  if (!partes || !sigla) return entrada;
+  return {
+    ...entrada,
+    nome: partes[2],
+    produto: undefined,
+    tamanho: entrada.tamanho || sigla.tamanho,
+    variacao: entrada.variacao || sigla.linha
+  };
+}
+
+// "Quiche tamanho lanche", "empadão individual": é a versão unitária (QUICHES (Frango) e
+// EMPADAS (Frango); sem lactose, a quiche "- porção"), não a vendida por kg
+const PEDE_LANCHE = /\b(lanche|individua(l|is)|unitari[oa]s?)\b/;
+const limparLanche = (texto: string) =>
+  texto.replace(/\b(tamanho|lanche|individua(l|is)|unitari[oa]s?)\b/g, ' ').replace(/\s+/g, ' ').trim();
+function versaoLanche(entrada: EntradaItem): EntradaItem | null {
+  const [nomeNorm, tamanhoNorm, variacaoNorm] = [entrada.nome || entrada.produto, entrada.tamanho, entrada.variacao]
+    .map(v => normalizeText(String(v || '')));
+  if (!/\b(quiches?|empad(a|as|ao|oes))\b/.test(nomeNorm)) return null;
+  if (![nomeNorm, tamanhoNorm, variacaoNorm].some(t => PEDE_LANCHE.test(t))) return null;
+  const restricao = temRestricao(nomeNorm);
+  let nome = limparLanche(nomeNorm).replace(/\bempad(a|as|ao|oes)\b/, restricao ? 'empada' : 'empadas');
+  let variacao = PEDE_LANCHE.test(variacaoNorm) ? limparLanche(variacaoNorm) : String(entrada.variacao || '');
+  if (/\bquiches?\b/.test(nome)) {
+    if (restricao) variacao = `${variacao} porcao`.trim();
+    else nome = nome.replace(/\bquiches?\b/, 'quiches');
+  }
+  return {
+    ...entrada,
+    nome: nome.toUpperCase(),
+    produto: undefined,
+    tamanho: PEDE_LANCHE.test(tamanhoNorm) ? '' : entrada.tamanho,
+    variacao
+  };
+}
+// lanche sem sabor dito: a pergunta mostra só as opções unitárias
+function soUnitarias(p: PendenciaItem): PendenciaItem {
+  const detalhe = (p.opcoes_detalhe || []).filter(o => o.unidade !== 'kg');
+  if (!detalhe.length || detalhe.length === p.opcoes_detalhe!.length) return p;
+  const opcoes = unicos(detalhe.map(o => o.rotulo));
+  return { ...p, opcoes, opcoes_detalhe: detalhe, mensagem: `Qual opção de ${p.item}? ${listaOu(opcoes)}.` };
+}
+
 // Resolve produto + quantidade e monta o item. Falha = pendência (nada gravado).
 export async function resolverItem(
   db: D1Database,
@@ -883,6 +937,9 @@ export async function resolverItem(
   exigirQuantidade: boolean,
   linhaConferida = false
 ): Promise<{ ok: true; item: ItemMontado; produto: Produto } | { ok: false; pendencia: PendenciaItem }> {
+  if (!entrada.produto_id) entrada = expandirSigla(entrada);
+  const lanche = entrada.produto_id ? null : versaoLanche(entrada);
+  if (lanche) entrada = lanche;
   const nome = String(entrada.nome || entrada.produto || '').trim();
   const tamanho = normalizarTamanho(entrada.tamanho);
   if (tamanho === null) {
@@ -953,7 +1010,7 @@ export async function resolverItem(
         (!!resolucao.pendencia.opcoes_detalhe?.length && !resolucao.pendencia.opcoes_detalhe.some(o => naCategoria(o.catalogo)));
     if (fora) return { ok: false, pendencia: await pendenciaCategoria(db, canal, categoria, nome, variacao) };
   }
-  if (!resolucao.ok) return resolucao;
+  if (!resolucao.ok) return lanche ? { ok: false, pendencia: soUnitarias(resolucao.pendencia) } : resolucao;
   const p = resolucao.produto;
 
   // preço sempre do banco; zero só é aceito em produto sob consulta

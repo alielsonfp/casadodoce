@@ -595,6 +595,29 @@ teste('Rafaello/Ferreiro acham RAFAELO/FERRERO; linha errada na variação não 
   assert.deepEqual(r.itens.map(i => i.nome), ['RAFAELO', 'FERRERO', 'FERRERO', 'MORANGO BRANCO (DOCE ESPECIAL)']);
 });
 
+teste('Siglas do espelho da loja (DSG = doce simples grande, DC = doce) e quiche/empadão "tamanho lanche" = unitário', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'DSG CAJU', quantidade: 10 },
+    { nome: 'DSG PACOCA', quantidade: 4 },
+    { nome: 'DC MORANGO AO LEITE', quantidade: 3 },
+    { nome: 'CAJU', tamanho: 'M', quantidade: 10 },
+    { nome: 'QUICHE LANCHE', variacao: 'Frango', quantidade: 2, unidade: 'unidade' },
+    { nome: 'QUICHE', tamanho: 'lanche', variacao: 'Alho poró', quantidade: 2, unidade: 'unidade' },
+    { nome: 'EMPADÃO TAMANHO LANCHE', variacao: 'Frango, palmito e requeijão', quantidade: 3, unidade: 'unidade' },
+    { nome: 'QUICHE SEM LACTOSE LANCHE', variacao: 'Frango', quantidade: 2, unidade: 'unidade' }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r.pendencias || r));
+  assert.deepEqual(r.itens.map(i => `${i.nome}${i.tamanho ? ` ${i.tamanho}` : ''}`), [
+    'CAJUZINHO G', 'PAÇOCA G', 'MORANGO AO LEITE', 'CAJUZINHO M', 'QUICHES (Frango)', 'QUICHES (Alho poró)',
+    'EMPADAS (Frango, palmito e requeijão)', 'QUICHE SEM LACTOSE E SEM TRIGO (Frango) - porção'
+  ]);
+  const p = pendencia(await validar(novaConversa(), [{ nome: 'QUICHE LANCHE', quantidade: 2, unidade: 'unidade' }]));
+  assert.ok(p.opcoes.length && p.opcoes.every(o => o.startsWith('QUICHES (')), JSON.stringify(p.opcoes));
+  // sem "lanche" continua a quiche por kg
+  const kg = await validar(novaConversa(), [{ nome: 'QUICHE', variacao: 'Frango', quantidade: 1, unidade: 'kg' }]);
+  assert.equal(kg.itens[0].nome, 'QUICHE (Frango)');
+});
+
 teste('"leitinho/ brigadeiro" = LEITINHO C/ BRIGADEIRO; tamanho em produtos sem tamanho só pergunta a opção', async () => {
   const r = await validar(novaConversa(), [{ nome: 'leitinho/ brigadeiro', tamanho: 'G', quantidade: 6 }]);
   assert.equal(r.sucesso, true, JSON.stringify(r));
