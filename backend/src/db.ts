@@ -105,7 +105,13 @@ const SYNONYM_MAP: Record<string, string> = {
   'ferreros': 'ferrero',
   // "caju" é o CAJUZINHO (doce simples); o camuflado continua "caju camuflado"
   'cajuzinho': 'caju',
-  'cajuzinhos': 'caju'
+  'cajuzinhos': 'caju',
+  // no catálogo é "CROSSANT"
+  'croissant': 'crossant',
+  'croissants': 'crossant',
+  'croisant': 'crossant',
+  'croassant': 'crossant',
+  'crossants': 'crossant'
 };
 
 // Nomes comerciais que no catálogo são outro produto: "bolo para corte" é a
