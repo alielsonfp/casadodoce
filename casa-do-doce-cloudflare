@@ -1,5 +1,7 @@
-// Casa do Doce: Worker de pedidos (v3.10, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
+// Casa do Doce: Worker de pedidos (v3.11, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
 // Gerado a partir de src/ do projeto casa-do-doce-worker. Não precisa de nodejs_compat.
+// v3.11 (27/10/2026): correção de item ("está errado empada frango, o certo é assado frango"): itens_removidos
+// que estão no carrinho saem depois que o item certo entra; com pergunta em aberto, a remoção espera a resposta.
 // v3.10 (23/10/2026): timeout no envio de mensagem não reenvia (a Chatvolt entregou depois de 18s e o cliente
 // recebia a mesma lista 3 vezes e depois a de erro). O envio espera até TIMEOUT_ENVIO_MS (padrão 45s).
 // v3.9 (21/10/2026): com pergunta em aberto, se o cliente recusar as opções ("nenhuma delas", "não é isso") ou a
@@ -1102,6 +1104,24 @@ async function adicionarLote(cli, req) {
   if (dados.carrinho?.total_parcial !== void 0 && dados.total === void 0) dados.total = dados.carrinho.total_parcial;
   return { ok: true, dados };
 }
+// Tira o item inteiro do carrinho. 404 = já não está (reprocessamento depois de tirar): não é erro.
+async function removerDoCarrinho(cli, conversationId, item) {
+  const caminho = "/api/chatbot/carrinho/remover-item";
+  const headers = { "Content-Type": "application/json", Accept: "application/json" };
+  if (cli.token) headers.Authorization = `Bearer ${cli.token}`;
+  const resp = await requisitar(
+    `${cli.baseUrl}${caminho}`,
+    { method: "POST", headers, body: JSON.stringify({ conversationId, produto_id: item.produto_id }) },
+    { timeoutMs: cli.timeoutMs, origem: ORIGEM2, fetcher: cli.fetcher }
+  );
+  const { json: json2, texto: texto2 } = await lerJson(resp);
+  console.log(`[Sistema] ${caminho} (produto_id ${item.produto_id}) -> HTTP ${resp.status}`);
+  if (resp.status === 404) return { removido: false, carrinho: json2?.carrinho ?? null };
+  if (!resp.ok || !json2) {
+    throw new ErroTecnico(`[${ORIGEM2}] HTTP ${resp.status} em ${caminho}: ${mascararTexto(String(texto2).slice(0, 300))}`, statusRetentavel(resp.status), ORIGEM2, resp.status);
+  }
+  return { removido: true, carrinho: json2.carrinho ?? null };
+}
 
 // src/utils/mensagens.ts
 function listarOpcoes(opcoes) {
@@ -1276,13 +1296,17 @@ ${lista}
 
 Se quiser mais de algum deles ou mudar a quantidade, \xE9 s\xF3 me dizer.`;
   },
-  itensAdicionados(itens, resposta2) {
+  itensAdicionados(itens, resposta2, tirados = [], totalFinal) {
     // a API devolve itens_adicionados na raiz (nome do catálogo e operacao de cada item)
     const confirmados = Array.isArray(resposta2?.itens_adicionados) ? resposta2.itens_adicionados : resposta2?.carrinho?.itens_adicionados;
     const usados = Array.isArray(confirmados) && confirmados.length ? confirmados : itens;
-    const lista = usados.map((i) => i.operacao === "substituido" ? `${descreverItem(i)} (quantidade atualizada)` : descreverItem(i)).join("\n");
-    const titulo = usados.some((i) => i.operacao === "substituido") ? "Carrinho atualizado!" : "Itens adicionados ao seu carrinho!";
-    const total = formatarMoeda(resposta2?.carrinho?.total_parcial ?? resposta2?.total);
+    const linhas = [
+      ...usados.map((i) => i.operacao === "substituido" ? `${descreverItem(i)} (quantidade atualizada)` : descreverItem(i)),
+      ...tirados.map((i) => `${descreverItem(i)} (retirado)`)
+    ];
+    const lista = linhas.join("\n");
+    const titulo = tirados.length || usados.some((i) => i.operacao === "substituido") ? "Carrinho atualizado!" : "Itens adicionados ao seu carrinho!";
+    const total = formatarMoeda(totalFinal ?? resposta2?.carrinho?.total_parcial ?? resposta2?.total);
     const totalTexto = total ? `
 
 \u{1F4B0} *Total parcial:* R$ ${total}` : "";
@@ -1324,7 +1348,7 @@ ${salvos.map(([r, v]) => `- ${r}: ${v}`).join("\n")}`);
         "PEND\xCANCIA EM ABERTO (lote ainda N\xC3O adicionado ao carrinho):",
         `Mensagens originais:
 ${p.mensagens_originais.map((t) => `- ${t}`).join("\n")}`,
-        `Lote salvo: ${JSON.stringify(p.lote_original, (_k, v) => v === null || v === false || v === "" ? void 0 : v)}`,
+        `Lote salvo: ${JSON.stringify(p.lote_original.filter((o) => !o.remover), (_k, v) => v === null || v === false || v === "" ? void 0 : v)}`,
         `Perguntas enviadas:
 ${p.perguntas.map((q, i) => {
           const prod = q.produto ? ` [item: ${q.produto}]` : "";
@@ -1633,12 +1657,17 @@ function montarPlano(resposta2, pendencia, textosNovos, conversationId = "") {
   if (resposta2.status === "SEM_ACAO") return base;
   const lote = [...resposta2.itens];
   const finalizar = false;
+  // o lote pendente guarda no fim os itens do carrinho que a correção vai tirar ({ remover: true })
+  const loteSalvo = pendencia && !descartar ? pendencia.lote_original.filter((o) => !o.remover) : [];
+  const tirarSalvos = pendencia && !descartar ? pendencia.lote_original.filter((o) => o.remover).map((o) => o.nome) : [];
+  // removidos que não são do lote pendente saem do carrinho (correção: "não é X, é Y")
+  const remover = [...tirarSalvos, ...resposta2.itens_removidos.filter((n) => !loteSalvo.some((o) => mesmoProduto(o.nome, n)))];
   if (pendencia && !descartar) {
     const removidos = resposta2.itens_removidos;
     const presentes = lote.map((i) => i.nome);
     // itens novos na resposta (nome que não estava no lote pendente): a resposta à pergunta
-    const novos = lote.filter((i) => !pendencia.lote_original.some((o) => mesmoProduto(o.nome, i.nome)));
-    for (const [idx, item] of pendencia.lote_original.entries()) {
+    const novos = lote.filter((i) => !loteSalvo.some((o) => mesmoProduto(o.nome, i.nome)));
+    for (const [idx, item] of loteSalvo.entries()) {
       const veio = presentes.some((n) => mesmoProduto(n, item.nome));
       const tirado = removidos.some((n) => mesmoProduto(n, item.nome));
       // "salgadinho" respondido com "mini quiche": o item genérico foi trocado pelo escolhido
@@ -1659,10 +1688,40 @@ function montarPlano(resposta2, pendencia, textosNovos, conversationId = "") {
   const pendenciasAgente = (resposta2.status === "PENDENCIAS" ? resposta2.pendencias : []).filter(
     (p) => !CAMPOS_DO_PEDIDO.has(p.campo)
   );
-  if (!lote.length && !pendenciasAgente.length) {
+  if (!lote.length && !pendenciasAgente.length && !remover.length) {
     return { ...base, descartarPendencia: tinhaPendencia };
   }
-  return { ...base, acao: "PROCESSAR", lote, finalizar, pendenciasAgente };
+  return { ...base, acao: "PROCESSAR", lote, finalizar, pendenciasAgente, remover };
+}
+// Itens que a correção tira do carrinho: o nome precisa apontar um item só do
+// carrinho; vários = pergunta qual; nenhum = não há o que tirar. Item que também
+// está no lote (mesmo produto) não sai: a correção é de quantidade, não de produto.
+function ajustarRemocoes(plano, noCarrinho, conversationId = "") {
+  if (plano.acao !== "PROCESSAR" || !plano.remover?.length) return { ...plano, remover: [] };
+  const pendenciasAgente = [...plano.pendenciasAgente];
+  const remover = [];
+  for (const nome of plano.remover) {
+    if (plano.lote.some((i) => mesmoProduto(i.nome, nome))) continue;
+    const candidatos = noCarrinho.filter((i) => i.produto_id && mesmoProduto(i.nome, nome));
+    if (candidatos.length === 1) {
+      if (!remover.some((r) => r.produto_id === candidatos[0].produto_id)) remover.push(candidatos[0]);
+    } else if (candidatos.length > 1) {
+      console.warn(`[Plano] ${conversationId}: remo\xE7\xE3o de "${nome}" amb\xEDgua no carrinho (${candidatos.length} itens); perguntando`);
+      pendenciasAgente.push({
+        codigo: "ITEM_AMBIGUO",
+        produto: nome,
+        campo: "produto",
+        opcoes: candidatos.map((i) => i.nome),
+        pergunta: `Qual item do carrinho voc\xEA quer tirar? ${listarOpcoes(candidatos.map((i) => i.nome))}?`,
+        item_index: null,
+        origem: "agente"
+      });
+    } else {
+      console.warn(`[Plano] ${conversationId}: "${nome}" para tirar n\xE3o est\xE1 no carrinho; ignorado`);
+    }
+  }
+  if (!plano.lote.length && !pendenciasAgente.length && !remover.length) return { ...plano, acao: "SEM_ACAO", remover: [] };
+  return { ...plano, pendenciasAgente, remover };
 }
 function aplicarRespostaNoEstado(estado, r) {
   const novo = {
@@ -1741,7 +1800,7 @@ function aplicarTrava(plano, jaAdicionados, conversationId = "") {
     `[Trava] ${conversationId}: ${removidos.length} item(ns) tirado(s) do lote porque j\xE1 est\xE3o no carrinho e o cliente n\xE3o pediu de novo: ${removidos.map((i) => `${i.nome}${i.variacao ? ` (${i.variacao})` : ""}`).join(", ")}`
   );
   const pendenciasAgente = plano.pendenciasAgente.filter((p) => !removidos.some((r) => mesmoProduto(r.nome, p.produto)));
-  if (!lote.length && !pendenciasAgente.length) {
+  if (!lote.length && !pendenciasAgente.length && !plano.remover?.length) {
     return { ...plano, acao: "JA_NO_CARRINHO", lote: [], pendenciasAgente: [], jaNoCarrinho: removidos };
   }
   return { ...plano, lote, pendenciasAgente };
@@ -1869,7 +1928,11 @@ async function executarProcessamento(c, proc) {
         );
     }
     const plano2 = aplicarTrava(
-      ajustarAlteracoes(montarPlano(resposta2, pendencia, proc.source_mensagens.map((m) => m.text), conversationId), noCarrinho ?? [], conversationId),
+      ajustarRemocoes(
+        ajustarAlteracoes(montarPlano(resposta2, pendencia, proc.source_mensagens.map((m) => m.text), conversationId), noCarrinho ?? [], conversationId),
+        noCarrinho ?? [],
+        conversationId
+      ),
       [...noCarrinho ?? [], ...gravadosPeloWorker],
       conversationId
     );
@@ -1905,6 +1968,8 @@ async function executarProcessamento(c, proc) {
     dados_cliente: estado.dados_cliente
   });
   let canalGravado = null;
+  const tirados = [];
+  let totalFinal;
   try {
     if (ordem(proc.etapa) < ordem("VALIDADO")) {
       await renovar(c);
@@ -1932,6 +1997,16 @@ async function executarProcessamento(c, proc) {
       await salvarEncomenda(c.sistema, conversationId, requisicao(canalFinal).telefone, estado.dados_pedido);
       console.log(`[Queue] ${plano.lote.length} item(ns) gravados para ${conversationId}${r.dados.reprocessado || r.dados.duplicado ? " (API devolveu o resultado anterior: duplicado)" : ""}`);
     }
+    // correção: o item errado sai depois que o certo entrou (se a gravação falhar, nada some)
+    if (plano.remover?.length) {
+      await renovar(c);
+      for (const item of plano.remover) {
+        const r = await removerDoCarrinho(c.sistema, conversationId, item);
+        if (r.removido) tirados.push(item);
+        if (r.carrinho?.total_parcial !== void 0) totalFinal = r.carrinho.total_parcial;
+      }
+      console.log(`[Queue] ${tirados.length} item(ns) tirados do carrinho de ${conversationId} (corre\xE7\xE3o do cliente)`);
+    }
   } catch (err) {
     if (err instanceof CanalDivergente) {
       console.warn(`[Canal] ${conversationId}: carrinho j\xE1 tem itens de outro canal; pedido como ${canal.canal ?? "?"} n\xE3o gravado`);
@@ -1944,8 +2019,11 @@ async function executarProcessamento(c, proc) {
     throw err;
   }
   await atualizarVariavelCanal(c, canalGravado, canal.variavel);
-  const mensagem = MENSAGENS.itensAdicionados(plano.lote, proc.carrinho);
-  return concluir(c, proc, mensagem);
+  // só remoção: a pergunta em aberto (se havia) foi respondida aqui
+  const extras = !plano.lote.length && plano.tinhaPendencia ? [comandoEncerrarPendencia(db, conversationId, "RESOLVIDA")] : [];
+  if (!plano.lote.length && !tirados.length) return concluir(c, proc, null, extras);
+  const mensagem = MENSAGENS.itensAdicionados(plano.lote, proc.carrinho, tirados, totalFinal);
+  return concluir(c, proc, mensagem, extras);
 }
 // Data, retirada/entrega, loja e horário ditos pelo cliente vão para o carrinho.
 // /api/chatbot/encomenda grava sem validar (quem valida é o fechamento); falha
@@ -1984,7 +2062,8 @@ async function abrirPendencia(c, proc, plano, lote, finalizar, pendenciasBrutas)
     {
       conversation_id: c.conversationId,
       request_id: proc.request_id,
-      lote_original: lote,
+      // a remoção da correção espera a pergunta ser respondida: o item novo ainda não entrou
+      lote_original: [...lote, ...(plano.remover ?? []).map((i) => ({ nome: i.nome, remover: true }))],
       perguntas: pendencias,
       mensagens_originais: plano.mensagensOriginais,
       finalizar

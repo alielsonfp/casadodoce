@@ -23,7 +23,8 @@ const codigo = readFileSync(join(raiz, 'casa-do-doce-cloudflare'), 'utf8');
 const nomes = [
   'normalizarItem', 'itemParaApi', 'interpretarRespostaAgente', 'montarPlano', 'aplicarTrava', 'ajustarAlteracoes',
   'buildAgentQueryPrompt', 'linhaCarrinho', 'textoPergunta', 'MENSAGENS', 'validarLote', 'adicionarLote', 'buscarCarrinho',
-  'telefoneDoCorpo', 'dataIso', 'salvarEncomenda', 'corpoLote', 'clienteRecusouOpcoes', 'mesmaPergunta'
+  'telefoneDoCorpo', 'dataIso', 'salvarEncomenda', 'corpoLote', 'clienteRecusouOpcoes', 'mesmaPergunta',
+  'ajustarRemocoes', 'removerDoCarrinho'
 ];
 const copia = join(mkdtempSync(join(tmpdir(), 'worker-')), 'worker.mjs');
 writeFileSync(copia, `${codigo}\nexport { ${nomes.join(', ')} };\n`);
@@ -119,6 +120,45 @@ teste('Pendência de categoria respondida: o item genérico sai do lote (sem rep
   assert.deepEqual(soTamanho.lote.map(i => i.nome), ['BEIJINHO', 'SALGADINHOS']);
 });
 
+teste('Correção "está errado empada frango, o certo é assado frango": a empada sai do carrinho; com pergunta, espera', () => {
+  const carrinho = [
+    { produto_id: 256, nome: 'MINI EMPADAS (Frango)', quantidade: 24, unidade: 'unidade' },
+    { produto_id: 259, nome: 'MINI QUICHES (Queijo)', quantidade: 24, unidade: 'unidade' }
+  ];
+  const r = resposta([{ nome: 'mini assado', variacao: 'frango', quantidade: 24 }], { itens_removidos: ['MINI EMPADAS (Frango)'] });
+  const plano = W.ajustarRemocoes(W.montarPlano(r, null, ['está errado empada frango, o certo é assado frango']), carrinho);
+  assert.equal(plano.acao, 'PROCESSAR');
+  assert.deepEqual(plano.lote.map(i => i.nome), ['MINI ASSADO']);
+  assert.deepEqual(plano.remover.map(i => i.produto_id), [256]);
+  // só tirar, sem item novo, também processa
+  const soTirar = W.ajustarRemocoes(W.montarPlano(resposta([], { itens_removidos: ['mini quiches queijo'] }), null, ['tira a quiche']), carrinho);
+  assert.equal(soTirar.acao, 'PROCESSAR');
+  assert.deepEqual(soTirar.remover.map(i => i.produto_id), [259]);
+  // nome que não está no carrinho: nada a fazer
+  const nada = W.ajustarRemocoes(W.montarPlano(resposta([], { itens_removidos: ['BEIJINHO'] }), null, ['tira o beijinho']), carrinho);
+  assert.equal(nada.acao, 'SEM_ACAO');
+  // dois itens com o mesmo nome: pergunta qual
+  const dois = W.ajustarRemocoes(W.montarPlano(resposta([], { itens_removidos: ['MINI EMPADAS'] }), null, ['tira a empada']),
+    [...carrinho, { produto_id: 255, nome: 'MINI EMPADAS (Carne)', quantidade: 10 }]);
+  assert.equal(dois.pendenciasAgente[0].codigo, 'ITEM_AMBIGUO');
+  assert.match(dois.pendenciasAgente[0].pergunta, /Qual item do carrinho você quer tirar\?/);
+  // pergunta em aberto guardou a remoção no lote: a resposta tira a empada mesmo sem repetir itens_removidos
+  const pendencia = {
+    lote_original: [W.normalizarItem({ nome: 'mini assado', variacao: 'frango', quantidade: 24 }), { nome: 'MINI EMPADAS (Frango)', remover: true }],
+    perguntas: [{ codigo: 'VARIACAO_OBRIGATORIA', produto: 'MINI ASSADO', campo: 'variacao', opcoes: [], pergunta: '', item_index: 0 }],
+    mensagens_originais: ['está errado empada frango, o certo é assado frango']
+  };
+  const resp = W.ajustarRemocoes(W.montarPlano(resposta([{ nome: 'mini assado', variacao: 'Frango', quantidade: 24 }]), pendencia, ['frango']), carrinho);
+  assert.deepEqual(resp.lote.map(i => i.nome), ['MINI ASSADO']);
+  assert.deepEqual(resp.remover.map(i => i.produto_id), [256]);
+  assert.doesNotMatch(W.buildAgentQueryPrompt({ estado: { canal: null }, pendencia, contexto: [], novas: [{ text: 'frango' }], hoje: '2026-10-27', carrinho: [] }), /remover/);
+  // mensagem mostra o que entrou e o que saiu
+  const m = W.MENSAGENS.itensAdicionados([], { itens_adicionados: [{ nome: 'MINI ASSADO SEM LACTOSE E SEM TRIGO (Frango)', quantidade: 24, operacao: 'adicionado' }] }, [carrinho[0]], 100);
+  assert.match(m, /Carrinho atualizado!/);
+  assert.match(m, /24x MINI EMPADAS \(Frango\) \(retirado\)/);
+  assert.match(m, /R\$ 100,00/);
+});
+
 teste('Confirmação usa o nome do catálogo e mostra alteração', () => {
   const api = {
     itens_adicionados: [
@@ -157,6 +197,25 @@ teste('API: torta Quatro Leites + bombom pergunta ao cliente', async () => {
   const msg = W.MENSAGENS.pendencias(v.pendencias);
   assert.match(msg, /Não temos TORTA QUATRO LEITES com "bombom"\. Deseja TORTA QUATRO LEITES sem "bombom" ou prefere outro produto\?\n/);
   assert.doesNotMatch(msg, /\(TORTA QUATRO LEITES\)/);
+});
+
+teste('API: correção tira a empada e põe o assado (de ponta a ponta); tirar de novo não é erro', async () => {
+  const conv = novaConversa();
+  const a = await W.adicionarLote(cli, requisicao(conv, resposta([
+    { nome: 'mini empada', variacao: 'frango', quantidade: 24 },
+    { nome: 'mini quiche', variacao: 'queijo', quantidade: 24 }
+  ]).itens));
+  assert.equal(a.ok, true, JSON.stringify(a));
+  const noCarrinho = await W.buscarCarrinho(cli, conv);
+  const r = resposta([{ nome: 'mini assado', variacao: 'frango', quantidade: 24 }], { itens_removidos: [noCarrinho[0].nome] });
+  const plano = W.aplicarTrava(W.ajustarRemocoes(W.montarPlano(r, null, ['está errado empada frango, o certo é assado frango']), noCarrinho), noCarrinho);
+  const b = await W.adicionarLote(cli, requisicao(conv, plano.lote));
+  assert.equal(b.ok, true, JSON.stringify(b));
+  const tirou = await W.removerDoCarrinho(cli, conv, plano.remover[0]);
+  assert.equal(tirou.removido, true);
+  const depois = await W.buscarCarrinho(cli, conv);
+  assert.deepEqual(depois.map(i => i.nome), ['MINI QUICHES (Queijo)', 'MINI ASSADO SEM LACTOSE E SEM TRIGO (Frango)']);
+  assert.equal((await W.removerDoCarrinho(cli, conv, plano.remover[0])).removido, false);
 });
 
 teste('API: "a torta queria de 1,5 kg" substitui no carrinho (de ponta a ponta)', async () => {
