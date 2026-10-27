@@ -559,7 +559,9 @@ export async function resolverProduto(
       const chaveCompleta = chaveNome(`${nome} ${variacao}`);
       const comVariacao = candidatos.filter(p => contemTokens(chaveNome(p.nome), chaveCompleta));
       if (comVariacao.length) {
-        candidatos = comVariacao;
+        // "Frango" é o "(Frango)", não também o "(Frango com palmito)"
+        const doSabor = comVariacao.filter(p => chaveNome((/\(([^)]*)\)/.exec(p.nome) || [])[1] || '') === chaveNome(variacao));
+        candidatos = doSabor.length ? doSabor : comVariacao;
         variacao = '';
       }
     }
@@ -928,6 +930,44 @@ function soUnitarias(p: PendenciaItem): PendenciaItem {
   return { ...p, opcoes, opcoes_detalhe: detalhe, mensagem: `Qual opção de ${p.item}? ${listaOu(opcoes)}.` };
 }
 
+// Cliente chama torta de bolo ("bolo de morango sem lactose" = TORTA MORANGO SEM LACTOSE):
+// bolo que não existe ganha as tortas com o mesmo sabor como sugestão, nunca escolhida sozinha
+const SO_RESTRICAO = new Set(['torta', 'sem', 'lactose', 'trigo', 'farinha', 'gluten']);
+async function sugerirTortas(db: D1Database, canal: Canal, nome: string, variacao: string, p: PendenciaItem): Promise<PendenciaItem> {
+  const texto = `${nome} ${variacao}`;
+  if (!chaveNome(texto).split(' ').includes('bolo')) return p;
+  const pedidos = unicos(tokensComparaveis(texto.replace(/\bbolos?\b/gi, 'torta')));
+  if (!pedidos.some(t => !SO_RESTRICAO.has(t))) return p;
+  const pontos = (prod: Produto) => {
+    const doProduto = new Set(tokensComparaveis(prod.nome));
+    return { total: pedidos.filter(t => t !== 'torta' && doProduto.has(t)).length, sabor: pedidos.some(t => !SO_RESTRICAO.has(t) && doProduto.has(t)) };
+  };
+  const tortas = (await buscarProdutosPorAlgumaPalavra(db, pedidos, canal))
+    .filter(prod => tokensComparaveis(prod.nome)[0] === 'torta')
+    .map(prod => ({ prod, ...pontos(prod) }))
+    .filter(c => c.sabor);
+  if (!tortas.length) return p;
+  const melhor = Math.max(...tortas.map(c => c.total));
+  // nome mais curto primeiro: "bolo de morango" mostra a TORTA MORANGO antes das combinações
+  const escolhidas = preferirSemRestricao(tortas.filter(c => c.total === melhor).map(c => c.prod), texto)
+    .sort((a, b) => tokensComparaveis(a.nome).length - tokensComparaveis(b.nome).length)
+    .slice(0, 5);
+  const rotulos = new Map(escolhidas.map(t => [t.id, `${t.nome} - ${t.preco}${t.unidade === 'kg' ? '/kg' : ' a unidade'}`]));
+  const lista = listaOu(escolhidas.map(t => rotulos.get(t.id)!));
+  // o mesmo bolo sem o sabor pedido continua como opção; parecidos de outros sabores, não
+  const mesmoBolo = p.codigo === 'VARIACAO_INVALIDA' ? p : { opcoes: [], opcoes_detalhe: [] };
+  const temosEmBolo = mesmoBolo.opcoes?.length ? ` Em bolo temos ${listaOu(mesmoBolo.opcoes)}, sem ${variacao.toLowerCase()}.` : '';
+  const pedido = `${nome}${variacao ? ` com ${variacao}` : ''}`.toLowerCase();
+  return {
+    ...p,
+    codigo: 'PRODUTO_NAO_ENCONTRADO',
+    opcoes: [...(mesmoBolo.opcoes || []), ...escolhidas.map(t => rotulos.get(t.id)!)],
+    opcoes_detalhe: [...(mesmoBolo.opcoes_detalhe || []), ...opcoesDetalhe(escolhidas, rotulos)],
+    mensagem: `Em bolo não temos "${pedido}", mas em torta temos ${lista}.${temosEmBolo} Alguma dessas serve?`,
+    mensagem_agente: 'Sugestões de torta (o cliente costuma chamar torta de bolo): só adicione a que o cliente escolher, reenviando com o produto_id.'
+  };
+}
+
 // Resolve produto + quantidade e monta o item. Falha = pendência (nada gravado).
 export async function resolverItem(
   db: D1Database,
@@ -1009,6 +1049,9 @@ export async function resolverItem(
       : resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' ||
         (!!resolucao.pendencia.opcoes_detalhe?.length && !resolucao.pendencia.opcoes_detalhe.some(o => naCategoria(o.catalogo)));
     if (fora) return { ok: false, pendencia: await pendenciaCategoria(db, canal, categoria, nome, variacao) };
+  }
+  if (!resolucao.ok && !produtoId && ['PRODUTO_NAO_ENCONTRADO', 'VARIACAO_INVALIDA'].includes(resolucao.pendencia.codigo)) {
+    resolucao = { ok: false, pendencia: await sugerirTortas(db, canal, nome, variacao, resolucao.pendencia) };
   }
   if (!resolucao.ok) return lanche ? { ok: false, pendencia: soUnitarias(resolucao.pendencia) } : resolucao;
   const p = resolucao.produto;

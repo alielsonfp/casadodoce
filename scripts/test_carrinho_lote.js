@@ -396,7 +396,7 @@ teste('Nome desconhecido com sabor: não adiciona, sugere parecidos com produto_
   assert.equal(p.indice, 1);
   assert.equal(p.codigo, 'PRODUTO_NAO_ENCONTRADO');
   assert.deepEqual(p.opcoes_detalhe.map(o => o.produto_id), [220]);
-  assert.equal(p.mensagem, 'Não encontramos "Bolo confeitado" no catálogo. Seria TORTA DE QUATRO LEITES COM MORANGO?');
+  assert.equal(p.mensagem, 'Em bolo não temos "bolo confeitado com quatro leites e morango", mas em torta temos TORTA DE QUATRO LEITES COM MORANGO - R$ 69,00/kg. Alguma dessas serve?');
   assert.match(p.mensagem_agente, /produto_id/);
   assert.equal((await carrinho(conv)).itens.length, 0);
 });
@@ -616,6 +616,23 @@ teste('Siglas do espelho da loja (DSG = doce simples grande, DC = doce) e quiche
   // sem "lanche" continua a quiche por kg
   const kg = await validar(novaConversa(), [{ nome: 'QUICHE', variacao: 'Frango', quantidade: 1, unidade: 'kg' }]);
   assert.equal(kg.itens[0].nome, 'QUICHE (Frango)');
+});
+
+teste('Bolo que não existe sugere a torta do mesmo sabor; "mini pastel" acha MINI PASTÉIS; "Frango" não é "Frango com palmito"', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'MINI PASTEL DE FORNO', variacao: 'Carne', quantidade: 15 },
+    { nome: 'MINI ASSADO', variacao: 'Frango', quantidade: 25 }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r.pendencias || r));
+  assert.deepEqual(r.itens.map(i => i.nome), ['MINI PASTÉIS DE FORNO (Carne)', 'MINI ASSADO SEM LACTOSE E SEM TRIGO (Frango)']);
+
+  const p = pendencia(await validar(novaConversa(), [{ nome: 'BOLO DE CHOCOLATE SEM LACTOSE', variacao: 'Morango e amendoim', quantidade: 1, unidade: 'kg' }]));
+  assert.equal(p.codigo, 'PRODUTO_NAO_ENCONTRADO', JSON.stringify(p));
+  assert.ok(p.opcoes.some(o => o.startsWith('TORTA MORANGO SEM LACTOSE')), JSON.stringify(p.opcoes));
+  assert.ok(p.opcoes.some(o => o.startsWith('BOLO DE CHOCOLATE SEM LACTOSE')), JSON.stringify(p.opcoes));
+  const morango = pendencia(await validar(novaConversa(), [{ nome: 'BOLO DE MORANGO', quantidade: 2, unidade: 'kg' }]));
+  assert.match(morango.opcoes[0], /^TORTA MORANGO - /);
+  assert.ok(morango.opcoes.every(o => !/LACTOSE/.test(o)), JSON.stringify(morango.opcoes));
 });
 
 teste('"leitinho/ brigadeiro" = LEITINHO C/ BRIGADEIRO; tamanho em produtos sem tamanho só pergunta a opção', async () => {

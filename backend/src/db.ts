@@ -167,6 +167,9 @@ export function gerarVariantesToken(token: string): string[] {
   if (base === 'dois' || sing === 'dois') variantes.add('2');
 
   for (const t of [base, sing]) {
+    // plural que não contém o singular: "pastel" -> "pasteis", "empadao" -> "empadoes"
+    if (/[aeo]l$/.test(t) && t.length > 3) variantes.add(t.slice(0, -1) + 'is');
+    if (t.endsWith('ao') && t.length > 3) variantes.add(t.slice(0, -2) + 'oes');
     // "ao" -> "ão" (ex: irmao -> irmão). Substituição literal de
     // caracteres, não usa "_" (coringa do SQL LIKE que casa com qualquer
     // caractere) - por isso é segura contra falso positivo.
