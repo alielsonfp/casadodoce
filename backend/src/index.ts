@@ -97,7 +97,7 @@ import {
   validarLote
 } from './carrinhoLote.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
-import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt, moverEtapaChatvolt, definirIaChatvolt } from './chatvolt.js';
+import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt, moverEtapaChatvolt, definirIaChatvolt, obterEtapasChatvolt } from './chatvolt.js';
 import {
   canalDaChamada,
   canalDoCarrinho,
@@ -1861,6 +1861,8 @@ app.all('/api/chatbot/encomenda', handleChatbotEncomenda);
 // "encaminhada para atendimento humano". Aqui a IA é desligada sempre, depois de
 // mover (a mensagem inicial da etapa sai) e antes de a ferramenta responder (a
 // resposta que o agente estava escrevendo não sai).
+// a conversa passa por aqui (sem mensagem) quando já está na etapa de destino
+const ETAPA_INICIO = 'cmt1oty8s01yd10iarjl17w9d'; // Início da conversa
 const ETAPAS_EQUIPE: Record<string, string> = {
   comercial: 'cmueyz5tm0c7s9bkwmrz86sll', // Atendimento comercial
   emergencia: 'cmu4i3p8v0ew5120pvhuwwebn', // Emergência
@@ -1876,6 +1878,11 @@ app.post('/api/chatbot/encaminhar', async (c) => {
     return c.json({ sucesso: false, erro: `Envie conversationId e destino (${Object.keys(ETAPAS_EQUIPE).join(', ')}).` }, 400);
   }
   const apiKey = c.env.CHATVOLT_API_KEY;
+  // já na etapa (a equipe religou a IA e deixou no Comercial): mover para a mesma etapa não
+  // manda a mensagem inicial e o cliente ficava sem resposta; passa pelo Início e volta
+  if ((await obterEtapasChatvolt(conversationId, apiKey))?.includes(etapa)) {
+    await moverEtapaChatvolt(conversationId, ETAPA_INICIO, apiKey);
+  }
   if (!await moverEtapaChatvolt(conversationId, etapa, apiKey, true)) {
     return c.json({ sucesso: false, codigo: 'ENCAMINHAMENTO_FALHOU', mensagem: 'Não foi possível encaminhar agora. Diga ao cliente que a equipe vai responder assim que possível.' });
   }

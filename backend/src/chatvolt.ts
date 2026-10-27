@@ -115,6 +115,26 @@ export async function obterVariaveisChatvolt(
   }
 }
 
+// Etapas do CRM em que a conversa está agora (ids); null se não deu para consultar
+export async function obterEtapasChatvolt(
+  conversationId: string,
+  apiKey: string
+): Promise<string[] | null> {
+  if (!conversationId) return null;
+  try {
+    const res = await fetch(`https://api.chatvolt.ai/conversation/${encodeURIComponent(conversationId)}`, {
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${apiKey}` }
+    });
+    if (!res.ok) return null;
+    const conversa: any = await res.json();
+    const etapas = Array.isArray(conversa?.crmScenarioConversations) ? conversa.crmScenarioConversations : [];
+    return etapas.map((e: any) => e?.step?.id).filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
 // Move a conversa para uma etapa do CRM do Chatvolt (por padrão sem a mensagem inicial da etapa)
 export async function moverEtapaChatvolt(
   conversationId: string,
