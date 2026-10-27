@@ -584,6 +584,17 @@ teste('"Mini empada sem lactose" (não existe) não vira a empada sem lactose de
   assert.equal(q.sucesso, true, JSON.stringify(q));
 });
 
+teste('Rafaello/Ferreiro acham RAFAELO/FERRERO; linha errada na variação não trava o item', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'RAFAELLO', tamanho: 'M', quantidade: 3 },
+    { nome: 'FERREIRO', tamanho: 'M', quantidade: 4 },
+    { nome: 'FERRERO', tamanho: 'M', quantidade: 4, variacao: 'Doces especiais' },
+    { nome: 'MORANGO BRANCO', tamanho: 'M', quantidade: 4, variacao: 'Doces especiais' }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r.pendencias || r));
+  assert.deepEqual(r.itens.map(i => i.nome), ['RAFAELO', 'FERRERO', 'FERRERO', 'MORANGO BRANCO (DOCE ESPECIAL)']);
+});
+
 teste('"leitinho/ brigadeiro" = LEITINHO C/ BRIGADEIRO; tamanho em produtos sem tamanho só pergunta a opção', async () => {
   const r = await validar(novaConversa(), [{ nome: 'leitinho/ brigadeiro', tamanho: 'G', quantidade: 6 }]);
   assert.equal(r.sucesso, true, JSON.stringify(r));

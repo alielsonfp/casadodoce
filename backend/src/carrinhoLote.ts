@@ -880,7 +880,8 @@ export async function resolverItem(
   canal: Canal,
   entrada: EntradaItem,
   ctx: ContextoCatalogo,
-  exigirQuantidade: boolean
+  exigirQuantidade: boolean,
+  linhaConferida = false
 ): Promise<{ ok: true; item: ItemMontado; produto: Produto } | { ok: false; pendencia: PendenciaItem }> {
   const nome = String(entrada.nome || entrada.produto || '').trim();
   const tamanho = normalizarTamanho(entrada.tamanho);
@@ -910,8 +911,16 @@ export async function resolverItem(
     // linha no nome e o item na variação ("DOCES ESPECIAIS" + "morango ao leite"): o item é a
     // variação, e a linha só escolhe entre cadastros de linhas diferentes (morango branco)
     const linha = variacao ? await linhaDoCatalogo(db, canal, nome, ctx) : null;
-    if (linha && !(await linhaDoCatalogo(db, canal, variacao, ctx))) {
+    const linhaNaVariacao = variacao ? await linhaDoCatalogo(db, canal, variacao, ctx) : null;
+    if (linha && !linhaNaVariacao) {
       return resolverItem(db, canal, { ...entrada, nome: variacao, variacao: linha.classe }, ctx, exigirQuantidade);
+    }
+    // título de linha na variação ("FERRERO" + "Doces especiais", item escrito embaixo do
+    // título errado): a linha só ajuda a escolher; se ela não servir, vale o item sem ela
+    if (linhaNaVariacao && !linhaConferida) {
+      const comLinha = await resolverItem(db, canal, entrada, ctx, exigirQuantidade, true);
+      if (comLinha.ok || comLinha.pendencia.codigo !== 'VARIACAO_INVALIDA') return comLinha;
+      return resolverItem(db, canal, { ...entrada, variacao: '' }, ctx, exigirQuantidade, true);
     }
   }
 

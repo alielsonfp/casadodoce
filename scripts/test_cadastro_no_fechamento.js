@@ -234,6 +234,21 @@ teste('10. carrinho alterado depois do CADASTRO_NECESSARIO volta a aberto: cadas
   assert.equal(r.fechamento, undefined);
 });
 
+teste('14. CEP geral da cidade (sem rua): pede rua e bairro; com eles, o cadastro fecha o pedido', async () => {
+  const conv = novaConversa();
+  const tel = novoTelefone();
+  await adicionarItem(conv, tel, ITEM_CLIENTE);
+  assert.equal((await fechar(conv, tel)).codigo, 'CADASTRO_NECESSARIO');
+  const sem = await cadastrar(conv, tel, { cep: '88840000', numero: '719' });
+  assert.equal(sem.codigo, 'DADOS_INVALIDOS', JSON.stringify(sem));
+  assert.deepEqual(sem.campos, ['logradouro']);
+  assert.match(sem.mensagem, /rua e o bairro/);
+  assert.equal((await carrinho(conv)).status, 'aguardando_cadastro');
+  const com = await cadastrar(conv, tel, { cep: '88840000', numero: '719', logradouro: 'Rua Teste', bairro: 'Centro' });
+  assert.equal(com.fechamento?.pedido_fechado, true, JSON.stringify(com));
+  assert.equal(com.cliente?.logradouro, 'Rua Teste', JSON.stringify(com.cliente));
+});
+
 teste('11. CPF inválido: 200 com DADOS_INVALIDOS e o campo; corrigido, o cadastro fecha o pedido', async () => {
   const conv = novaConversa();
   const tel = novoTelefone();

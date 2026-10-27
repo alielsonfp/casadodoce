@@ -115,11 +115,12 @@ export async function obterVariaveisChatvolt(
   }
 }
 
-// Move a conversa para uma etapa do CRM do Chatvolt, sem a mensagem inicial da etapa
+// Move a conversa para uma etapa do CRM do Chatvolt (por padrão sem a mensagem inicial da etapa)
 export async function moverEtapaChatvolt(
   conversationId: string,
   destStepId: string,
-  apiKey: string
+  apiKey: string,
+  enviarMensagemInicial = false
 ): Promise<boolean> {
   if (!conversationId || !destStepId) return false;
   try {
@@ -129,7 +130,7 @@ export async function moverEtapaChatvolt(
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
       },
-      body: JSON.stringify({ conversationId, destStepId, shouldSendInitialMessage: false })
+      body: JSON.stringify({ conversationId, destStepId, shouldSendInitialMessage: enviarMensagemInicial })
     });
     return res.ok;
   } catch {

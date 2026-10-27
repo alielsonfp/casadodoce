@@ -95,7 +95,14 @@ const SYNONYM_MAP: Record<string, string> = {
   // no catálogo é "MACARRONS" (dois R)
   'macaron': 'macarrons',
   'macarons': 'macarrons',
-  'macarron': 'macarrons'
+  'macarron': 'macarrons',
+  // no catálogo é "RAFAELO" (camuflado) e "FERRERO"
+  'rafaello': 'rafaelo',
+  'raffaello': 'rafaelo',
+  'rafaelos': 'rafaelo',
+  'rafaellos': 'rafaelo',
+  'ferreiro': 'ferrero',
+  'ferreros': 'ferrero'
 };
 
 // Nomes comerciais que no catálogo são outro produto: "bolo para corte" é a

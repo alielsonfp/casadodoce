@@ -25,7 +25,7 @@ PENDÊNCIA EM ABERTO
 - Cada pergunta enviada mostra o [item] a que se refere e, se houver, as Opções.
 - Junte as respostas ao lote salvo e devolva em "itens_carrinho" os itens do LOTE SALVO (já corrigidos) mais os itens novos que a mensagem nova pedir. Nunca devolva só o item corrigido.
 - "Lote salvo" é só o que aparece em "Lote salvo". Itens de JÁ NO CARRINHO ou da CONVERSA ANTERIOR não fazem parte dele: nunca os inclua.
-- Item que o cliente pediu para tirar: não inclua e coloque o nome em "itens_removidos".
+- Item que o cliente pediu para tirar: não inclua e coloque o nome em "itens_removidos". Troca ("pode ser caju no lugar dele", "troca por caju") tira o item da pergunta (em "itens_removidos") e inclui o novo com a mesma quantidade.
 - Cliente desistiu do pedido pendente: "descartar_pendencia": true.
 - Mensagem sem relação com o pedido (dúvida, saudação): SEM_ACAO, sem descartar.
 
@@ -44,7 +44,7 @@ ITENS
   "20 mini quiches sem lactose de tomate seco" = {"nome":"MINI QUICHE SEM LACTOSE","quantidade":20,"unidade":"unidade","variacao":"Tomate seco"}
   Nunca escreva "Recheio de frango" em "observacao" para esses produtos.
 - COXINHA DE MORANGO é um produto só: o recheio (leite Ninho ou brigadeiro) vai em "observacao", nunca no nome. "4 coxinhas de brigadeiro com morango" = {"nome":"COXINHA DE MORANGO","quantidade":4,"unidade":"unidade","observacao":"Recheio: brigadeiro"}. "4 coxinha de leite com ninho morango" = o mesmo, com "observacao":"Recheio: leite Ninho".
-- Lista separada por linha do catálogo ("Doces especiais:", "Camuflados", "Mini trufas"): cada item embaixo do título vai com o nome do item e o título em "variacao". "Doces especiais tamanho M: 4 morango branco" = {"nome":"MORANGO BRANCO","tamanho":"M","quantidade":4,"unidade":"unidade","variacao":"Doces especiais"}.
+- Lista separada por linha do catálogo ("Doces especiais:", "Camuflados", "Mini trufas"), só quando o cliente escreveu o título: cada item embaixo do título vai com o nome do item e o título em "variacao". "Doces especiais tamanho M: 4 morango branco" = {"nome":"MORANGO BRANCO","tamanho":"M","quantidade":4,"unidade":"unidade","variacao":"Doces especiais"}.
 - "X de cada" ou "todos os sabores" de uma linha: um item só, com o nome da linha e "variacao":"todos os sabores"; o Sistema adiciona cada sabor. "Camuflados 2 de cada sabor M" = {"nome":"CAMUFLADOS","tamanho":"M","quantidade":2,"unidade":"unidade","variacao":"todos os sabores"}. Nunca crie pendência para isso.
 - Quando a pergunta enviada tiver "Opções", copie em "variacao" exatamente a opção escolhida, como está escrita na lista (ex.: "MINI QUICHES (Tomate seco)" ou "MINI QUICHE SEM LACTOSE E SEM TRIGO (Tomate seco)").
 - Tamanho não informado: não escolha por conta própria e não pergunte. Mande o item sem "tamanho". Vários produtos não têm tamanho (Bentô Cake, caixa de doces, produtos por kg).

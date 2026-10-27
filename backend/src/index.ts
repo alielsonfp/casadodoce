@@ -1853,6 +1853,36 @@ const handleChatbotEncomenda = async (c: any) => {
 };
 
 app.all('/api/chatbot/encomenda', handleChatbotEncomenda);
+
+// =========================================================================
+// Encaminhar para a equipe (ferramentas "Encaminhar para ..." dos agentes).
+// Mover pela etapa do CRM só desliga a IA quando a conversa muda de etapa: se ela
+// já estava no Comercial (a equipe religou a IA), a IA seguia respondendo depois de
+// "encaminhada para atendimento humano". Aqui a IA é desligada sempre, depois de
+// mover (a mensagem inicial da etapa sai) e antes de a ferramenta responder (a
+// resposta que o agente estava escrevendo não sai).
+const ETAPAS_EQUIPE: Record<string, string> = {
+  comercial: 'cmueyz5tm0c7s9bkwmrz86sll', // Atendimento comercial
+  emergencia: 'cmu4i3p8v0ew5120pvhuwwebn', // Emergência
+  cadastro: 'cmuevqkcg0bgy9bkwo3wh3wkn' // Cadastro aguardando atendimento
+};
+
+app.post('/api/chatbot/encaminhar', async (c) => {
+  const body = await c.req.json().catch(() => ({} as any));
+  const conversationId = String(body.conversationId || '').trim();
+  const destino = normalizeText(String(body.destino || '')).replace(/[^a-z]/g, '');
+  const etapa = ETAPAS_EQUIPE[destino];
+  if (!ehConversaChatvolt(conversationId) || !etapa) {
+    return c.json({ sucesso: false, erro: `Envie conversationId e destino (${Object.keys(ETAPAS_EQUIPE).join(', ')}).` }, 400);
+  }
+  const apiKey = c.env.CHATVOLT_API_KEY;
+  if (!await moverEtapaChatvolt(conversationId, etapa, apiKey, true)) {
+    return c.json({ sucesso: false, codigo: 'ENCAMINHAMENTO_FALHOU', mensagem: 'Não foi possível encaminhar agora. Diga ao cliente que a equipe vai responder assim que possível.' });
+  }
+  const iaDesligada = await definirIaChatvolt(conversationId, false, apiKey);
+  if (!iaDesligada) console.error(`[Encaminhar] ${conversationId}: movida para ${destino}, mas a IA não foi desligada`);
+  return c.json({ sucesso: true, destino, ia_desligada: iaDesligada, mensagem: 'Conversa encaminhada; a etapa já avisou o cliente. Não escreva mais nada.' });
+});
 app.all('/api/chatbot/definir-dados-encomenda', handleChatbotEncomenda);
 
 // Fechamento de Pedido
@@ -2140,7 +2170,7 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
   const requerAtendimentoHumano = pendencias.length > 0;
 
   // Chatvolt: variáveis, confirmação ao cliente e, só depois de ela sair, a etapa
-  // "Cliente fechou a venda" (IA desligada; mover antes cortaria a mensagem).
+  // "Cliente fechou a venda" (mover antes cortaria a mensagem).
   // Sem confirmação enviada a conversa fica onde está e o agente avisa o cliente.
   let confirmacaoEnviada = false;
   if (c.env.CHATVOLT_API_KEY && ehConversaChatvolt(chave)) {
@@ -2151,9 +2181,16 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
       revisao: requerAtendimentoHumano,
       foraDoHorario: !atendimentoAtual.aberto_agora
     });
+    // IA desligada antes da confirmação: a resposta que o agente (Vendas ou Recepção) está
+    // escrevendo para a ferramenta não sai depois do "✅ Pedido registrado", e daí em
+    // diante quem fala é a equipe. A etapa "Cliente fechou a venda" não desliga a IA.
+    await definirIaChatvolt(chave, false, c.env.CHATVOLT_API_KEY);
     const envio = await dispararEnvioChatvolt(chave, null, confirmacao, c.env.CHATVOLT_API_KEY);
     confirmacaoEnviada = envio.success;
-    if (!envio.success) console.error(`Confirmação do pedido ${idPedido} não enviada:`, envio.error);
+    if (!envio.success) {
+      console.error(`Confirmação do pedido ${idPedido} não enviada:`, envio.error);
+      await definirIaChatvolt(chave, true, c.env.CHATVOLT_API_KEY);
+    }
     if (confirmacaoEnviada && c.env.CHATVOLT_ETAPA_VENDA_FECHADA) {
       await moverEtapaChatvolt(chave, c.env.CHATVOLT_ETAPA_VENDA_FECHADA, c.env.CHATVOLT_API_KEY);
     }
@@ -2241,6 +2278,7 @@ const CAMPOS_DOS_ERROS: [RegExp, string][] = [
   [/e-?mail/, 'email'],
   [/nascimento/, 'data_nascimento'],
   [/numero do endereco/, 'numero'],
+  [/rua e o bairro/, 'logradouro'],
   [/telefone/, 'telefone'],
   [/nome|razao social/, 'nome']
 ];
@@ -2333,6 +2371,13 @@ const handleChatbotCliente = async (c: any) => {
     if (!params.email) erros.push('E-mail é obrigatório.');
     else if (!validarEmail(params.email)) erros.push('E-mail inválido.');
     if (!params.numero && !cadastroParcial) erros.push('Número do endereço é obrigatório.');
+    // CEP geral da cidade (88840-000 etc.) não traz rua nem bairro: vêm do cliente, senão o
+    // pedido sai com endereço incompleto
+    if (resultadoCep.ok && !endereco.logradouro) {
+      endereco.logradouro = String(params.logradouro || params.rua || '').trim();
+      endereco.bairro = endereco.bairro || String(params.bairro || '').trim();
+      if (!endereco.logradouro || !endereco.bairro) erros.push('CEP geral da cidade: informe a rua e o bairro.');
+    }
 
     if (erros.length > 0) {
       return c.json(respostaDadosInvalidos(erros));
