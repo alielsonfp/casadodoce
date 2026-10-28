@@ -1877,6 +1877,9 @@ app.post('/api/chatbot/encaminhar', async (c) => {
   if (!ehConversaChatvolt(conversationId) || !etapa) {
     return c.json({ sucesso: false, erro: `Envie conversationId e destino (${Object.keys(ETAPAS_EQUIPE).join(', ')}).` }, 400);
   }
+  // motivo/resumo que o agente mandou: no Workers Logs, para saber por que ele encaminhou
+  const motivo = String(body.motivo || body.resumo || '').trim().slice(0, 500);
+  console.log(`[Encaminhar] ${conversationId} -> ${destino}${motivo ? `: ${motivo}` : ' (sem motivo)'}`);
   const apiKey = c.env.CHATVOLT_API_KEY;
   // já na etapa (a equipe religou a IA e deixou no Comercial): mover para a mesma etapa não
   // manda a mensagem inicial e o cliente ficava sem resposta; passa pelo Início e volta
