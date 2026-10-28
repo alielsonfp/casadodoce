@@ -930,6 +930,47 @@ function soUnitarias(p: PendenciaItem): PendenciaItem {
   return { ...p, opcoes, opcoes_detalhe: detalhe, mensagem: `Qual opção de ${p.item}? ${listaOu(opcoes)}.` };
 }
 
+// "Mini assado" sem "sem lactose": o cliente chama assim os mini salgados assados em geral
+// (linha Mini porções: pastel de forno, empada, quiche, folhado, trouxinha, delícia) ou só o
+// pastel de forno. O único cadastro com esse nome é o MINI ASSADO SEM LACTOSE E SEM TRIGO,
+// então a API pergunta qual, com as opções do sabor pedido (o sem lactose entra como opção).
+const CLASSE_MINI_ASSADOS = 'mini porcoes';
+const PRODUTO_MINI_ASSADO = /\b(pastel|pasteis|empadas?|quiches?|folhados?|trouxinhas?|delicias?|lactose)\b/;
+const ehMiniAssado = (nome: string) => {
+  const tokens = chaveNome(nome).split(' ');
+  return tokens.includes('mini') && tokens.includes('assado') && !temRestricao(nome);
+};
+async function pendenciaMiniAssado(db: D1Database, canal: Canal, nome: string, sabor: string, ctx: ContextoCatalogo): Promise<PendenciaItem> {
+  // sem lactose só se o cliente pediu (regra da casa: sem isso vale o tradicional)
+  const linha = preferirSemRestricao((await produtosDoCatalogo(db, canal, 'Salgados', ctx))
+    .filter(p => normalizeText(p.classe || '') === CLASSE_MINI_ASSADOS || chaveNome(p.nome).startsWith('mini assado ')), sabor)
+    .sort((a, b) => a.id - b.id);
+  const chaveSabor = chaveNome(sabor);
+  // cadastro repetido com o mesmo nome aparece uma vez só
+  const doSabor = chaveSabor
+    ? linha.filter((p, i) => contemTokens(chaveNome(p.nome), chaveSabor) && linha.findIndex(o => normalizeText(o.nome) === normalizeText(p.nome)) === i)
+    : [];
+  // com o sabor: cada cadastro; sem ele (ou sabor que nenhum tem): as famílias
+  const nomes = doSabor.length
+    ? doSabor.map(p => tituloProduto(p.nome))
+    : unicos(linha.map(p => tituloProduto(familiaDoNome(p.nome))));
+  const { opcoes, lista, extra } = limitarOpcoes(nomes);
+  const rotulos = new Map(doSabor.map(p => [p.id, tituloProduto(p.nome)]));
+  const deSabor = doSabor.length ? ` de ${sabor.trim().toLowerCase()}` : '';
+  const semSabor = chaveSabor && !doSabor.length ? `Não temos mini assado de ${sabor.trim().toLowerCase()}. ` : '';
+  return {
+    item: nome,
+    campo: 'produto',
+    codigo: 'CATEGORIA_INCOMPLETA',
+    categoria: 'Salgados',
+    opcoes,
+    ...(doSabor.length ? { opcoes_detalhe: opcoesDetalhe(doSabor, rotulos) } : {}),
+    ...extra,
+    mensagem: `${semSabor}Qual mini assado${deSabor} você deseja? Temos ${lista}.`,
+    mensagem_agente: '"Mini assado" pode ser qualquer mini salgado assado ou só o mini pastel de forno: pergunte qual e mantenha a quantidade. Nada foi adicionado.'
+  };
+}
+
 // Cliente chama torta de bolo ("bolo de morango sem lactose" = TORTA MORANGO SEM LACTOSE):
 // bolo que não existe ganha as tortas com o mesmo sabor como sugestão, nunca escolhida sozinha
 const SO_RESTRICAO = new Set(['torta', 'sem', 'lactose', 'trigo', 'farinha', 'gluten']);
@@ -1002,6 +1043,19 @@ export async function resolverItem(
   const produtoId = produtoIdBruto && !isNaN(produtoIdBruto) ? produtoIdBruto : null;
   const variacao = String(entrada.variacao || '').trim();
 
+  if (!produtoId && nome && ehMiniAssado(nome)) {
+    // resposta à pergunta: a variação diz qual ("Mini pastéis de forno (Carne)", "o de empada")
+    const v = normalizeText(variacao);
+    if (PRODUTO_MINI_ASSADO.test(v)) {
+      // "sem lactose frango" na variação: é o mini assado sem lactose, e o resto é o sabor
+      const escolha = /\bmini\b/.test(v) ? { nome: variacao, variacao: '' }
+        : temRestricao(v) ? { nome: 'MINI ASSADO SEM LACTOSE', variacao: v.replace(/\b(sem|lactose|trigo|gluten|e)\b/g, ' ').replace(/\s+/g, ' ').trim() }
+        : { nome: `mini ${variacao}`, variacao: '' };
+      return resolverItem(db, canal, { ...entrada, ...escolha }, ctx, exigirQuantidade);
+    }
+    const saborNoNome = chaveNome(nome).split(' ').filter(t => t !== 'mini' && t !== 'assado' && !DESCRITORES.has(t)).join(' ');
+    return { ok: false, pendencia: await pendenciaMiniAssado(db, canal, nome, `${saborNoNome} ${variacao}`.trim(), ctx) };
+  }
   if (!produtoId && nome) {
     const classe = await pendenciaClasse(db, canal, nome, variacao, ctx);
     if (classe) return { ok: false, pendencia: classe };

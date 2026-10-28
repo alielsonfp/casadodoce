@@ -621,7 +621,7 @@ teste('Siglas do espelho da loja (DSG = doce simples grande, DC = doce) e quiche
 teste('Bolo que não existe sugere a torta do mesmo sabor; "mini pastel" acha MINI PASTÉIS; "Frango" não é "Frango com palmito"', async () => {
   const r = await validar(novaConversa(), [
     { nome: 'MINI PASTEL DE FORNO', variacao: 'Carne', quantidade: 15 },
-    { nome: 'MINI ASSADO', variacao: 'Frango', quantidade: 25 }
+    { nome: 'MINI ASSADO SEM LACTOSE', variacao: 'Frango', quantidade: 25 }
   ]);
   assert.equal(r.sucesso, true, JSON.stringify(r.pendencias || r));
   assert.deepEqual(r.itens.map(i => i.nome), ['MINI PASTÉIS DE FORNO (Carne)', 'MINI ASSADO SEM LACTOSE E SEM TRIGO (Frango)']);
@@ -633,6 +633,23 @@ teste('Bolo que não existe sugere a torta do mesmo sabor; "mini pastel" acha MI
   const morango = pendencia(await validar(novaConversa(), [{ nome: 'BOLO DE MORANGO', quantidade: 2, unidade: 'kg' }]));
   assert.match(morango.opcoes[0], /^TORTA MORANGO - /);
   assert.ok(morango.opcoes.every(o => !/LACTOSE/.test(o)), JSON.stringify(morango.opcoes));
+});
+
+teste('"Mini assado" sem "sem lactose" pergunta qual mini salgado assado, com as opções do sabor; a escolha entra', async () => {
+  const frango = pendencia(await validar(novaConversa(), [{ nome: 'MINI ASSADO', variacao: 'Frango', quantidade: 25 }]));
+  assert.equal(frango.codigo, 'CATEGORIA_INCOMPLETA', JSON.stringify(frango));
+  assert.match(frango.opcoes[0], /^Mini Pastéis de Forno \(Frango/);
+  assert.ok(frango.opcoes.some(o => o.startsWith('Mini Empadas (Frango')), JSON.stringify(frango.opcoes));
+  assert.ok(frango.opcoes.every(o => /Frango/.test(o) && !/Lactose/.test(o)), JSON.stringify(frango.opcoes));
+  const semSabor = pendencia(await validar(novaConversa(), [{ nome: 'MINI ASSADOS', quantidade: 20 }]));
+  assert.deepEqual(semSabor.opcoes.slice(0, 2), ['Mini Pastéis de Forno', 'Mini Empadas']);
+  // resposta à pergunta: a opção vem na variação, com a quantidade do pedido
+  const r = await validar(novaConversa(), [
+    { nome: 'MINI ASSADO', variacao: 'Mini Pastéis de Forno (Frango e Requeijão)', quantidade: 25 },
+    { nome: 'MINI ASSADO', variacao: 'sem lactose frango', quantidade: 10 }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r.pendencias || r));
+  assert.deepEqual(r.itens.map(i => [i.nome, i.quantidade]), [['MINI PASTÉIS DE FORNO (Frango e requeijão)', 25], ['MINI ASSADO SEM LACTOSE E SEM TRIGO (Frango)', 10]]);
 });
 
 teste('"leitinho/ brigadeiro" = LEITINHO C/ BRIGADEIRO; tamanho em produtos sem tamanho só pergunta a opção', async () => {

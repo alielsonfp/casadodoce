@@ -207,7 +207,7 @@ teste('API: correção tira a empada e põe o assado (de ponta a ponta); tirar d
   ]).itens));
   assert.equal(a.ok, true, JSON.stringify(a));
   const noCarrinho = await W.buscarCarrinho(cli, conv);
-  const r = resposta([{ nome: 'mini assado', variacao: 'frango', quantidade: 24 }], { itens_removidos: [noCarrinho[0].nome] });
+  const r = resposta([{ nome: 'mini assado sem lactose', variacao: 'frango', quantidade: 24 }], { itens_removidos: [noCarrinho[0].nome] });
   const plano = W.aplicarTrava(W.ajustarRemocoes(W.montarPlano(r, null, ['está errado empada frango, o certo é assado frango']), noCarrinho), noCarrinho);
   const b = await W.adicionarLote(cli, requisicao(conv, plano.lote));
   assert.equal(b.ok, true, JSON.stringify(b));
