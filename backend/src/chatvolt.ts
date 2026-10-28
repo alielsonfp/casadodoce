@@ -135,6 +135,29 @@ export async function obterEtapasChatvolt(
   }
 }
 
+// Últimas mensagens da conversa, da mais antiga para a mais nova; null se não deu para ler
+export async function obterMensagensChatvolt(
+  conversationId: string,
+  apiKey: string,
+  quantidade = 10
+): Promise<{ from: string; text: string; createdAt: string }[] | null> {
+  if (!conversationId) return null;
+  try {
+    const res = await fetch(`https://api.chatvolt.ai/conversation/${encodeURIComponent(conversationId)}/messages/${quantidade}`, {
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${apiKey}` }
+    });
+    if (!res.ok) return null;
+    const dados: any = await res.json();
+    const lista = Array.isArray(dados) ? dados : Array.isArray(dados?.messages) ? dados.messages : [];
+    return lista
+      .map((m: any) => ({ from: String(m?.from || ''), text: String(m?.text || ''), createdAt: String(m?.createdAt || '') }))
+      .sort((a: any, b: any) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  } catch {
+    return null;
+  }
+}
+
 // Move a conversa para uma etapa do CRM do Chatvolt (por padrão sem a mensagem inicial da etapa)
 export async function moverEtapaChatvolt(
   conversationId: string,

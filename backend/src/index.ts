@@ -97,7 +97,7 @@ import {
   validarLote
 } from './carrinhoLote.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
-import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt, moverEtapaChatvolt, definirIaChatvolt, obterEtapasChatvolt } from './chatvolt.js';
+import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt, moverEtapaChatvolt, definirIaChatvolt, obterEtapasChatvolt, obterMensagensChatvolt } from './chatvolt.js';
 import {
   canalDaChamada,
   canalDoCarrinho,
@@ -1869,6 +1869,38 @@ const ETAPAS_EQUIPE: Record<string, string> = {
   cadastro: 'cmuevqkcg0bgy9bkwo3wh3wkn' // Cadastro aguardando atendimento
 };
 
+// O agente às vezes chama o Comercial no lugar de Fechar carrinho logo depois do "sim"
+// ao resumo (27/10, cliente sem cadastro: foi para a equipe sem o pedido de cadastro).
+// Com o carrinho aberto e a última mensagem do agente sendo o resumo ("Posso fechar o
+// pedido?") respondido com confirmação, o encaminhamento vira o fechamento. Se o
+// fechamento não pedir o cadastro nem criar o pedido, segue para o Comercial.
+const CONFIRMA_FECHAMENTO = /\b(sim|pode|fecha|fechar|isso|confirmo|confirmado|ok|certo|correto|perfeito)\b/;
+const NEGA_FECHAMENTO = /\b(nao|espera|muda|mudar|troca|trocar|altera|alterar|tira|tirar|falta|faltou|errado|corrige)\b/;
+const clienteConfirmouResumo = async (conversationId: string, apiKey: string): Promise<boolean> => {
+  const mensagens = (await obterMensagensChatvolt(conversationId, apiKey, 10))?.filter(m => m.text.trim());
+  if (!mensagens?.length) return false;
+  let i = mensagens.length;
+  while (i > 0 && mensagens[i - 1].from === 'human') i--;
+  const respostas = mensagens.slice(i).map(m => normalizeText(m.text)).join(' ');
+  const resumo = mensagens[i - 1];
+  if (!respostas || !resumo || !/posso fechar o pedido/.test(normalizeText(resumo.text))) return false;
+  return CONFIRMA_FECHAMENTO.test(respostas) && !NEGA_FECHAMENTO.test(respostas);
+};
+const fecharNoLugarDoComercial = async (c: any, conversationId: string, apiKey: string) => {
+  const carrinho = await obterCarrinho(c.env.DB, conversationId);
+  let itens: any[] = [];
+  try { itens = JSON.parse(carrinho?.itens_json || '[]'); } catch {}
+  if (carrinho?.status !== 'aberto' || !itens.length) return null;
+  if (!await clienteConfirmouResumo(conversationId, apiKey)) return null;
+  const { resposta } = await fecharPedidoChatbot(c, { conversationId, telefone: carrinho.telefone || '' });
+  const codigo = resposta.sucesso ? 'PEDIDO_CRIADO' : resposta.codigo;
+  console.log(`[Encaminhar] ${conversationId}: cliente confirmou o resumo; fechamento no lugar do Comercial -> ${codigo}`);
+  if (resposta.sucesso || (resposta.codigo === 'CADASTRO_NECESSARIO' && resposta.cadastro_solicitado)) {
+    return { ...resposta, fechamento_no_lugar_do_comercial: true };
+  }
+  return null;
+};
+
 app.post('/api/chatbot/encaminhar', async (c) => {
   const body = await c.req.json().catch(() => ({} as any));
   const conversationId = String(body.conversationId || '').trim();
@@ -1881,6 +1913,10 @@ app.post('/api/chatbot/encaminhar', async (c) => {
   const motivo = String(body.motivo || body.resumo || '').trim().slice(0, 500);
   console.log(`[Encaminhar] ${conversationId} -> ${destino}${motivo ? `: ${motivo}` : ' (sem motivo)'}`);
   const apiKey = c.env.CHATVOLT_API_KEY;
+  if (destino === 'comercial') {
+    const fechamento = await fecharNoLugarDoComercial(c, conversationId, apiKey);
+    if (fechamento) return c.json(fechamento);
+  }
   // já na etapa (a equipe religou a IA e deixou no Comercial): mover para a mesma etapa não
   // manda a mensagem inicial e o cliente ficava sem resposta; passa pelo Início e volta
   if ((await obterEtapasChatvolt(conversationId, apiKey))?.includes(etapa)) {
