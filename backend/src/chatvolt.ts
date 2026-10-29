@@ -115,16 +115,23 @@ export async function obterVariaveisChatvolt(
   }
 }
 
+// Limite de tempo opcional (ms): a chamada que passar dele falha como erro de rede.
+// Quem roda dentro de uma ferramenta do agente usa, porque o Chatvolt corta a
+// ferramenta aos 30 s e às vezes a API dele fica lenta.
+const prazo = (timeoutMs?: number) => (timeoutMs ? AbortSignal.timeout(Math.max(1, timeoutMs)) : undefined);
+
 // Etapas do CRM em que a conversa está agora (ids); null se não deu para consultar
 export async function obterEtapasChatvolt(
   conversationId: string,
-  apiKey: string
+  apiKey: string,
+  timeoutMs?: number
 ): Promise<string[] | null> {
   if (!conversationId) return null;
   try {
     const res = await fetch(`https://api.chatvolt.ai/conversation/${encodeURIComponent(conversationId)}`, {
       method: 'GET',
-      headers: { 'Authorization': `Bearer ${apiKey}` }
+      headers: { 'Authorization': `Bearer ${apiKey}` },
+      signal: prazo(timeoutMs)
     });
     if (!res.ok) return null;
     const conversa: any = await res.json();
@@ -139,13 +146,15 @@ export async function obterEtapasChatvolt(
 export async function obterMensagensChatvolt(
   conversationId: string,
   apiKey: string,
-  quantidade = 10
+  quantidade = 10,
+  timeoutMs?: number
 ): Promise<{ from: string; text: string; createdAt: string }[] | null> {
   if (!conversationId) return null;
   try {
     const res = await fetch(`https://api.chatvolt.ai/conversation/${encodeURIComponent(conversationId)}/messages/${quantidade}`, {
       method: 'GET',
-      headers: { 'Authorization': `Bearer ${apiKey}` }
+      headers: { 'Authorization': `Bearer ${apiKey}` },
+      signal: prazo(timeoutMs)
     });
     if (!res.ok) return null;
     const dados: any = await res.json();
@@ -163,7 +172,8 @@ export async function moverEtapaChatvolt(
   conversationId: string,
   destStepId: string,
   apiKey: string,
-  enviarMensagemInicial = false
+  enviarMensagemInicial = false,
+  timeoutMs?: number
 ): Promise<boolean> {
   if (!conversationId || !destStepId) return false;
   try {
@@ -173,7 +183,8 @@ export async function moverEtapaChatvolt(
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
       },
-      body: JSON.stringify({ conversationId, destStepId, shouldSendInitialMessage: enviarMensagemInicial })
+      body: JSON.stringify({ conversationId, destStepId, shouldSendInitialMessage: enviarMensagemInicial }),
+      signal: prazo(timeoutMs)
     });
     return res.ok;
   } catch {
@@ -186,7 +197,8 @@ export async function moverEtapaChatvolt(
 export async function definirIaChatvolt(
   conversationId: string,
   enabled: boolean,
-  apiKey: string
+  apiKey: string,
+  timeoutMs?: number
 ): Promise<boolean> {
   if (!conversationId) return false;
   try {
@@ -196,7 +208,8 @@ export async function definirIaChatvolt(
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
       },
-      body: JSON.stringify({ enabled })
+      body: JSON.stringify({ enabled }),
+      signal: prazo(timeoutMs)
     });
     return res.ok;
   } catch {

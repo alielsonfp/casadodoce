@@ -1876,8 +1876,8 @@ const ETAPAS_EQUIPE: Record<string, string> = {
 // fechamento não pedir o cadastro nem criar o pedido, segue para o Comercial.
 const CONFIRMA_FECHAMENTO = /\b(sim|pode|fecha|fechar|isso|confirmo|confirmado|ok|certo|correto|perfeito)\b/;
 const NEGA_FECHAMENTO = /\b(nao|espera|muda|mudar|troca|trocar|altera|alterar|tira|tirar|falta|faltou|errado|corrige)\b/;
-const clienteConfirmouResumo = async (conversationId: string, apiKey: string): Promise<boolean> => {
-  const mensagens = (await obterMensagensChatvolt(conversationId, apiKey, 10))?.filter(m => m.text.trim());
+const clienteConfirmouResumo = async (conversationId: string, apiKey: string, timeoutMs?: number): Promise<boolean> => {
+  const mensagens = (await obterMensagensChatvolt(conversationId, apiKey, 10, timeoutMs))?.filter(m => m.text.trim());
   if (!mensagens?.length) return false;
   let i = mensagens.length;
   while (i > 0 && mensagens[i - 1].from === 'human') i--;
@@ -1886,12 +1886,12 @@ const clienteConfirmouResumo = async (conversationId: string, apiKey: string): P
   if (!respostas || !resumo || !/posso fechar o pedido/.test(normalizeText(resumo.text))) return false;
   return CONFIRMA_FECHAMENTO.test(respostas) && !NEGA_FECHAMENTO.test(respostas);
 };
-const fecharNoLugarDoComercial = async (c: any, conversationId: string, apiKey: string) => {
+const fecharNoLugarDoComercial = async (c: any, conversationId: string, apiKey: string, timeoutMs?: number) => {
   const carrinho = await obterCarrinho(c.env.DB, conversationId);
   let itens: any[] = [];
   try { itens = JSON.parse(carrinho?.itens_json || '[]'); } catch {}
   if (carrinho?.status !== 'aberto' || !itens.length) return null;
-  if (!await clienteConfirmouResumo(conversationId, apiKey)) return null;
+  if (!await clienteConfirmouResumo(conversationId, apiKey, timeoutMs)) return null;
   const { resposta } = await fecharPedidoChatbot(c, { conversationId, telefone: carrinho.telefone || '' });
   const codigo = resposta.sucesso ? 'PEDIDO_CRIADO' : resposta.codigo;
   console.log(`[Encaminhar] ${conversationId}: cliente confirmou o resumo; fechamento no lugar do Comercial -> ${codigo}`);
@@ -1899,6 +1899,22 @@ const fecharNoLugarDoComercial = async (c: any, conversationId: string, apiKey: 
     return { ...resposta, fechamento_no_lugar_do_comercial: true };
   }
   return null;
+};
+
+// O Chatvolt corta a ferramenta aos 30 s e a API dele às vezes fica lenta (29/10: o
+// encaminhar ficou 30 s esperando, a ferramenta "falhou" e o agente contou a falha ao
+// cliente). As leituras (etapa, mensagens) são opcionais e têm limite curto; mover
+// para a etapa fica com o resto do prazo. Se não der para mover a tempo, a ferramenta
+// responde "a equipe vai continuar" e a passagem para a equipe segue em segundo plano
+// (sem a mensagem da etapa: quem avisa é o agente).
+const PRAZO_ENCAMINHAR_MS = 22000;
+const LIMITE_LEITURA_CHATVOLT_MS = 4000;
+const LIMITE_CHAMADA_CHATVOLT_MS = 8000; // segunda tentativa, em segundo plano
+const ESPERA_RESPOSTA_AGENTE_MS = 8000; // a resposta do agente sai antes de a IA ser desligada
+const RESPOSTA_ENCAMINHAMENTO_PENDENTE = {
+  sucesso: true,
+  codigo: 'ENCAMINHAMENTO_EM_ANDAMENTO',
+  mensagem: 'A equipe vai continuar o atendimento por aqui. Diga isso ao cliente em uma frase curta, sem falar em erro, falha, ferramenta ou sistema.'
 };
 
 app.post('/api/chatbot/encaminhar', async (c) => {
@@ -1913,19 +1929,52 @@ app.post('/api/chatbot/encaminhar', async (c) => {
   const motivo = String(body.motivo || body.resumo || '').trim().slice(0, 500);
   console.log(`[Encaminhar] ${conversationId} -> ${destino}${motivo ? `: ${motivo}` : ' (sem motivo)'}`);
   const apiKey = c.env.CHATVOLT_API_KEY;
+  const inicioMs = Date.now();
+  const fimMs = inicioMs + PRAZO_ENCAMINHAR_MS;
+  const restante = () => fimMs - Date.now();
+  const leitura = () => Math.min(LIMITE_LEITURA_CHATVOLT_MS, restante());
+  const passo = (texto: string) => console.log(`[Encaminhar] ${conversationId}: ${texto} (${Date.now() - inicioMs} ms)`);
+
   if (destino === 'comercial') {
-    const fechamento = await fecharNoLugarDoComercial(c, conversationId, apiKey);
+    const fechamento = await fecharNoLugarDoComercial(c, conversationId, apiKey, leitura());
     if (fechamento) return c.json(fechamento);
   }
   // já na etapa (a equipe religou a IA e deixou no Comercial): mover para a mesma etapa não
   // manda a mensagem inicial e o cliente ficava sem resposta; passa pelo Início e volta
-  if ((await obterEtapasChatvolt(conversationId, apiKey))?.includes(etapa)) {
-    await moverEtapaChatvolt(conversationId, ETAPA_INICIO, apiKey);
+  const etapas = await obterEtapasChatvolt(conversationId, apiKey, leitura());
+  passo(etapas ? 'etapa lida' : 'etapa não lida');
+  if (etapas?.includes(etapa) && restante() > 0) {
+    await moverEtapaChatvolt(conversationId, ETAPA_INICIO, apiKey, false, leitura());
+    passo('passou pelo Início');
   }
-  if (!await moverEtapaChatvolt(conversationId, etapa, apiKey, true)) {
-    return c.json({ sucesso: false, codigo: 'ENCAMINHAMENTO_FALHOU', mensagem: 'Não foi possível encaminhar agora. Diga ao cliente que a equipe vai responder assim que possível.' });
+  const movida = restante() > 0 && await moverEtapaChatvolt(conversationId, etapa, apiKey, true, restante());
+  passo(movida ? `movida para ${destino}` : `não foi movida para ${destino}`);
+  if (!movida) {
+    const passarDepois = (async () => {
+      const ok = await moverEtapaChatvolt(conversationId, etapa, apiKey, false, LIMITE_CHAMADA_CHATVOLT_MS);
+      passo(ok ? `movida para ${destino} em segundo plano` : `segunda tentativa de mover para ${destino} falhou`);
+      if (!ok) return;
+      await new Promise(r => setTimeout(r, ESPERA_RESPOSTA_AGENTE_MS));
+      if (!await definirIaChatvolt(conversationId, false, apiKey, LIMITE_CHAMADA_CHATVOLT_MS)) {
+        console.error(`[Encaminhar] ${conversationId}: movida em segundo plano, mas a IA não foi desligada`);
+      }
+    })();
+    if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(passarDepois);
+    return c.json({ ...RESPOSTA_ENCAMINHAMENTO_PENDENTE, destino });
   }
-  const iaDesligada = await definirIaChatvolt(conversationId, false, apiKey);
+  // sem saber a etapa, a conversa pode já estar no destino: aí a mensagem da etapa não
+  // sai, então o agente avisa o cliente (e a IA fica ligada até ele responder)
+  if (!etapas) {
+    const desligarDepois = (async () => {
+      await new Promise(r => setTimeout(r, ESPERA_RESPOSTA_AGENTE_MS));
+      if (!await definirIaChatvolt(conversationId, false, apiKey, LIMITE_CHAMADA_CHATVOLT_MS)) {
+        console.error(`[Encaminhar] ${conversationId}: movida para ${destino}, mas a IA não foi desligada`);
+      }
+    })();
+    if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(desligarDepois);
+    return c.json({ ...RESPOSTA_ENCAMINHAMENTO_PENDENTE, destino });
+  }
+  const iaDesligada = await definirIaChatvolt(conversationId, false, apiKey, Math.max(restante(), 1000));
   if (!iaDesligada) console.error(`[Encaminhar] ${conversationId}: movida para ${destino}, mas a IA não foi desligada`);
   return c.json({ sucesso: true, destino, ia_desligada: iaDesligada, mensagem: 'Conversa encaminhada; a etapa já avisou o cliente. Não escreva mais nada.' });
 });
