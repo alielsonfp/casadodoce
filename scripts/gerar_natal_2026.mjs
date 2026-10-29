@@ -84,6 +84,8 @@ const avulsos = [
   ['BOLACHAS DE NATAL', 'CAIXA DE BOLACHAS DECORADAS DE NATAL (160g)', 32],
   ['BOLACHAS DE NATAL', 'BOLACHA ESPECIAL DE NATAL (100g)', 12],
   ['BOLACHAS DE NATAL', 'POTE DE BOLACHAS NATALINAS (600g)', 89.9],
+  // os outros tamanhos dependem dos vidros disponíveis: a equipe confirma (Graciele, 29/10)
+  ['BOLACHAS DE NATAL', 'POTE DE BOLACHAS NATALINAS (Outros tamanhos, a partir de 100g)', null, 'Sob consulta: depende dos vidros disponíveis'],
   ['PANETONES E CHOCOTONES', 'PANETONE (Sem decoração 400g)', 23],
   ['PANETONES E CHOCOTONES', 'PANETONE (Decorado 450g)', 38],
   ['PANETONES E CHOCOTONES', 'PANETONE (Decorado 450g na caixa exclusiva)', 48],
