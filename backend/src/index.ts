@@ -1283,6 +1283,17 @@ const handleChatbotProdutos = async (c: any) => {
   }
 
   const termo = params.termo || params.q || params.busca || '';
+  // chamada sem o que buscar (ex.: argumentos de outra ferramenta) não devolve
+  // o catálogo inteiro: a IA tomaria a lista como resposta
+  if (!String(termo).trim() && !params.catalogo && !params.classe) {
+    return c.json({
+      sucesso: false,
+      codigo: 'BUSCA_VAZIA',
+      total: 0,
+      produtos: [],
+      mensagem: 'Nenhum produto foi buscado: o campo "q" veio vazio. Chame Buscar Produtos de novo com o nome ou sabor do produto no "q". Não responda ao cliente com base nesta chamada.'
+    });
+  }
   const identificacao = identificacaoDaRequisicao(params);
   const autorizacao = await verificarAutorizacaoRevenda(c.env.DB, {
     ...identificacao,
