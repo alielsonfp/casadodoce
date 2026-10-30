@@ -241,11 +241,13 @@ export const ChatvoltPlayground: React.FC = () => {
                       <option value="salgados_cliente">Catálogo de Salgados (Cliente)</option>
                       <option value="cestas_cliente">Catálogo de Cestas (Cliente)</option>
                       <option value="linha_presente_cliente">Catálogo Linha Presente (Cliente)</option>
+                      <option value="natal_cliente">Catálogo de Natal (Cliente)</option>
                       <option value="tortas_revenda">Catálogo de Tortas (Revenda)</option>
                       <option value="doces_revenda">Catálogo de Doces (Revenda)</option>
                       <option value="bolos_revenda">Catálogo de Bolos (Revenda)</option>
                       <option value="salgados_revenda">Catálogo de Salgados (Revenda)</option>
                       <option value="cestas_revenda">Catálogo de Cestas (Revenda)</option>
+                      <option value="natal_revenda">Catálogo de Natal (Revenda)</option>
                     </select>
                   </div>
                   <div>
