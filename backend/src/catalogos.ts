@@ -143,6 +143,30 @@ export const CATALOGOS_CANONICOS: Record<string, CatalogoDef> = {
     drive_view_url: 'https://drive.google.com/file/d/1fhjk8d1pgIR2JcU9gnVHm4Ll4HC19flp/view?usp=drivesdk',
     tamanho: '2.30 MB',
     size_bytes: 2409342
+  },
+  'natal_cliente': {
+    chave: 'natal_cliente',
+    titulo: 'Catálogo de Natal',
+    canal: 'Cliente',
+    nome_arquivo: 'Catalogo_Natal.pdf',
+    google_drive_id: '1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl',
+    r2_object_key: 'catalogos/Catalogo_Natal.pdf',
+    drive_url: 'https://drive.google.com/uc?export=download&id=1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl',
+    drive_view_url: 'https://drive.google.com/file/d/1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl/view?usp=sharing',
+    tamanho: '5.37 MB',
+    size_bytes: 5634004
+  },
+  'natal_revenda': {
+    chave: 'natal_revenda',
+    titulo: 'Catálogo de Natal (Revenda)',
+    canal: 'Revenda',
+    nome_arquivo: 'Catalogo_Natal.pdf',
+    google_drive_id: '1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl',
+    r2_object_key: 'catalogos/Catalogo_Natal.pdf',
+    drive_url: 'https://drive.google.com/uc?export=download&id=1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl',
+    drive_view_url: 'https://drive.google.com/file/d/1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl/view?usp=sharing',
+    tamanho: '5.37 MB',
+    size_bytes: 5634004
   }
 };
 
@@ -154,3 +178,4 @@ CATALOGOS_CANONICOS['bolos'] = CATALOGOS_CANONICOS['bolos_cliente'];
 CATALOGOS_CANONICOS['doces'] = CATALOGOS_CANONICOS['doces_cliente'];
 CATALOGOS_CANONICOS['salgados'] = CATALOGOS_CANONICOS['salgados_cliente'];
 CATALOGOS_CANONICOS['cestas'] = CATALOGOS_CANONICOS['cestas_cliente'];
+CATALOGOS_CANONICOS['natal'] = CATALOGOS_CANONICOS['natal_cliente'];

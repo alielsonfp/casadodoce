@@ -680,6 +680,8 @@ Dispara o envio oficial do catálogo solicitado em arquivo binário PDF diretame
 | `Catalogo_Salgados_Revenda_compressed.pdf` | `salgados_revenda` | Revenda | 1.40 MB | `1Gz6MoqBlfTWGYiEfiLc43yQlVDAfMuN_` | [Download](https://drive.google.com/uc?export=download&id=1Gz6MoqBlfTWGYiEfiLc43yQlVDAfMuN_) | [Visualizar](https://drive.google.com/file/d/1Gz6MoqBlfTWGYiEfiLc43yQlVDAfMuN_/view?usp=drivesdk) |
 | `Catalogo_Tortas_Cliente.pdf` | `tortas_cliente` | Cliente | 20.23 MB | `1c3GwXgElFPYG3tsGjZm5sfMlElTV-Ic2` | [Download](https://drive.google.com/uc?export=download&id=1c3GwXgElFPYG3tsGjZm5sfMlElTV-Ic2) | [Visualizar](https://drive.google.com/file/d/1c3GwXgElFPYG3tsGjZm5sfMlElTV-Ic2/view?usp=drivesdk) |
 | `Catalogo_Tortas_Revenda.pdf` | `tortas_revenda` | Revenda | 20.23 MB | `1bL5J9bs1tFy7erDw1-J1FhbzjqSZZmwy` | [Download](https://drive.google.com/uc?export=download&id=1bL5J9bs1tFy7erDw1-J1FhbzjqSZZmwy) | [Visualizar](https://drive.google.com/file/d/1bL5J9bs1tFy7erDw1-J1FhbzjqSZZmwy/view?usp=drivesdk) |
+| `Catalogo_Natal.pdf` | `natal_cliente` | Cliente | 5.37 MB | `1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl` | [Download](https://drive.google.com/uc?export=download&id=1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl) | [Visualizar](https://drive.google.com/file/d/1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl/view?usp=sharing) |
+| `Catalogo_Natal.pdf` | `natal_revenda` | Revenda | 5.37 MB | `1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl` | [Download](https://drive.google.com/uc?export=download&id=1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl) | [Visualizar](https://drive.google.com/file/d/1X5RN7ahAE1t_6i0I_qyPBDDsLL-kw_jl/view?usp=sharing) |
 
 ##### 💻 cURL (POST via JSON):
 ```bash
