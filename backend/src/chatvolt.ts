@@ -142,6 +142,28 @@ export async function obterEtapasChatvolt(
   }
 }
 
+// Telefone do contato da conversa; null se não deu para consultar
+export async function obterTelefoneConversaChatvolt(
+  conversationId: string,
+  apiKey: string,
+  timeoutMs?: number
+): Promise<string | null> {
+  if (!conversationId) return null;
+  try {
+    const res = await fetch(`https://api.chatvolt.ai/conversation/${encodeURIComponent(conversationId)}`, {
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${apiKey}` },
+      signal: prazo(timeoutMs)
+    });
+    if (!res.ok) return null;
+    const conversa: any = await res.json();
+    const contatos = Array.isArray(conversa?.participantsContacts) ? conversa.participantsContacts : [];
+    return contatos.map((p: any) => p?.phoneNumber).find(Boolean) || null;
+  } catch {
+    return null;
+  }
+}
+
 // Últimas mensagens da conversa, da mais antiga para a mais nova; null se não deu para ler
 export async function obterMensagensChatvolt(
   conversationId: string,

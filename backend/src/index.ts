@@ -97,7 +97,7 @@ import {
   validarLote
 } from './carrinhoLote.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
-import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, ehConversaChatvolt, moverEtapaChatvolt, definirIaChatvolt, obterEtapasChatvolt, obterMensagensChatvolt } from './chatvolt.js';
+import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, obterTelefoneConversaChatvolt, ehConversaChatvolt, moverEtapaChatvolt, definirIaChatvolt, obterEtapasChatvolt, obterMensagensChatvolt } from './chatvolt.js';
 import {
   canalDaChamada,
   canalDoCarrinho,
@@ -2598,8 +2598,17 @@ const handleChatbotCliente = async (c: any) => {
   let cliente: any = null;
   let encontrados: any[] = [];
 
-  if (telefone) {
-    cliente = await buscarClientePorTelefone(c.env.DB, telefone);
+  // A tool da primeira interação manda {user-phone-number} sem valor ou nada: o
+  // telefone vem do contato da conversa, cujo id o Chatvolt manda no cabeçalho
+  let telefoneConsulta = telefone;
+  const conversaConsulta = conversationId || c.req.header('conversationId') || '';
+  if (!/\d/.test(telefone) && !nome && ehConversaChatvolt(conversaConsulta) && c.env.CHATVOLT_API_KEY) {
+    telefoneConsulta = await obterTelefoneConversaChatvolt(conversaConsulta, c.env.CHATVOLT_API_KEY, LIMITE_LEITURA_CHATVOLT_MS) || '';
+    console.log(`[Cliente] ${conversaConsulta}: telefone pela conversa = ${telefoneConsulta || 'não encontrado'}`);
+  }
+
+  if (telefoneConsulta) {
+    cliente = await buscarClientePorTelefone(c.env.DB, telefoneConsulta);
     if (cliente) encontrados = [cliente];
   } else if (nome) {
     encontrados = await buscarClientePorNome(c.env.DB, nome);
@@ -2607,8 +2616,8 @@ const handleChatbotCliente = async (c: any) => {
   }
 
   const existe = !!cliente;
-  if (existe && conversationId && c.executionCtx) {
-    c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversationId, cliente));
+  if (existe && conversaConsulta && c.executionCtx) {
+    c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversaConsulta, cliente));
   }
 
   return c.json({
