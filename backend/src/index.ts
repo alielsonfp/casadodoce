@@ -97,6 +97,7 @@ import {
   validarLote
 } from './carrinhoLote.js';
 import { CATALOGOS_CANONICOS } from './catalogos.js';
+import { comTelefoneDaConversa } from './telefoneConversa.js';
 import { dispararEnvioChatvolt, salvarVariavelChatvolt, obterVariaveisChatvolt, obterTelefoneConversaChatvolt, ehConversaChatvolt, moverEtapaChatvolt, definirIaChatvolt, obterEtapasChatvolt, obterMensagensChatvolt } from './chatvolt.js';
 import {
   canalDaChamada,
@@ -2960,4 +2961,7 @@ app.get('*', async (c) => {
   return c.text('Not found', 404);
 });
 
-export default app;
+export default {
+  fetch: async (req: Request, env: Env, ctx: ExecutionContext) =>
+    app.fetch(await comTelefoneDaConversa(req, env), env, ctx)
+};
