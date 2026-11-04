@@ -871,6 +871,129 @@ export async function listarCatalogosDB(db: D1Database): Promise<any[]> {
   return results || [];
 }
 
+export async function criarCatalogoDB(
+  db: D1Database,
+  dados: {
+    chave: string;
+    titulo: string;
+    canal: string;
+    nome_arquivo?: string;
+    google_drive_id?: string;
+    link_download?: string;
+    link_visualizacao?: string;
+    r2_object_key?: string;
+    url_publica: string;
+    tamanho_bytes?: number;
+    tamanho_formatado?: string;
+  }
+): Promise<void> {
+  await db.prepare(`
+    INSERT INTO catalogos_pdf (
+      chave, titulo, canal, nome_arquivo, google_drive_id,
+      link_download, link_visualizacao, r2_object_key,
+      url_publica, tamanho_bytes, tamanho_formatado, atualizado_em
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+  `).bind(
+    dados.chave,
+    dados.titulo,
+    dados.canal,
+    dados.nome_arquivo || null,
+    dados.google_drive_id || null,
+    dados.link_download || dados.url_publica,
+    dados.link_visualizacao || dados.url_publica,
+    dados.r2_object_key || null,
+    dados.url_publica,
+    dados.tamanho_bytes || null,
+    dados.tamanho_formatado || null
+  ).run();
+}
+
+export async function editarCatalogoDB(
+  db: D1Database,
+  chave: string,
+  dados: {
+    titulo?: string;
+    canal?: string;
+    nome_arquivo?: string;
+    google_drive_id?: string;
+    link_download?: string;
+    link_visualizacao?: string;
+    r2_object_key?: string;
+    url_publica?: string;
+    tamanho_bytes?: number;
+    tamanho_formatado?: string;
+  }
+): Promise<void> {
+  await db.prepare(`
+    UPDATE catalogos_pdf 
+    SET titulo = COALESCE(?, titulo),
+        canal = COALESCE(?, canal),
+        nome_arquivo = COALESCE(?, nome_arquivo),
+        google_drive_id = COALESCE(?, google_drive_id),
+        link_download = COALESCE(?, link_download),
+        link_visualizacao = COALESCE(?, link_visualizacao),
+        r2_object_key = COALESCE(?, r2_object_key),
+        url_publica = COALESCE(?, url_publica),
+        tamanho_bytes = COALESCE(?, tamanho_bytes),
+        tamanho_formatado = COALESCE(?, tamanho_formatado),
+        atualizado_em = datetime('now', 'localtime')
+    WHERE chave = ?
+  `).bind(
+    dados.titulo ?? null,
+    dados.canal ?? null,
+    dados.nome_arquivo ?? null,
+    dados.google_drive_id ?? null,
+    dados.link_download ?? null,
+    dados.link_visualizacao ?? null,
+    dados.r2_object_key ?? null,
+    dados.url_publica ?? null,
+    dados.tamanho_bytes ?? null,
+    dados.tamanho_formatado ?? null,
+    chave
+  ).run();
+}
+
+export async function atualizarCatalogoArquivoDB(
+  db: D1Database,
+  chave: string,
+  dados: {
+    urlPublica: string;
+    r2ObjectKey: string;
+    tamanhoBytes: number;
+    tamanhoFormatado: string;
+    nomeArquivo: string;
+  }
+): Promise<void> {
+  await db.prepare(`
+    UPDATE catalogos_pdf 
+    SET url_publica = ?,
+        link_download = ?,
+        link_visualizacao = CASE 
+          WHEN link_visualizacao LIKE 'https://drive.google.com/%' THEN link_visualizacao 
+          ELSE ? 
+        END,
+        r2_object_key = ?,
+        nome_arquivo = ?,
+        tamanho_bytes = ?,
+        tamanho_formatado = ?,
+        atualizado_em = datetime('now', 'localtime')
+    WHERE chave = ?
+  `).bind(
+    dados.urlPublica,
+    dados.urlPublica,
+    dados.urlPublica,
+    dados.r2ObjectKey,
+    dados.nomeArquivo,
+    dados.tamanhoBytes,
+    dados.tamanhoFormatado,
+    chave
+  ).run();
+}
+
+export async function removerCatalogoDB(db: D1Database, chave: string): Promise<void> {
+  await db.prepare('DELETE FROM catalogos_pdf WHERE chave = ?').bind(chave).run();
+}
+
 export async function atualizarCatalogoDB(
   db: D1Database,
   chave: string,

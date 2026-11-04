@@ -34,8 +34,8 @@ export const Navbar: React.FC<NavbarProps> = ({
       desc: 'Pesquisa rápida, variação por canais (Cliente/Revenda) e edição inline.'
     },
     catalogos: {
-      title: 'Central de Catálogos PDF (R2)',
-      desc: 'Gerenciamento dos 11 catálogos canônicos com upload direto para o R2.'
+      title: 'Gerenciador de Catálogos (PDF)',
+      desc: 'Adicione, substitua arquivos PDF e gerencie os catálogos dos canais Cliente e Revenda.'
     },
     horarios: {
       title: 'Horários de Atendimento & Feriados',

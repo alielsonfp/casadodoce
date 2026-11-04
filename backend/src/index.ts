@@ -37,6 +37,10 @@ import {
   limparCarrinho,
   listarCarrinhos,
   listarCatalogosDB,
+  criarCatalogoDB,
+  editarCatalogoDB,
+  removerCatalogoDB,
+  atualizarCatalogoArquivoDB,
   listarClientes,
   listarConfiguracoes,
   limparTelefone,
@@ -801,22 +805,189 @@ app.get('/api/admin/catalogos', authMiddleware, async (c) => {
   });
 });
 
-// Upload direto de PDF para o Cloudflare R2
-app.put('/api/admin/catalogos/:chave/upload', authMiddleware, rbacMiddleware(['admin']), async (c) => {
+// Criar novo catálogo
+app.post('/api/admin/catalogos', authMiddleware, rbacMiddleware(['admin', 'operador']), async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  let { chave, titulo, canal, nome_arquivo, link_visualizacao, link_download, url_publica } = body;
+
+  titulo = (titulo || '').trim();
+  if (!titulo) {
+    return c.json({ sucesso: false, erro: 'Título do catálogo é obrigatório.' }, 400);
+  }
+
+  canal = canal === 'Revenda' ? 'Revenda' : 'Cliente';
+
+  // Gerar chave normalizada caso não fornecida
+  chave = (chave || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+  if (!chave) {
+    const slug = titulo.toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    chave = `${slug}_${canal.toLowerCase()}`;
+  }
+
+  // Verificar duplicidade de chave
+  const existente = await obterCatalogoPorChaveDB(c.env.DB, chave);
+  if (existente) {
+    return c.json({ sucesso: false, erro: `Já existe um catálogo cadastrado com a chave "${chave}".` }, 400);
+  }
+
+  let safeFilename = (nome_arquivo || `Catalogo_${titulo.replace(/\s+/g, '_')}.pdf`).trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!safeFilename.toLowerCase().endsWith('.pdf')) {
+    safeFilename += '.pdf';
+  }
+
+  const baseUrl = (c.env.BASE_URL_MIDIA || '').replace(/\/+$/, '');
+  const r2Key = `catalogos/${safeFilename}`;
+  const urlPadrao = baseUrl ? `${baseUrl}/${r2Key}` : `/api/midia/${r2Key}`;
+  const urlFinal = url_publica || link_download || urlPadrao;
+  const linkDownFinal = link_download || urlFinal;
+  const linkVisFinal = link_visualizacao || urlFinal;
+
+  await criarCatalogoDB(c.env.DB, {
+    chave,
+    titulo,
+    canal,
+    nome_arquivo: safeFilename,
+    r2_object_key: r2Key,
+    url_publica: urlFinal,
+    link_download: linkDownFinal,
+    link_visualizacao: linkVisFinal
+  });
+
+  const user = c.get('user');
+  await registrarLogAuditoria(
+    c.env.DB,
+    user?.id || null,
+    'CRIAR_CATALOGO',
+    'catalogos_pdf',
+    chave,
+    `Catálogo "${titulo}" criado para o canal ${canal}`
+  );
+
+  const novoCatalogo = await obterCatalogoPorChaveDB(c.env.DB, chave);
+  return c.json({
+    sucesso: true,
+    mensagem: `Catálogo "${titulo}" criado com sucesso!`,
+    catalogo: novoCatalogo
+  }, 201);
+});
+
+// Editar metadados do catálogo
+app.put('/api/admin/catalogos/:chave', authMiddleware, rbacMiddleware(['admin', 'operador']), async (c) => {
   const chave = c.req.param('chave') || '';
   if (!chave) {
     return c.json({ sucesso: false, erro: 'Chave do catálogo é obrigatória.' }, 400);
   }
-  const catDef = CATALOGOS_CANONICOS[chave];
 
-  if (!catDef) {
-    return c.json({
-      sucesso: false,
-      erro: `Chave de catálogo desconhecida: "${chave}". Chaves válidas: ${Object.keys(CATALOGOS_CANONICOS).join(', ')}`
-    }, 400);
+  const existente = await obterCatalogoPorChaveDB(c.env.DB, chave);
+  if (!existente) {
+    return c.json({ sucesso: false, erro: 'Catálogo não encontrado.' }, 404);
   }
 
-  const r2Key = `catalogos/${catDef.nome_arquivo}`;
+  const body = await c.req.json().catch(() => ({}));
+  const { titulo, canal, nome_arquivo, link_visualizacao, link_download, url_publica } = body;
+
+  let safeFilename = nome_arquivo ? nome_arquivo.trim().replace(/[^a-zA-Z0-9._-]/g, '_') : undefined;
+  if (safeFilename && !safeFilename.toLowerCase().endsWith('.pdf')) {
+    safeFilename += '.pdf';
+  }
+
+  await editarCatalogoDB(c.env.DB, chave, {
+    titulo: titulo?.trim(),
+    canal: canal === 'Revenda' || canal === 'Cliente' ? canal : undefined,
+    nome_arquivo: safeFilename,
+    link_visualizacao: link_visualizacao?.trim(),
+    link_download: link_download?.trim(),
+    url_publica: url_publica?.trim()
+  });
+
+  const user = c.get('user');
+  await registrarLogAuditoria(
+    c.env.DB,
+    user?.id || null,
+    'EDITAR_CATALOGO',
+    'catalogos_pdf',
+    chave,
+    `Catálogo atualizado`
+  );
+
+  const catalogoAtualizado = await obterCatalogoPorChaveDB(c.env.DB, chave);
+  return c.json({
+    sucesso: true,
+    mensagem: 'Catálogo atualizado com sucesso!',
+    catalogo: catalogoAtualizado
+  });
+});
+
+// Excluir catálogo
+app.delete('/api/admin/catalogos/:chave', authMiddleware, rbacMiddleware(['admin', 'operador']), async (c) => {
+  const chave = c.req.param('chave') || '';
+  if (!chave) {
+    return c.json({ sucesso: false, erro: 'Chave do catálogo é obrigatória.' }, 400);
+  }
+
+  const existente = await obterCatalogoPorChaveDB(c.env.DB, chave);
+  if (!existente) {
+    return c.json({ sucesso: false, erro: 'Catálogo não encontrado.' }, 404);
+  }
+
+  // Deletar do R2 se existir
+  if (existente.r2_object_key && c.env.BUCKET_MIDIA) {
+    try {
+      await c.env.BUCKET_MIDIA.delete(existente.r2_object_key);
+    } catch (err: any) {
+      console.warn(`[R2] Falha ao excluir objeto ${existente.r2_object_key}:`, err?.message);
+    }
+  }
+
+  await removerCatalogoDB(c.env.DB, chave);
+
+  const user = c.get('user');
+  await registrarLogAuditoria(
+    c.env.DB,
+    user?.id || null,
+    'EXCLUIR_CATALOGO',
+    'catalogos_pdf',
+    chave,
+    `Catálogo "${existente.titulo || chave}" excluído`
+  );
+
+  return c.json({
+    sucesso: true,
+    mensagem: `Catálogo "${existente.titulo || chave}" excluído com sucesso.`
+  });
+});
+
+// Upload direto ou substituição de PDF para o Cloudflare R2
+app.put('/api/admin/catalogos/:chave/upload', authMiddleware, rbacMiddleware(['admin', 'operador']), async (c) => {
+  const chave = c.req.param('chave') || '';
+  if (!chave) {
+    return c.json({ sucesso: false, erro: 'Chave do catálogo é obrigatória.' }, 400);
+  }
+
+  const catDb = await obterCatalogoPorChaveDB(c.env.DB, chave);
+  const catCanonico = CATALOGOS_CANONICOS[chave];
+
+  if (!catDb && !catCanonico) {
+    return c.json({
+      sucesso: false,
+      erro: `Catálogo não encontrado para a chave: "${chave}". Crie o catálogo antes de fazer o upload.`
+    }, 404);
+  }
+
+  const titulo = catDb?.titulo || catCanonico?.titulo || chave;
+  const canal = catDb?.canal || catCanonico?.canal || 'Cliente';
+
+  // Obter nome de arquivo informado pelo frontend ou existente
+  const rawFilename = c.req.query('filename') || c.req.header('x-filename') || catDb?.nome_arquivo || catCanonico?.nome_arquivo || `${chave}.pdf`;
+  let safeFilename = decodeURIComponent(rawFilename).trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!safeFilename.toLowerCase().endsWith('.pdf')) {
+    safeFilename += '.pdf';
+  }
+
+  const r2Key = `catalogos/${safeFilename}`;
 
   let buffer: ArrayBuffer;
   try {
@@ -829,18 +1000,20 @@ app.put('/api/admin/catalogos/:chave/upload', authMiddleware, rbacMiddleware(['a
     return c.json({ sucesso: false, erro: 'Nenhum dado binário recebido no corpo da requisição.' }, 400);
   }
 
-  // Gravar no Bucket R2
+  const user = c.get('user');
+
+  // Gravar no Bucket R2 se configurado
   if (c.env.BUCKET_MIDIA) {
     await c.env.BUCKET_MIDIA.put(r2Key, buffer, {
       httpMetadata: {
         contentType: 'application/pdf',
-        contentDisposition: `inline; filename="${catDef.nome_arquivo}"`
+        contentDisposition: `inline; filename="${safeFilename}"`
       },
       customMetadata: {
         chave,
-        titulo: catDef.titulo,
-        canal: catDef.canal,
-        uploadPor: c.get('user').id,
+        titulo,
+        canal,
+        uploadPor: user?.id || 'admin',
         uploadEm: new Date().toISOString()
       }
     });
@@ -849,28 +1022,57 @@ app.put('/api/admin/catalogos/:chave/upload', authMiddleware, rbacMiddleware(['a
   // URL pública canônica (domínio customizado ou rota do worker)
   const baseUrl = (c.env.BASE_URL_MIDIA || '').replace(/\/+$/, '');
   const urlPublica = baseUrl ? `${baseUrl}/${r2Key}` : `/api/midia/${r2Key}`;
+  const tamanhoFormatado = `${(buffer.byteLength / 1024 / 1024).toFixed(2)} MB`;
 
   // Atualizar registro no D1
-  await atualizarCatalogoDB(c.env.DB, chave, urlPublica, r2Key, buffer.byteLength);
+  if (catDb) {
+    await atualizarCatalogoArquivoDB(c.env.DB, chave, {
+      urlPublica,
+      r2ObjectKey: r2Key,
+      tamanhoBytes: buffer.byteLength,
+      tamanhoFormatado,
+      nomeArquivo: safeFilename
+    });
+  } else if (catCanonico) {
+    await c.env.DB.prepare(`
+      INSERT INTO catalogos_pdf (
+        chave, titulo, canal, nome_arquivo, google_drive_id,
+        link_download, link_visualizacao, r2_object_key,
+        url_publica, tamanho_bytes, tamanho_formatado, atualizado_em
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+    `).bind(
+      chave,
+      catCanonico.titulo,
+      catCanonico.canal,
+      safeFilename,
+      catCanonico.google_drive_id || null,
+      urlPublica,
+      catCanonico.drive_view_url || urlPublica,
+      r2Key,
+      urlPublica,
+      buffer.byteLength,
+      tamanhoFormatado
+    ).run();
+  }
 
-  const user = c.get('user');
   await registrarLogAuditoria(
     c.env.DB,
-    user.id,
+    user?.id || null,
     'UPLOAD_CATALOGO_R2',
     'catalogos_pdf',
     chave,
-    `Upload de ${catDef.nome_arquivo} (${(buffer.byteLength / 1024 / 1024).toFixed(2)} MB)`
+    `Upload de ${safeFilename} (${tamanhoFormatado})`
   );
 
   return c.json({
     sucesso: true,
-    mensagem: `Catálogo "${catDef.titulo}" atualizado com sucesso no R2!`,
+    mensagem: `Arquivo do catálogo "${titulo}" atualizado com sucesso!`,
     chave,
-    nome_arquivo: catDef.nome_arquivo,
+    nome_arquivo: safeFilename,
     r2_object_key: r2Key,
     url_publica: urlPublica,
-    tamanho_bytes: buffer.byteLength
+    tamanho_bytes: buffer.byteLength,
+    tamanho_formatado: tamanhoFormatado
   });
 });
 

@@ -88,9 +88,14 @@ export interface CatalogPDF {
   chave: string;
   titulo: string;
   canal: 'Cliente' | 'Revenda';
-  r2_object_key: string;
+  nome_arquivo?: string;
+  google_drive_id?: string;
+  link_download?: string;
+  link_visualizacao?: string;
+  r2_object_key?: string;
   url_publica: string;
   tamanho_bytes?: number;
+  tamanho_formatado?: string;
   atualizado_em?: string;
 }
 

@@ -230,22 +230,73 @@ export const api = {
     return data.catalogos;
   },
 
-  async uploadCatalog(chave: string, file: File): Promise<{ url_publica: string; tamanho_bytes: number }> {
+  async createCatalog(dados: {
+    chave?: string;
+    titulo: string;
+    canal: 'Cliente' | 'Revenda';
+    nome_arquivo?: string;
+    link_visualizacao?: string;
+    link_download?: string;
+    url_publica?: string;
+  }): Promise<{ sucesso: boolean; mensagem: string; catalogo: CatalogPDF }> {
+    return await request<{ sucesso: boolean; mensagem: string; catalogo: CatalogPDF }>('/api/admin/catalogos', {
+      method: 'POST',
+      body: JSON.stringify(dados)
+    });
+  },
+
+  async updateCatalog(
+    chave: string,
+    dados: Partial<CatalogPDF>
+  ): Promise<{ sucesso: boolean; mensagem: string; catalogo: CatalogPDF }> {
+    return await request<{ sucesso: boolean; mensagem: string; catalogo: CatalogPDF }>(
+      `/api/admin/catalogos/${encodeURIComponent(chave)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(dados)
+      }
+    );
+  },
+
+  async deleteCatalog(chave: string): Promise<{ sucesso: boolean; mensagem: string }> {
+    return await request<{ sucesso: boolean; mensagem: string }>(
+      `/api/admin/catalogos/${encodeURIComponent(chave)}`,
+      {
+        method: 'DELETE'
+      }
+    );
+  },
+
+  async uploadCatalog(
+    chave: string,
+    file: File
+  ): Promise<{
+    sucesso: boolean;
+    mensagem: string;
+    url_publica: string;
+    tamanho_bytes: number;
+    tamanho_formatado?: string;
+    nome_arquivo?: string;
+  }> {
     const buffer = await file.arrayBuffer();
     const token = getToken();
 
     const headers: HeadersInit = {
-      'Content-Type': 'application/pdf'
+      'Content-Type': 'application/pdf',
+      'x-filename': encodeURIComponent(file.name)
     };
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    const response = await fetch(`${BASE_URL}/api/admin/catalogos/${encodeURIComponent(chave)}/upload`, {
-      method: 'PUT',
-      headers,
-      body: buffer
-    });
+    const response = await fetch(
+      `${BASE_URL}/api/admin/catalogos/${encodeURIComponent(chave)}/upload?filename=${encodeURIComponent(file.name)}`,
+      {
+        method: 'PUT',
+        headers,
+        body: buffer
+      }
+    );
 
     const resJson = await response.json().catch(() => ({}));
     if (!response.ok) {
