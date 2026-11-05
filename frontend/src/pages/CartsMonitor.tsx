@@ -35,11 +35,12 @@ export const CartsMonitor: React.FC = () => {
   const [carrinhoSelecionado, setCarrinhoSelecionado] = useState<Cart | null>(null);
   const [modalFecharAberto, setModalFecharAberto] = useState(false);
 
-  // Queries
-  const { data, isLoading, isFetching } = useQuery({
+  // Queries com polling otimizado para o plano Free D1
+  const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['carrinhos', statusFiltro],
     queryFn: () => api.getCarts(statusFiltro),
-    refetchInterval: 15000
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false
   });
 
   const deleteCartMutation = useMutation({
@@ -132,6 +133,17 @@ export const CartsMonitor: React.FC = () => {
             <option value="convertido">Convertidos em Pedido</option>
             <option value="aguardando_cadastro">Aguardando Cadastro</option>
           </select>
+
+          {/* Botão Sincronizar */}
+          <button
+            type="button"
+            onClick={() => refetch()}
+            disabled={isFetching}
+            className="p-2 rounded-xl bg-slate-950 border border-slate-700/80 text-slate-300 hover:text-white hover:border-amber-400 transition-colors"
+            title="Sincronizar carrinhos"
+          >
+            <RefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin text-amber-300' : ''}`} />
+          </button>
         </div>
       </div>
 

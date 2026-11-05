@@ -13,13 +13,20 @@ const VALIDADE_CACHE_S = 86400;
 const temDigito = (valor: unknown) => /\d/.test(String(valor ?? ''));
 
 async function telefoneDaConversa(env: Env, conversationId: string): Promise<string | null> {
-  const doCarrinho = (await obterCarrinho(env.DB, conversationId).catch(() => null))?.telefone;
-  if (temDigito(doCarrinho)) return String(doCarrinho);
-
   const chaveCache = `telefone_conversa:${conversationId}`;
+  
+  // 1. Tenta do KV primeiro (economiza leitura no D1 a cada mensagem do bot)
   const guardado = await env.KV_CACHE?.get(chaveCache).catch(() => null);
   if (temDigito(guardado)) return guardado as string;
 
+  // 2. Se não estiver no KV, busca no carrinho (D1) e salva no KV
+  const doCarrinho = (await obterCarrinho(env.DB, conversationId).catch(() => null))?.telefone;
+  if (temDigito(doCarrinho)) {
+    await env.KV_CACHE?.put(chaveCache, String(doCarrinho), { expirationTtl: VALIDADE_CACHE_S }).catch(() => {});
+    return String(doCarrinho);
+  }
+
+  // 3. Fallback: Chatvolt API
   if (!env.CHATVOLT_API_KEY) return null;
   const doChatvolt = await obterTelefoneConversaChatvolt(conversationId, env.CHATVOLT_API_KEY, LIMITE_CHATVOLT_MS);
   console.log(`[Telefone] ${conversationId}: telefone pela conversa = ${doChatvolt || 'não encontrado'}`);

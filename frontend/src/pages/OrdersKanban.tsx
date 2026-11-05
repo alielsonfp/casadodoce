@@ -11,11 +11,13 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Download,
   Filter,
   Layers,
   MapPin,
   Phone,
   Printer,
+  RefreshCw,
   Search,
   Store,
   Table as TableIcon,
@@ -34,12 +36,13 @@ export const OrdersKanban: React.FC = () => {
   const [tipoFiltro, setTipoFiltro] = useState('todos');
   const [busca, setBusca] = useState('');
   const [viewMode, setViewMode] = useState<'kanban' | 'tabela'>('kanban');
+  const [baixandoCsv, setBaixandoCsv] = useState(false);
 
   // Estado para impressão de comanda
   const [pedidoParaImprimir, setPedidoParaImprimir] = useState<Order | null>(null);
 
-  // Consulta de pedidos com polling a cada 15 segundos
-  const { data, isLoading, isFetching } = useQuery({
+  // Consulta de pedidos com polling otimizado para o plano Free D1
+  const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['pedidos', dataFiltro, lojaFiltro, tipoFiltro, busca],
     queryFn: () => api.getOrders({
       data: dataFiltro || undefined,
@@ -47,8 +50,25 @@ export const OrdersKanban: React.FC = () => {
       tipo: tipoFiltro,
       termo: busca || undefined
     }),
-    refetchInterval: 15000
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false
   });
+
+  const handleBaixarCsv = async () => {
+    setBaixandoCsv(true);
+    try {
+      await api.downloadOrdersCsv({
+        data: dataFiltro || undefined,
+        loja: lojaFiltro,
+        tipo: tipoFiltro,
+        termo: busca || undefined
+      });
+    } catch (err: any) {
+      alert(err.message || 'Erro ao exportar pedidos para CSV.');
+    } finally {
+      setBaixandoCsv(false);
+    }
+  };
 
   // Mutação para troca rápida de status
   const updateStatusMutation = useMutation({
@@ -200,30 +220,56 @@ export const OrdersKanban: React.FC = () => {
           </div>
         </div>
 
-        {/* Alternador Kanban / Tabela */}
-        <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+        {/* Ações e Alternador Kanban / Tabela */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Botão Exportar CSV */}
           <button
-            onClick={() => setViewMode('kanban')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              viewMode === 'kanban'
-                ? 'bg-slate-800 text-dourado-light shadow-sm'
-                : 'text-slate-400 hover:text-white'
-            }`}
+            type="button"
+            onClick={handleBaixarCsv}
+            disabled={baixandoCsv}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700/80 text-xs text-slate-200 hover:text-white hover:border-dourado transition-colors disabled:opacity-50"
+            title="Exportar pedidos para CSV/Excel"
           >
-            <Layers className="w-3.5 h-3.5" />
-            <span>Kanban</span>
+            <Download className="w-3.5 h-3.5 text-dourado" />
+            <span>{baixandoCsv ? 'Exportando...' : 'Exportar CSV'}</span>
           </button>
+
+          {/* Botão Sincronizar */}
           <button
-            onClick={() => setViewMode('tabela')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              viewMode === 'tabela'
-                ? 'bg-slate-800 text-dourado-light shadow-sm'
-                : 'text-slate-400 hover:text-white'
-            }`}
+            type="button"
+            onClick={() => refetch()}
+            disabled={isFetching}
+            className="p-1.5 rounded-xl bg-slate-950 border border-slate-700/80 text-slate-300 hover:text-white hover:border-dourado transition-colors"
+            title="Sincronizar pedidos"
           >
-            <TableIcon className="w-3.5 h-3.5" />
-            <span>Tabela</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin text-dourado' : ''}`} />
           </button>
+
+          {/* Alternador Kanban / Tabela */}
+          <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+            <button
+              onClick={() => setViewMode('kanban')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                viewMode === 'kanban'
+                  ? 'bg-slate-800 text-dourado-light shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Kanban</span>
+            </button>
+            <button
+              onClick={() => setViewMode('tabela')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                viewMode === 'tabela'
+                  ? 'bg-slate-800 text-dourado-light shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <TableIcon className="w-3.5 h-3.5" />
+              <span>Tabela</span>
+            </button>
+          </div>
         </div>
       </div>
 

@@ -451,6 +451,9 @@ export async function atualizarProduto(
     nome?: string;
     classe?: string;
     recheio?: string;
+    massa?: string;
+    cobertura?: string;
+    unidade?: string;
     preco?: string;
     preco_numerico?: number;
     ativo?: number;
@@ -474,6 +477,18 @@ export async function atualizarProduto(
   if (dados.recheio !== undefined) {
     sets.push('recheio = ?', 'recheio_normalizado = ?');
     params.push(dados.recheio.trim(), normalizeText(dados.recheio));
+  }
+  if (dados.massa !== undefined) {
+    sets.push('massa = ?');
+    params.push(dados.massa.trim());
+  }
+  if (dados.cobertura !== undefined) {
+    sets.push('cobertura = ?');
+    params.push(dados.cobertura.trim());
+  }
+  if (dados.unidade !== undefined) {
+    sets.push('unidade = ?');
+    params.push(dados.unidade.trim());
   }
   if (dados.preco !== undefined) {
     sets.push('preco = ?');
@@ -510,6 +525,10 @@ export async function atualizarProduto(
     .run();
 
   return await buscarProdutoPorId(db, id);
+}
+
+export async function removerProduto(db: D1Database, id: number): Promise<void> {
+  await db.prepare('DELETE FROM produtos WHERE id = ?').bind(id).run();
 }
 
 export const TIPOS_PERSONALIZADOS = [
@@ -742,8 +761,10 @@ export async function listarPedidos(
   }
 
   if (filtros.data) {
-    whereClauses.push('(DATE(data_hora) = ? OR DATE(data_encomenda) = ?)');
-    params.push(filtros.data, filtros.data);
+    const inicioDia = `${filtros.data} 00:00:00`;
+    const fimDia = `${filtros.data} 23:59:59`;
+    whereClauses.push('((data_hora BETWEEN ? AND ?) OR (data_encomenda BETWEEN ? AND ?))');
+    params.push(inicioDia, fimDia, inicioDia, fimDia);
   }
 
   if (filtros.loja && filtros.loja !== 'todas') {
@@ -835,11 +856,15 @@ export async function excluirPedido(db: D1Database, id: string): Promise<boolean
 }
 
 // 5. CONFIGURAÇÕES & HORÁRIOS
+let cacheConfiguracoesMemoria: { data: Record<string, string>; expiraEm: number } | null = null;
+
+export function invalidarCacheConfiguracoes(): void {
+  cacheConfiguracoesMemoria = null;
+}
+
 export async function obterConfiguracao(db: D1Database, chave: string): Promise<string | null> {
-  const res = await db.prepare('SELECT valor FROM configuracoes WHERE chave = ? LIMIT 1')
-    .bind(chave)
-    .first<{ valor: string }>();
-  return res ? res.valor : null;
+  const configs = await listarConfiguracoes(db);
+  return configs[chave] || null;
 }
 
 export async function salvarConfiguracao(
@@ -848,6 +873,7 @@ export async function salvarConfiguracao(
   valor: string,
   descricao?: string
 ): Promise<void> {
+  invalidarCacheConfiguracoes();
   await db.prepare(`
     INSERT INTO configuracoes (chave, valor, descricao) VALUES (?, ?, ?)
     ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, descricao = COALESCE(excluded.descricao, configuracoes.descricao)
@@ -855,6 +881,11 @@ export async function salvarConfiguracao(
 }
 
 export async function listarConfiguracoes(db: D1Database): Promise<Record<string, string>> {
+  const agora = Date.now();
+  if (cacheConfiguracoesMemoria && cacheConfiguracoesMemoria.expiraEm > agora) {
+    return cacheConfiguracoesMemoria.data;
+  }
+
   const { results } = await db.prepare('SELECT chave, valor FROM configuracoes').all<{ chave: string; valor: string }>();
   const map: Record<string, string> = {};
   if (results) {
@@ -862,6 +893,7 @@ export async function listarConfiguracoes(db: D1Database): Promise<Record<string
       map[r.chave] = r.valor;
     }
   }
+  cacheConfiguracoesMemoria = { data: map, expiraEm: agora + 60000 }; // Cache em memória do Worker por 60 segundos
   return map;
 }
 

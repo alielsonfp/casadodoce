@@ -31,6 +31,7 @@ import {
   criarPedido,
   gerarIdPedidoLivre,
   criarProduto,
+  removerProduto,
   criarUsuario,
   excluirCliente,
   reindexarProdutos,
@@ -246,6 +247,66 @@ app.get('/api/admin/pedidos', authMiddleware, async (c) => {
     sucesso: true,
     total: pedidos.length,
     pedidos
+  });
+});
+
+// Exportar Pedidos filtrados para CSV
+app.get('/api/admin/pedidos/exportar-csv', authMiddleware, async (c) => {
+  const status = c.req.query('status') || '';
+  const data = c.req.query('data') || '';
+  const loja = c.req.query('loja') || '';
+  const tipo = c.req.query('tipo') || '';
+  const termo = c.req.query('termo') || '';
+
+  const pedidos = await listarPedidos(c.env.DB, { status, data, loja, tipo, termo });
+
+  const colunas = [
+    'id_pedido',
+    'data_hora',
+    'cliente',
+    'telefone',
+    'status',
+    'total_final',
+    'retirada_ou_entrega',
+    'data_encomenda',
+    'loja',
+    'endereco',
+    'itens_lista',
+    'observacoes'
+  ];
+
+  const celula = (valor: any) => {
+    if (valor === null || valor === undefined) return '';
+    let texto = String(valor);
+    if (typeof valor === 'string' && /^[=+\-@\t\r]/.test(texto)) texto = `'${texto}`;
+    return /[",\r\n]/.test(texto) ? `"${texto.replace(/"/g, '""')}"` : texto;
+  };
+
+  const cabecalhoFormatado = [
+    'ID Pedido',
+    'Data/Hora',
+    'Cliente',
+    'Telefone',
+    'Status',
+    'Total (R$)',
+    'Tipo (Entrega/Retirada)',
+    'Data Encomenda',
+    'Loja',
+    'Endereço',
+    'Itens',
+    'Observações'
+  ];
+
+  const linhas = [cabecalhoFormatado.join(',')];
+  for (const p of pedidos) {
+    linhas.push(colunas.map(col => celula((p as any)[col])).join(','));
+  }
+
+  return new Response('\uFEFF' + linhas.join('\r\n'), {
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="pedidos_${new Date().toISOString().split('T')[0]}.csv"`
+    }
   });
 });
 
@@ -696,8 +757,8 @@ app.get('/api/admin/produtos', authMiddleware, async (c) => {
   });
 });
 
-// Apenas administradores podem atualizar preços e status de produtos
-app.patch('/api/admin/produtos/:id', authMiddleware, rbacMiddleware(['admin']), async (c) => {
+// Atualizar produto (edição rápida de preço/status ou edição completa)
+app.patch('/api/admin/produtos/:id', authMiddleware, rbacMiddleware(['admin', 'operador']), async (c) => {
   const idParam = c.req.param('id') || '';
   const id = parseInt(idParam, 10);
   const body = await c.req.json().catch(() => ({}));
@@ -712,6 +773,16 @@ app.patch('/api/admin/produtos/:id', authMiddleware, rbacMiddleware(['admin']), 
   }
 
   const updates: any = {};
+  if (body.nome !== undefined) updates.nome = body.nome;
+  if (body.classe !== undefined) updates.classe = body.classe;
+  if (body.recheio !== undefined) updates.recheio = body.recheio;
+  if (body.massa !== undefined) updates.massa = body.massa;
+  if (body.cobertura !== undefined) updates.cobertura = body.cobertura;
+  if (body.unidade !== undefined) updates.unidade = body.unidade;
+  if (body.tamanho !== undefined) updates.tamanho = body.tamanho;
+  if (body.catalogo !== undefined) updates.catalogo = body.catalogo;
+  if (body.canal !== undefined) updates.canal = body.canal;
+
   if (body.preco !== undefined) {
     updates.preco = body.preco;
     updates.preco_numerico = parsePreco(body.preco);
@@ -733,7 +804,7 @@ app.patch('/api/admin/produtos/:id', authMiddleware, rbacMiddleware(['admin']), 
   const user = c.get('user');
   await registrarLogAuditoria(
     c.env.DB,
-    user.id,
+    user?.id || null,
     'ATUALIZAR_PRODUTO',
     'produtos',
     String(id),
@@ -747,6 +818,37 @@ app.patch('/api/admin/produtos/:id', authMiddleware, rbacMiddleware(['admin']), 
   });
 });
 
+// Excluir produto
+app.delete('/api/admin/produtos/:id', authMiddleware, rbacMiddleware(['admin', 'operador']), async (c) => {
+  const idParam = c.req.param('id') || '';
+  const id = parseInt(idParam, 10);
+
+  if (isNaN(id)) {
+    return c.json({ sucesso: false, erro: 'ID do produto inválido.' }, 400);
+  }
+
+  const produtoExistente = await buscarProdutoPorId(c.env.DB, id);
+  if (!produtoExistente) {
+    return c.json({ sucesso: false, erro: 'Produto não encontrado.' }, 404);
+  }
+
+  await removerProduto(c.env.DB, id);
+  const user = c.get('user');
+  await registrarLogAuditoria(
+    c.env.DB,
+    user?.id || null,
+    'EXCLUIR_PRODUTO',
+    'produtos',
+    String(id),
+    `Produto "${produtoExistente.nome}" excluído via painel`
+  );
+
+  return c.json({
+    sucesso: true,
+    mensagem: `Produto "${produtoExistente.nome}" excluído com sucesso.`
+  });
+});
+
 // Reindexação manual e protegida de produtos existentes com normalização Unicode/NFD
 app.post('/api/admin/produtos/reindexar', authMiddleware, rbacMiddleware(['admin']), async (c) => {
   try {
@@ -754,7 +856,7 @@ app.post('/api/admin/produtos/reindexar', authMiddleware, rbacMiddleware(['admin
     const user = c.get('user');
     await registrarLogAuditoria(
       c.env.DB,
-      user.id,
+      user?.id || null,
       'REINDEXAR_PRODUTOS',
       'produtos',
       null,
@@ -771,7 +873,7 @@ app.post('/api/admin/produtos/reindexar', authMiddleware, rbacMiddleware(['admin
 });
 
 // Criar novo produto com preenchimento automático das colunas normalizadas
-app.post('/api/admin/produtos', authMiddleware, rbacMiddleware(['admin']), async (c) => {
+app.post('/api/admin/produtos', authMiddleware, rbacMiddleware(['admin', 'operador']), async (c) => {
   const body = await c.req.json().catch(() => ({}));
   if (!body.nome || !body.preco) {
     return c.json({ sucesso: false, erro: 'Nome e preço são obrigatórios para cadastrar um produto.' }, 400);
@@ -1427,10 +1529,20 @@ app.delete('/api/admin/clientes/:id', authMiddleware, rbacMiddleware(['admin']),
 });
 
 // =========================================================================
-// 10. MÉTRICAS E DASHBOARD STATS
+// 10. MÉTRICAS E DASHBOARD STATS (COM CACHE EM MEMÓRIA & RANGE QUERY)
 // =========================================================================
+let cacheStatsMemoria: { data: any; expiraEm: number } | null = null;
+
 app.get('/api/admin/dashboard/stats', authMiddleware, async (c) => {
+  const agora = Date.now();
+  // Se já calculou há menos de 25 segundos, devolve da RAM do Worker (0 leituras no D1)
+  if (cacheStatsMemoria && cacheStatsMemoria.expiraEm > agora) {
+    return c.json(cacheStatsMemoria.data);
+  }
+
   const hoje = obterDataSaoPaulo().toISOString().split('T')[0];
+  const inicioHoje = `${hoje} 00:00:00`;
+  const fimHoje = `${hoje} 23:59:59`;
 
   // Contagem de pedidos por status
   const { results: statusCounts } = await c.env.DB.prepare(`
@@ -1439,12 +1551,12 @@ app.get('/api/admin/dashboard/stats', authMiddleware, async (c) => {
     GROUP BY status
   `).all<{ status: string; count: number; total_valor: number }>();
 
-  // Pedidos hoje
+  // Pedidos hoje (usando range BETWEEN para aproveitar o índice B-tree sem full scan)
   const { results: hojeStats } = await c.env.DB.prepare(`
     SELECT COUNT(*) as count_hoje, COALESCE(SUM(total_final), 0) as total_hoje
     FROM pedidos
-    WHERE DATE(data_hora) = ?
-  `).bind(hoje).all<{ count_hoje: number; total_hoje: number }>();
+    WHERE data_hora BETWEEN ? AND ?
+  `).bind(inicioHoje, fimHoje).all<{ count_hoje: number; total_hoje: number }>();
 
   // Carrinhos abertos e abandonados
   const { results: cartCounts } = await c.env.DB.prepare(`
@@ -1453,14 +1565,14 @@ app.get('/api/admin/dashboard/stats', authMiddleware, async (c) => {
     GROUP BY status
   `).all<{ status: string; count: number; total_parcial: number }>();
 
-  // Status de atendimento atual
+  // Status de atendimento atual (usando cache em memória de configurações)
   const configs = await listarConfiguracoes(c.env.DB);
   const statusLoja = calcularStatusAtendimento(
     configs['horarios_semana'] ? JSON.parse(configs['horarios_semana']) : undefined,
     configs['feriados'] ? JSON.parse(configs['feriados']) : undefined
   );
 
-  return c.json({
+  const payload = {
     sucesso: true,
     pedidos_por_status: statusCounts || [],
     hoje: {
@@ -1469,7 +1581,10 @@ app.get('/api/admin/dashboard/stats', authMiddleware, async (c) => {
     },
     carrinhos: cartCounts || [],
     status_loja: statusLoja
-  });
+  };
+
+  cacheStatsMemoria = { data: payload, expiraEm: agora + 25000 }; // 25s de TTL
+  return c.json(payload);
 });
 
 // =========================================================================

@@ -30,12 +30,13 @@ const MainLayout: React.FC = () => {
   const [isOpenMobile, setIsOpenMobile] = useState(false);
   const [newOrderModalOpen, setNewOrderModalOpen] = useState(false);
 
-  // Monitoramento global de estatísticas e horário da loja
+  // Monitoramento global de estatísticas e horário da loja (otimizado para o plano Free D1)
   const { data: statsData, isFetching, refetch: refetchStats } = useQuery({
     queryKey: ['dashboard_stats'],
     queryFn: () => api.getDashboardStats(),
     enabled: isAuthenticated,
-    refetchInterval: 20000
+    refetchInterval: 60000,
+    refetchIntervalInBackground: false
   });
 
   if (isLoading) {

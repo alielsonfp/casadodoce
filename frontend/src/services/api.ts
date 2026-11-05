@@ -138,6 +138,38 @@ export const api = {
     });
   },
 
+  async downloadOrdersCsv(params?: { status?: string; data?: string; loja?: string; tipo?: string; termo?: string }): Promise<void> {
+    const query = new URLSearchParams();
+    if (params) {
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== '' && v !== 'todos' && v !== 'todas') query.append(k, String(v));
+      });
+    }
+    const qStr = query.toString() ? `?${query.toString()}` : '';
+    const token = getToken();
+    const response = await fetch(`${BASE_URL}/api/admin/pedidos/exportar-csv${qStr}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+
+    if (response.status === 401) {
+      removeToken();
+      window.dispatchEvent(new Event('auth:unauthorized'));
+    }
+    if (!response.ok) {
+      throw new Error(`Falha ao baixar CSV de pedidos (HTTP ${response.status}).`);
+    }
+
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `pedidos_${new Date().toISOString().split('T')[0]}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
+
   // 4. Carrinhos
   async getCarts(status = 'todos'): Promise<{ total: number; carrinhos: Cart[] }> {
     return await request<{ total: number; carrinhos: Cart[] }>(`/api/admin/carrinhos?status=${encodeURIComponent(status)}`);
@@ -179,17 +211,26 @@ export const api = {
     return await request<{ total: number; limite: number; offset: number; produtos: Product[] }>(`/api/admin/produtos${qStr}`);
   },
 
-  async updateProduct(id: number, updates: {
-    preco?: string;
-    preco_numerico?: number;
-    ativo?: number;
-    sob_consulta?: number;
-  }): Promise<Product> {
+  async createProduct(produto: Partial<Product>): Promise<Product> {
+    const data = await request<{ sucesso: boolean; produto: Product }>('/api/admin/produtos', {
+      method: 'POST',
+      body: JSON.stringify(produto)
+    });
+    return data.produto;
+  },
+
+  async updateProduct(id: number, updates: Partial<Product>): Promise<Product> {
     const data = await request<{ sucesso: boolean; produto: Product }>(`/api/admin/produtos/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(updates)
     });
     return data.produto;
+  },
+
+  async deleteProduct(id: number): Promise<void> {
+    await request(`/api/admin/produtos/${id}`, {
+      method: 'DELETE'
+    });
   },
 
   async reindexProducts(): Promise<{ sucesso: boolean; total: number; atualizados: number; mensagem?: string }> {
