@@ -111,7 +111,26 @@ const SYNONYM_MAP: Record<string, string> = {
   'croissants': 'crossant',
   'croisant': 'crossant',
   'croassant': 'crossant',
-  'crossants': 'crossant'
+  'crossants': 'crossant',
+  // diminutivo de salgado é o mini do catálogo ("empadinha de palmito" = MINI EMPADAS (Palmito))
+  'empadinha': 'mini empada',
+  'empadinhas': 'mini empada',
+  'pastelzinho': 'mini pastel',
+  'pastelzinhos': 'mini pastel',
+  'pasteizinhos': 'mini pastel',
+  'quichinha': 'mini quiche',
+  'quichinhas': 'mini quiche',
+  'quichezinha': 'mini quiche',
+  'quichezinhas': 'mini quiche',
+  'quichezinho': 'mini quiche',
+  'quichezinhos': 'mini quiche',
+  'pizzinha': 'mini pizza',
+  'pizzinhas': 'mini pizza',
+  'sanduichinho': 'mini sanduiche',
+  'sanduichinhos': 'mini sanduiche',
+  // no catálogo é "FOLHADOS"
+  'folheado': 'folhado',
+  'folheados': 'folhado'
 };
 
 // Nomes comerciais que no catálogo são outro produto: "bolo para corte" é a

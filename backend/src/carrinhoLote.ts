@@ -595,6 +595,15 @@ export async function resolverProduto(
   const nomes = unicos(faixa.map(p => p.nome_normalizado || normalizeText(p.nome)));
   const membros = await listarProdutosPorNomes(db, canal, nomes);
   if (!membros.length) return naoEncontrado(nome);
+  // Uma palavra só que acha um único produto de nome maior ("coxinha" -> COXINHA DE
+  // MORANGO, um doce): pergunta antes de gravar. Sabor entre parênteses e "mini" não
+  // mudam o produto ("barquetes" -> BARQUETES (Frango e picles), "sanduiche" -> MINI
+  // SANDUICHE (Frango)) e seguem direto.
+  const umaPalavra = chaveTermo.split(' ').length === 1;
+  const familia = chaveNome(familiaDoNome(membros[0].nome)).split(' ').filter(t => t !== 'mini').join(' ');
+  if (nomes.length === 1 && umaPalavra && !entrada.variacao && familia !== chaveTermo) {
+    return pendenciaParecidos(nome, membros);
+  }
   return nomes.length === 1
     ? escolherNaFamilia(membros, tamanho, variacao, membros[0].nome, 'nome')
     : escolherNaFamilia(membros, tamanho, variacao, nome.toUpperCase(), 'nomes_parecidos');
@@ -709,17 +718,30 @@ async function resolverPeloNucleo(
   }
 
   const parecidos = await sugerirParecidos(db, canal, `${nome} ${variacao}`);
-  const base = naoEncontrado(nome) as { ok: false; pendencia: PendenciaItem };
-  if (!parecidos.length) return { ok: false, pendencia: { ...base.pendencia, termos_buscados: termos } };
-  const rotulos = new Map(parecidos.map(p => [p.id, `${p.nome}${p.tamanho ? ` (${p.tamanho})` : ''}`]));
+  if (!parecidos.length) {
+    const base = naoEncontrado(nome) as { ok: false; pendencia: PendenciaItem };
+    return { ok: false, pendencia: { ...base.pendencia, termos_buscados: termos } };
+  }
+  return pendenciaParecidos(nome, parecidos, termos);
+}
+
+// "Não encontramos X. Seria A ou B?": nada entra sem o cliente escolher
+function pendenciaParecidos(nome: string, parecidos: Produto[], termos?: string[]): Resolucao {
+  const base = (p: Produto) => `${p.nome}${p.tamanho ? ` (${p.tamanho})` : ''}`;
+  // cadastros com o mesmo nome (preços diferentes) ganham o preço para o cliente escolher
+  const repetido = (p: Produto) => parecidos.filter(o => base(o) === base(p)).length > 1;
+  const rotulos = new Map(parecidos.map(p => [p.id, repetido(p) ? `${base(p)} - ${p.preco}` : base(p)]));
+  const opcoes = unicos(parecidos.map(p => rotulos.get(p.id)!));
   return {
     ok: false,
     pendencia: {
-      ...base.pendencia,
-      termos_buscados: termos,
-      opcoes: parecidos.map(p => rotulos.get(p.id)!),
+      item: nome,
+      campo: 'produto',
+      codigo: 'PRODUTO_NAO_ENCONTRADO',
+      ...(termos ? { termos_buscados: termos } : {}),
+      opcoes,
       opcoes_detalhe: opcoesDetalhe(parecidos, rotulos),
-      mensagem: `Não encontramos "${nome}" no catálogo. Seria ${listaOu(parecidos.map(p => rotulos.get(p.id)!))}?`,
+      mensagem: `Não encontramos "${nome}" no catálogo. Seria ${listaOu(opcoes)}?`,
       mensagem_agente: 'Produtos parecidos: confirme com o cliente antes de adicionar e reenvie com o produto_id escolhido.'
     }
   };
@@ -1090,7 +1112,8 @@ export async function resolverItem(
   }
 
   let resolucao = await resolverProduto(db, canal, { nome: nomeBusca, produto_id: produtoId, tamanho, variacao: variacaoBusca }, ctx);
-  if (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' && !produtoId && nomeBusca) {
+  // não encontrado sem sugestão: tenta o núcleo do nome (com sugestão, ela já é a pergunta)
+  if (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' && !resolucao.pendencia.opcoes?.length && !produtoId && nomeBusca) {
     resolucao = await resolverPeloNucleo(db, canal, nomeBusca, tamanho, variacaoBusca, ctx);
   }
   // a variação levou a produto(s) de outra categoria ("salgadinho" + "coxinha" = só

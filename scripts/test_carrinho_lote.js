@@ -268,7 +268,8 @@ teste('13. validar-lote não grava nada', async () => {
 teste('14. Sob consulta/personalizado não bloqueia; "torta decorada" sem tamanho pede a opção', async () => {
   const amb = await validar(novaConversa(), [{ nome: 'torta decorada', quantidade: 1 }]);
   assert.equal(pendencia(amb).codigo, 'VARIACAO_OBRIGATORIA');
-  assert.deepEqual([...pendencia(amb).opcoes].sort(), ['TORTA DECORADA G', 'TORTA DECORADA M', 'TORTA DECORADA P']);
+  // a de Natal (catálogo de Natal 2026) também é torta decorada
+  assert.deepEqual([...pendencia(amb).opcoes].sort(), ['TORTA DECORADA DE NATAL', 'TORTA DECORADA G', 'TORTA DECORADA M', 'TORTA DECORADA P']);
   const conv = novaConversa();
   const r = await adicionar(conv, [{ nome: 'torta decorada', tamanho: 'P', quantidade: 1, observacao: 'tema futebol' }, { nome: 'brigadeiro', tamanho: 'P', quantidade: 10 }]);
   assert.equal(r.sucesso, true, JSON.stringify(r));
@@ -518,7 +519,8 @@ teste('Linha oferecida em "doces" ("Doces Simples") pergunta quais itens dela, n
 teste('"Todos G" com produto sem tamanho: entra sem tamanho, sem pedir nada ao cliente', async () => {
   const r = await validar(novaConversa(), [
     { nome: 'brigadeiro', tamanho: 'G', quantidade: 100 },
-    { nome: 'ninho', tamanho: 'G', quantidade: 100 }
+    // só "ninho" agora pergunta antes ("Seria NINHO COM MORANGO?"): uma palavra que acha um nome maior
+    { nome: 'ninho com morango', tamanho: 'G', quantidade: 100 }
   ]);
   assert.equal(r.sucesso, true, JSON.stringify(r));
   assert.deepEqual(r.itens.map(i => [i.nome, i.tamanho || '']), [['BRIGADEIRO', 'G'], ['NINHO COM MORANGO', '']]);
@@ -774,6 +776,47 @@ teste('Horário: período sai do horário e a entrega aparece como aproximada no
   const r2 = await adicionar(conv2, [{ nome: 'beijinho', tamanho: 'P', quantidade: 10 }], { periodo_entrega: undefined, horario_entrega: '10:00' });
   assert.equal(r2.carrinho.periodo_entrega, 'manhã');
   assert.equal(r2.carrinho.horario_aproximado, undefined);
+});
+
+// --- conversa cmw96l14y00koxkpa4lmeh33z (10/11/2026): "empadinha" 3 vezes sem achar ---
+
+teste('Diminutivo de salgado é o mini do catálogo: empadinha, pastelzinho, quichinha, pizzinha; folheado = folhado', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'EMPADINHAS PALMITO', quantidade: 5 },
+    { nome: 'empadinha de frango', quantidade: 10 },
+    { nome: 'empadinha', variacao: 'palmito', quantidade: 5 },
+    { nome: 'mini empadinha de carne', quantidade: 5 },
+    { nome: 'FOLHEADOS DE FRANGO', quantidade: 5 },
+    { nome: 'pastelzinho de carne', quantidade: 5 },
+    { nome: 'quichinha de queijo', quantidade: 5 },
+    { nome: 'pizzinhas', quantidade: 5 },
+    { nome: 'sanduichinho', quantidade: 5 },
+    { nome: 'salgadinho', variacao: 'empadinha de palmito', quantidade: 5 }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r));
+  assert.deepEqual(r.itens.map(i => i.nome), [
+    'MINI EMPADAS (Palmito)', 'MINI EMPADAS (Frango)', 'MINI EMPADAS (Palmito)', 'MINI EMPADAS (Carne)', 'MINI FOLHADOS (Frango)',
+    'MINI PASTÉIS DE FORNO (Carne)', 'MINI QUICHES (Queijo)', 'MINI PIZZA (calabresa)', 'MINI SANDUICHE (Frango)', 'MINI EMPADAS (Palmito)'
+  ]);
+});
+
+teste('Uma palavra que só acha um produto de nome maior pergunta antes ("coxinha" -> coxinha doce); sabor e "mini" seguem direto', async () => {
+  // BISNAGA DE BRIGADEIRO é o único "bisnaga" (como COXINHA DE MORANGO em produção)
+  const p = pendencia(await validar(novaConversa(), [{ nome: 'bisnaga', quantidade: 2 }]));
+  assert.equal(p.codigo, 'PRODUTO_NAO_ENCONTRADO', JSON.stringify(p));
+  assert.ok(p.opcoes.length >= 1 && p.opcoes.every(o => o.startsWith('BISNAGA DE BRIGADEIRO')), JSON.stringify(p.opcoes));
+  assert.equal(new Set(p.opcoes).size, p.opcoes_detalhe.length, 'cada cadastro com rótulo próprio');
+  assert.match(p.mensagem, /^Não encontramos "bisnaga" no catálogo\. Seria BISNAGA DE BRIGADEIRO/);
+  // o nome completo, o sabor entre parênteses e o "mini" não perguntam
+  const ok = await validar(novaConversa(), [
+    { nome: 'barquetes', quantidade: 6 },
+    { nome: 'sanduiche', quantidade: 5 },
+    { nome: 'coxinha de brigadeiro', quantidade: 5 },
+    { nome: 'beijinho', tamanho: 'P', quantidade: 5 },
+    { nome: 'macaron', quantidade: 5 }
+  ]);
+  assert.equal(ok.sucesso, true, JSON.stringify(ok));
+  assert.deepEqual(ok.itens.map(i => i.nome), ['BARQUETES (Frango e picles)', 'MINI SANDUICHE (Frango)', 'COXINHA DE BRIGADEIRO', 'BEIJINHO', 'MACARRONS']);
 });
 
 let ok = 0;

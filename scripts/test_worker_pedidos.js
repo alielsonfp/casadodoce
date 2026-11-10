@@ -24,7 +24,7 @@ const nomes = [
   'normalizarItem', 'itemParaApi', 'interpretarRespostaAgente', 'montarPlano', 'aplicarTrava', 'ajustarAlteracoes',
   'buildAgentQueryPrompt', 'linhaCarrinho', 'textoPergunta', 'MENSAGENS', 'validarLote', 'adicionarLote', 'buscarCarrinho',
   'telefoneDoCorpo', 'dataIso', 'salvarEncomenda', 'corpoLote', 'clienteRecusouOpcoes', 'mesmaPergunta',
-  'ajustarRemocoes', 'removerDoCarrinho'
+  'ajustarRemocoes', 'removerDoCarrinho', 'naoEncontradoDeNovo'
 ];
 const copia = join(mkdtempSync(join(tmpdir(), 'worker-')), 'worker.mjs');
 writeFileSync(copia, `${codigo}\nexport { ${nomes.join(', ')} };\n`);
@@ -264,6 +264,19 @@ teste('Mesma pergunta: igual ignorando maiúsculas, acentos e espaços; diferent
 });
 
 // --- v3.8: telefone do WhatsApp e dados da encomenda ---
+
+teste('"Não encontrado" pela segunda vez seguida encaminha, mesmo com outro sabor (cmw96l14y00koxkpa4lmeh33z)', () => {
+  const nao = (produto) => ({ codigo: 'PRODUTO_NAO_ENCONTRADO', produto, campo: 'produto', opcoes: [], pergunta: '' });
+  const tamanho = { codigo: 'TAMANHO_OBRIGATORIO', produto: 'BEIJINHO', campo: 'tamanho', opcoes: ['P', 'M', 'G'], pergunta: '' };
+  // empadinha de palmito -> de frango: o cliente não sabe o nome do catálogo
+  assert.equal(W.naoEncontradoDeNovo({ perguntas: [nao('EMPADINHA DE PALMITO'), nao('FOLHEADO DE FRANGO')] }, [nao('EMPADINHA DE FRANGO')]), true);
+  // primeira vez, ou a anterior era outra pergunta: ainda pergunta
+  assert.equal(W.naoEncontradoDeNovo(null, [nao('EMPADINHA DE PALMITO')]), false);
+  assert.equal(W.naoEncontradoDeNovo({ perguntas: [tamanho] }, [nao('EMPADINHA DE PALMITO')]), false);
+  // a anterior não encontrada foi resolvida e agora só falta tamanho: segue perguntando
+  assert.equal(W.naoEncontradoDeNovo({ perguntas: [nao('EMPADINHA')] }, [tamanho]), false);
+  assert.match(W.MENSAGENS.encaminharEquipe(), /nossa equipe/);
+});
 
 teste('Telefone da ferramenta: só dígitos, 10 a 15; o resto é ignorado', () => {
   assert.equal(W.telefoneDoCorpo({ telefone: '+55 (48) 98779-0004' }), '5548987790004');

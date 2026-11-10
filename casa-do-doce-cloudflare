@@ -1,5 +1,7 @@
-// Casa do Doce: Worker de pedidos (v3.11, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
+// Casa do Doce: Worker de pedidos (v3.12, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
 // Gerado a partir de src/ do projeto casa-do-doce-worker. Não precisa de nodejs_compat.
+// v3.12 (10/11/2026): "não encontrado" pela segunda vez seguida (mesmo com outro sabor) encaminha para a
+// equipe em vez de perguntar de novo (conversa cmw96l14y00koxkpa4lmeh33z: "empadinha" 3 vezes).
 // v3.11 (27/10/2026): correção de item ("está errado empada frango, o certo é assado frango"): itens_removidos
 // que estão no carrinho saem depois que o item certo entra; com pergunta em aberto, a remoção espera a resposta.
 // v3.10 (23/10/2026): timeout no envio de mensagem não reenvia (a Chatvolt entregou depois de 18s e o cliente
@@ -2054,6 +2056,11 @@ async function abrirPendencia(c, proc, plano, lote, finalizar, pendenciasBrutas)
   if (mesmaPergunta(anterior?.mensagem_enviada, mensagem)) {
     return encaminharEquipe(c, proc, "mesma pergunta pela segunda vez");
   }
+  // "não encontrado" de novo logo depois de outro (mesmo com outro sabor: "empadinha de
+  // palmito" -> "de frango" -> "de palmito"): o cliente não sabe o nome do catálogo
+  if (naoEncontradoDeNovo(anterior, pendencias)) {
+    return encaminharEquipe(c, proc, "produto n\xE3o encontrado pela segunda vez seguida");
+  }
   console.log(
     `[Queue] ${pendencias.length} pend\xEAncia(s) em ${c.conversationId}; ${proc.carrinho ? "itens j\xE1 gravados, falta resolver para fechar" : "nada foi adicionado ao carrinho"}`
   );
@@ -2080,6 +2087,10 @@ function clienteRecusouOpcoes(textos) {
 }
 function mesmaPergunta(a, b) {
   return !!a && !!b && normalizarTexto(a) === normalizarTexto(b);
+}
+function naoEncontradoDeNovo(anterior, pendencias) {
+  const temNaoEncontrado = (lista) => (lista ?? []).some((p) => PRODUTO_NAO_EXISTE.has(p?.codigo));
+  return temNaoEncontrado(anterior?.perguntas) && temNaoEncontrado(pendencias);
 }
 // Sem repetir a lista: avisa o cliente, descarta a pergunta em aberto e, com
 // ETAPA_EQUIPE_ID, move a conversa para a equipe (depois da mensagem, para não cortá-la)
