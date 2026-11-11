@@ -20,7 +20,8 @@ import {
   FileUp,
   FolderOpen,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Link2
 } from 'lucide-react';
 
 function slugify(text: string, canal: string): string {
@@ -33,10 +34,49 @@ function slugify(text: string, canal: string): string {
   return clean ? `${clean}_${canal.toLowerCase()}` : '';
 }
 
+function extractGoogleDriveIdStrict(value?: string | null): string {
+  const raw = (value || '').trim().replace(/^["']+|["']+$/g, '').trim();
+  if (!raw) return '';
+
+  const fileDMatch = raw.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (fileDMatch?.[1]) return fileDMatch[1];
+
+  const queryIdMatch = raw.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (queryIdMatch?.[1]) return queryIdMatch[1];
+
+  return '';
+}
+
+function normalizeDriveIdInput(value: string): { displayValue: string; driveId: string } {
+  const raw = (value || '').trim().replace(/^["']+|["']+$/g, '').trim();
+  if (!raw) return { displayValue: '', driveId: '' };
+
+  const strict = extractGoogleDriveIdStrict(raw);
+  if (strict) {
+    return { displayValue: strict, driveId: strict };
+  }
+
+  if (raw.includes('/') || raw.startsWith('http')) {
+    return { displayValue: raw, driveId: '' };
+  }
+
+  return { displayValue: raw, driveId: raw };
+}
+
+function buildDriveUrls(driveId: string) {
+  return {
+    urlPublica: `https://drive.google.com/uc?export=download&id=${driveId}`,
+    linkVisualizacao: `https://drive.google.com/file/d/${driveId}/view?usp=drivesdk`,
+    linkDownload: `https://drive.google.com/uc?export=download&id=${driveId}`
+  };
+}
+
 export const CatalogsR2: React.FC = () => {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const modalFileInputRef = useRef<HTMLInputElement>(null);
+  const editDriveInputRef = useRef<HTMLInputElement>(null);
+  const newDriveInputRef = useRef<HTMLInputElement>(null);
 
   // Estados principais
   const [selectedChaveForUpload, setSelectedChaveForUpload] = useState<string | null>(null);
@@ -66,6 +106,8 @@ export const CatalogsR2: React.FC = () => {
   const [isChaveCustom, setIsChaveCustom] = useState(false);
   const [newFile, setNewFile] = useState<File | null>(null);
   const [showAdvancedNew, setShowAdvancedNew] = useState(false);
+  const [newDriveId, setNewDriveId] = useState('');
+  const [newUrlPublica, setNewUrlPublica] = useState('');
   const [newLinkVisualizacao, setNewLinkVisualizacao] = useState('');
   const [newLinkDownload, setNewLinkDownload] = useState('');
 
@@ -73,6 +115,7 @@ export const CatalogsR2: React.FC = () => {
   const [editTitle, setEditTitle] = useState('');
   const [editCanal, setEditCanal] = useState<'Cliente' | 'Revenda'>('Cliente');
   const [editFilename, setEditFilename] = useState('');
+  const [editDriveId, setEditDriveId] = useState('');
   const [editLinkVisualizacao, setEditLinkVisualizacao] = useState('');
   const [editLinkDownload, setEditLinkDownload] = useState('');
   const [editUrlPublica, setEditUrlPublica] = useState('');
@@ -120,12 +163,20 @@ export const CatalogsR2: React.FC = () => {
         throw new Error('A chave de identificação é obrigatória.');
       }
 
+      const driveIdFinal =
+        extractGoogleDriveIdStrict(newUrlPublica) ||
+        extractGoogleDriveIdStrict(newLinkDownload) ||
+        extractGoogleDriveIdStrict(newLinkVisualizacao) ||
+        (newDriveId.trim() && !newDriveId.includes('/') ? newDriveId.trim() : '');
+
       // 1. Cria o catálogo
       const res = await api.createCatalog({
         chave: chaveFinal,
         titulo: newTitle.trim(),
         canal: newCanal,
         nome_arquivo: newFile ? newFile.name : undefined,
+        google_drive_id: driveIdFinal || undefined,
+        url_publica: newUrlPublica.trim() || undefined,
         link_visualizacao: newLinkVisualizacao.trim() || undefined,
         link_download: newLinkDownload.trim() || undefined
       });
@@ -163,10 +214,17 @@ export const CatalogsR2: React.FC = () => {
   const editMutation = useMutation({
     mutationFn: async () => {
       if (!catalogToEdit) return;
+      const driveIdFinal =
+        extractGoogleDriveIdStrict(editUrlPublica) ||
+        extractGoogleDriveIdStrict(editLinkVisualizacao) ||
+        extractGoogleDriveIdStrict(editLinkDownload) ||
+        (editDriveId.trim() && !editDriveId.includes('/') ? editDriveId.trim() : '');
+
       return await api.updateCatalog(catalogToEdit.chave, {
         titulo: editTitle.trim(),
         canal: editCanal,
         nome_arquivo: editFilename.trim() || undefined,
+        google_drive_id: driveIdFinal || undefined,
         link_visualizacao: editLinkVisualizacao.trim() || undefined,
         link_download: editLinkDownload.trim() || undefined,
         url_publica: editUrlPublica.trim() || undefined
@@ -219,8 +277,34 @@ export const CatalogsR2: React.FC = () => {
     setIsChaveCustom(false);
     setNewFile(null);
     setShowAdvancedNew(false);
+    setNewDriveId('');
+    setNewUrlPublica('');
     setNewLinkVisualizacao('');
     setNewLinkDownload('');
+  };
+
+  // Atualiza os 3 links do Google Drive automaticamente pelo ID (Novo Catálogo)
+  const handleNewDriveIdChange = (rawValue: string) => {
+    const { displayValue, driveId } = normalizeDriveIdInput(rawValue);
+    setNewDriveId(displayValue);
+    if (driveId) {
+      const urls = buildDriveUrls(driveId);
+      setNewUrlPublica(urls.urlPublica);
+      setNewLinkVisualizacao(urls.linkVisualizacao);
+      setNewLinkDownload(urls.linkDownload);
+    }
+  };
+
+  // Atualiza os 3 links do Google Drive automaticamente pelo ID (Editar Catálogo)
+  const handleEditDriveIdChange = (rawValue: string) => {
+    const { displayValue, driveId } = normalizeDriveIdInput(rawValue);
+    setEditDriveId(displayValue);
+    if (driveId) {
+      const urls = buildDriveUrls(driveId);
+      setEditUrlPublica(urls.urlPublica);
+      setEditLinkVisualizacao(urls.linkVisualizacao);
+      setEditLinkDownload(urls.linkDownload);
+    }
   };
 
   // Abrir modal de edição
@@ -229,6 +313,13 @@ export const CatalogsR2: React.FC = () => {
     setEditTitle(cat.titulo);
     setEditCanal(cat.canal);
     setEditFilename(cat.nome_arquivo || '');
+    const detectedDriveId =
+      extractGoogleDriveIdStrict(cat.url_publica) ||
+      extractGoogleDriveIdStrict(cat.link_visualizacao) ||
+      extractGoogleDriveIdStrict(cat.link_download) ||
+      cat.google_drive_id ||
+      '';
+    setEditDriveId(detectedDriveId);
     setEditLinkVisualizacao(cat.link_visualizacao || '');
     setEditLinkDownload(cat.link_download || '');
     setEditUrlPublica(cat.url_publica || '');
@@ -544,10 +635,41 @@ export const CatalogsR2: React.FC = () => {
 
                     <div className="flex items-center justify-between text-slate-400">
                       <span>Tamanho:</span>
-                      <span className={`font-mono font-bold text-[11px] ${hasFile ? 'text-emerald-400' : 'text-amber-400'}`}>
-                        {formatBytes(cat.tamanho_bytes)}
+                      <span
+                        className={`font-mono font-bold text-[11px] ${
+                          hasFile
+                            ? 'text-emerald-400'
+                            : cat.google_drive_id || cat.url_publica?.includes('drive.google.com')
+                            ? 'text-sky-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {hasFile
+                          ? formatBytes(cat.tamanho_bytes)
+                          : cat.google_drive_id || cat.url_publica?.includes('drive.google.com')
+                          ? 'Google Drive'
+                          : formatBytes(cat.tamanho_bytes)}
                       </span>
                     </div>
+
+                    {(() => {
+                      const driveIdCard =
+                        extractGoogleDriveIdStrict(cat.url_publica) ||
+                        extractGoogleDriveIdStrict(cat.link_visualizacao) ||
+                        extractGoogleDriveIdStrict(cat.link_download) ||
+                        cat.google_drive_id;
+                      return driveIdCard ? (
+                        <div className="flex items-center justify-between text-slate-400">
+                          <span>ID Drive:</span>
+                          <span
+                            className="font-mono text-[10px] text-dourado-light truncate max-w-[170px]"
+                            title={driveIdCard}
+                          >
+                            {driveIdCard}
+                          </span>
+                        </div>
+                      ) : null;
+                    })()}
 
                     {cat.atualizado_em && (
                       <div className="flex items-center justify-between text-slate-500 text-[10px]">
@@ -798,11 +920,68 @@ export const CatalogsR2: React.FC = () => {
                   className="text-xs font-semibold text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition-colors"
                 >
                   {showAdvancedNew ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                  <span>Links Avançados (Google Drive / Externos)</span>
+                  <span>Links do Google Drive / Externos (Opcional)</span>
                 </button>
 
                 {showAdvancedNew && (
                   <div className="mt-3 p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3">
+                    <div className="p-3 rounded-xl bg-slate-900/90 border border-dourado/30 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] font-bold text-dourado-light flex items-center gap-1.5">
+                          <Link2 className="w-3.5 h-3.5" />
+                          <span>ID do Arquivo (Google Drive)</span>
+                        </label>
+                        {newDriveId.trim() &&
+                          !newDriveId.includes('/') &&
+                          extractGoogleDriveIdStrict(newUrlPublica) === newDriveId.trim() &&
+                          extractGoogleDriveIdStrict(newLinkVisualizacao) === newDriveId.trim() &&
+                          extractGoogleDriveIdStrict(newLinkDownload) === newDriveId.trim() && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                              <Check className="w-3 h-3" />
+                              3 links preenchidos
+                            </span>
+                          )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          ref={newDriveInputRef}
+                          type="text"
+                          placeholder="Cole o ID (ex: 1ubv5NMDDE9JsXrWFk52dcGYyzv_NoGFp) ou link do Drive"
+                          value={newDriveId}
+                          onChange={e => handleNewDriveIdChange(e.target.value)}
+                          className="w-full pl-3 pr-8 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-dourado font-mono"
+                        />
+                        {newDriveId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewDriveId('');
+                              newDriveInputRef.current?.focus();
+                            }}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+                            title="Limpar ID"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-400">
+                        Ao colar o ID ou o link do Google Drive, os 3 campos abaixo são preenchidos automaticamente.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                        URL Pública Canônica (Opcional)
+                      </label>
+                      <input
+                        type="url"
+                        placeholder="https://drive.google.com/uc?export=download&id=..."
+                        value={newUrlPublica}
+                        onChange={e => setNewUrlPublica(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-dourado font-mono"
+                      />
+                    </div>
                     <div>
                       <label className="block text-[11px] font-medium text-slate-400 mb-1">
                         Link de Visualização no Navegador (Opcional)
@@ -941,6 +1120,52 @@ export const CatalogsR2: React.FC = () => {
                   onChange={e => setEditFilename(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 font-mono text-xs text-white focus:outline-none focus:border-dourado"
                 />
+              </div>
+
+              {/* Atalho de Troca Rápida por ID do Google Drive */}
+              <div className="p-3.5 rounded-2xl bg-slate-950/90 border border-dourado/30 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-dourado-light flex items-center gap-1.5">
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>ID do Arquivo (Google Drive)</span>
+                  </label>
+                  {editDriveId.trim() &&
+                    !editDriveId.includes('/') &&
+                    extractGoogleDriveIdStrict(editUrlPublica) === editDriveId.trim() &&
+                    extractGoogleDriveIdStrict(editLinkVisualizacao) === editDriveId.trim() &&
+                    extractGoogleDriveIdStrict(editLinkDownload) === editDriveId.trim() && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                        <Check className="w-3 h-3" />
+                        3 links sincronizados
+                      </span>
+                    )}
+                </div>
+                <div className="relative">
+                  <input
+                    ref={editDriveInputRef}
+                    type="text"
+                    placeholder="Cole o novo ID (ex: 1ubv5NMDDE9JsXrWFk52dcGYyzv_NoGFp) ou link do Drive..."
+                    value={editDriveId}
+                    onChange={e => handleEditDriveIdChange(e.target.value)}
+                    className="w-full pl-3.5 pr-9 py-2.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-xs text-white placeholder-slate-500 focus:outline-none focus:border-dourado"
+                  />
+                  {editDriveId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditDriveId('');
+                        editDriveInputRef.current?.focus();
+                      }}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+                      title="Limpar ID para colar outro"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <p className="text-[10px] text-slate-400 leading-relaxed">
+                  Cole apenas o ID do Google Drive (ou o link completo) para atualizar os 3 links abaixo automaticamente.
+                </p>
               </div>
 
               <div>

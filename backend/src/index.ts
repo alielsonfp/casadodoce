@@ -907,10 +907,22 @@ app.get('/api/admin/catalogos', authMiddleware, async (c) => {
   });
 });
 
+function extrairGoogleDriveIdCatalogo(valor?: string): string | undefined {
+  if (!valor || typeof valor !== 'string') return undefined;
+  const raw = valor.trim().replace(/^["']+|["']+$/g, '').trim();
+  if (!raw) return undefined;
+  const matchD = raw.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (matchD?.[1]) return matchD[1];
+  const matchId = raw.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (matchId?.[1]) return matchId[1];
+  if (!raw.includes('/') && !raw.includes('http')) return raw;
+  return undefined;
+}
+
 // Criar novo catálogo
 app.post('/api/admin/catalogos', authMiddleware, rbacMiddleware(['admin', 'operador']), async (c) => {
   const body = await c.req.json().catch(() => ({}));
-  let { chave, titulo, canal, nome_arquivo, link_visualizacao, link_download, url_publica } = body;
+  let { chave, titulo, canal, nome_arquivo, google_drive_id, link_visualizacao, link_download, url_publica } = body;
 
   titulo = (titulo || '').trim();
   if (!titulo) {
@@ -940,18 +952,28 @@ app.post('/api/admin/catalogos', authMiddleware, rbacMiddleware(['admin', 'opera
     safeFilename += '.pdf';
   }
 
+  const driveIdFinal =
+    extrairGoogleDriveIdCatalogo(google_drive_id) ||
+    extrairGoogleDriveIdCatalogo(url_publica) ||
+    extrairGoogleDriveIdCatalogo(link_download) ||
+    extrairGoogleDriveIdCatalogo(link_visualizacao);
+
+  const driveDownloadUrl = driveIdFinal ? `https://drive.google.com/uc?export=download&id=${driveIdFinal}` : '';
+  const driveViewUrl = driveIdFinal ? `https://drive.google.com/file/d/${driveIdFinal}/view?usp=drivesdk` : '';
+
   const baseUrl = (c.env.BASE_URL_MIDIA || '').replace(/\/+$/, '');
   const r2Key = `catalogos/${safeFilename}`;
   const urlPadrao = baseUrl ? `${baseUrl}/${r2Key}` : `/api/midia/${r2Key}`;
-  const urlFinal = url_publica || link_download || urlPadrao;
-  const linkDownFinal = link_download || urlFinal;
-  const linkVisFinal = link_visualizacao || urlFinal;
+  const urlFinal = url_publica || link_download || driveDownloadUrl || urlPadrao;
+  const linkDownFinal = link_download || driveDownloadUrl || urlFinal;
+  const linkVisFinal = link_visualizacao || driveViewUrl || urlFinal;
 
   await criarCatalogoDB(c.env.DB, {
     chave,
     titulo,
     canal,
     nome_arquivo: safeFilename,
+    google_drive_id: driveIdFinal,
     r2_object_key: r2Key,
     url_publica: urlFinal,
     link_download: linkDownFinal,
@@ -989,20 +1011,44 @@ app.put('/api/admin/catalogos/:chave', authMiddleware, rbacMiddleware(['admin', 
   }
 
   const body = await c.req.json().catch(() => ({}));
-  const { titulo, canal, nome_arquivo, link_visualizacao, link_download, url_publica } = body;
+  const { titulo, canal, nome_arquivo, google_drive_id, link_visualizacao, link_download, url_publica } = body;
 
   let safeFilename = nome_arquivo ? nome_arquivo.trim().replace(/[^a-zA-Z0-9._-]/g, '_') : undefined;
   if (safeFilename && !safeFilename.toLowerCase().endsWith('.pdf')) {
     safeFilename += '.pdf';
   }
 
+  const driveIdExplitico = extrairGoogleDriveIdCatalogo(google_drive_id);
+  const driveIdInferido =
+    driveIdExplitico ||
+    extrairGoogleDriveIdCatalogo(url_publica) ||
+    extrairGoogleDriveIdCatalogo(link_download) ||
+    extrairGoogleDriveIdCatalogo(link_visualizacao);
+
+  const linkVisFinal =
+    link_visualizacao?.trim() ||
+    (driveIdExplitico && !url_publica && !link_download
+      ? `https://drive.google.com/file/d/${driveIdExplitico}/view?usp=drivesdk`
+      : undefined);
+  const linkDownFinal =
+    link_download?.trim() ||
+    (driveIdExplitico && !url_publica && !link_visualizacao
+      ? `https://drive.google.com/uc?export=download&id=${driveIdExplitico}`
+      : undefined);
+  const urlPubFinal =
+    url_publica?.trim() ||
+    (driveIdExplitico && !link_download && !link_visualizacao
+      ? `https://drive.google.com/uc?export=download&id=${driveIdExplitico}`
+      : undefined);
+
   await editarCatalogoDB(c.env.DB, chave, {
     titulo: titulo?.trim(),
     canal: canal === 'Revenda' || canal === 'Cliente' ? canal : undefined,
     nome_arquivo: safeFilename,
-    link_visualizacao: link_visualizacao?.trim(),
-    link_download: link_download?.trim(),
-    url_publica: url_publica?.trim()
+    google_drive_id: driveIdInferido,
+    link_visualizacao: linkVisFinal,
+    link_download: linkDownFinal,
+    url_publica: urlPubFinal
   });
 
   const user = c.get('user');

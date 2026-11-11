@@ -276,6 +276,7 @@ export const api = {
     titulo: string;
     canal: 'Cliente' | 'Revenda';
     nome_arquivo?: string;
+    google_drive_id?: string;
     link_visualizacao?: string;
     link_download?: string;
     url_publica?: string;
