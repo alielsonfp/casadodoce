@@ -603,6 +603,10 @@ teste('Siglas do espelho da loja (DSG = doce simples grande, DC = doce) e quiche
     { nome: 'DSG PACOCA', quantidade: 4 },
     { nome: 'DC MORANGO AO LEITE', quantidade: 3 },
     { nome: 'CAJU', tamanho: 'M', quantidade: 10 },
+    { nome: 'DS BEIJINHO', quantidade: 5 },
+    { nome: 'DSP BEIJINHO', quantidade: 5 },
+    { nome: 'DC CEREJA', quantidade: 2 },
+    { nome: 'DCP CEREJA', quantidade: 2 },
     { nome: 'QUICHE LANCHE', variacao: 'Frango', quantidade: 2, unidade: 'unidade' },
     { nome: 'QUICHE', tamanho: 'lanche', variacao: 'Alho poró', quantidade: 2, unidade: 'unidade' },
     { nome: 'EMPADÃO TAMANHO LANCHE', variacao: 'Frango, palmito e requeijão', quantidade: 3, unidade: 'unidade' },
@@ -610,7 +614,8 @@ teste('Siglas do espelho da loja (DSG = doce simples grande, DC = doce) e quiche
   ]);
   assert.equal(r.sucesso, true, JSON.stringify(r.pendencias || r));
   assert.deepEqual(r.itens.map(i => `${i.nome}${i.tamanho ? ` ${i.tamanho}` : ''}`), [
-    'CAJUZINHO G', 'PAÇOCA G', 'MORANGO AO LEITE', 'CAJUZINHO M', 'QUICHES (Frango)', 'QUICHES (Alho poró)',
+    'CAJUZINHO G', 'PAÇOCA G', 'MORANGO AO LEITE M', 'CAJUZINHO M', 'BEIJINHO M', 'BEIJINHO P', 'CEREJA M', 'CEREJA P',
+    'QUICHES (Frango)', 'QUICHES (Alho poró)',
     'EMPADAS (Frango, palmito e requeijão)', 'QUICHE SEM LACTOSE E SEM TRIGO (Frango) - porção'
   ]);
   const p = pendencia(await validar(novaConversa(), [{ nome: 'QUICHE LANCHE', quantidade: 2, unidade: 'unidade' }]));
@@ -618,6 +623,45 @@ teste('Siglas do espelho da loja (DSG = doce simples grande, DC = doce) e quiche
   // sem "lanche" continua a quiche por kg
   const kg = await validar(novaConversa(), [{ nome: 'QUICHE', variacao: 'Frango', quantidade: 1, unidade: 'kg' }]);
   assert.equal(kg.itens[0].nome, 'QUICHE (Frango)');
+});
+
+teste('"X camuflado" procura só na linha dos camuflados; "morango camuflado" é o doce especial de morango', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'cereja camuflado', quantidade: 2 },
+    { nome: 'brigadeiro camuflado', quantidade: 2 },
+    { nome: 'caju camuflado', quantidade: 2 },
+    { nome: 'DCP cereja camuflado', quantidade: 2 },
+    { nome: 'morango camuflado', variacao: 'branco', quantidade: 4 },
+    { nome: 'morangos camuflados preto', quantidade: 4 }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r.pendencias || r));
+  assert.deepEqual(r.itens.map(i => `${i.nome} ${i.tamanho}`), [
+    'CEREJA M', 'BRIGADEIRO CROCANTE M', 'CAJU (CAMUFLADO) M', 'CEREJA P', 'MORANGO BRANCO (DOCE ESPECIAL) M', 'MORANGO AO LEITE M'
+  ]);
+  const uva = pendencia(await validar(novaConversa(), [{ nome: 'uva camuflada', quantidade: 2 }]));
+  assert.deepEqual(uva.opcoes, ['UVA AO LEITE', 'UVA BRANCO']);
+  const morango = pendencia(await validar(novaConversa(), [{ nome: 'morango camuflado', quantidade: 4 }]));
+  assert.deepEqual(morango.opcoes, ['MORANGO AO LEITE', 'MORANGO BRANCO (DOCE ESPECIAL)']);
+  assert.equal(morango.quantidade, 4);
+});
+
+teste('Copinho trufado: sabor com "copinho trufado" no nome fica na linha; "2 de cada" não pega castanha/rosado/uva de outra linha', async () => {
+  const r = await validar(novaConversa(), [
+    { nome: 'COPINHO TRUFADO CEREJA PRETO', quantidade: 10 },
+    { nome: 'copinho trufado castanha', quantidade: 5 },
+    { nome: 'copinhos trufados de uva branco', quantidade: 5 },
+    { nome: 'CASTANHA', variacao: 'Copinho trufado', quantidade: 4 },
+    { nome: 'CAJU', variacao: 'Camuflados', quantidade: 4 }
+  ]);
+  assert.equal(r.sucesso, true, JSON.stringify(r.pendencias || r));
+  assert.deepEqual(r.itens.map(i => `${i.nome} ${i.preco}`), [
+    'CEREJA PRETO R$ 2,50', 'CASTANHA R$ 2,50', 'UVA BRANCO R$ 2,50', 'CASTANHA R$ 2,50', 'CAJU (CAMUFLADO) R$ 2,60'
+  ]);
+  const uva = pendencia(await validar(novaConversa(), [{ nome: 'copinho trufado de uva', quantidade: 4 }]));
+  assert.deepEqual(uva.opcoes, ['UVA BRANCO', 'UVA PRETO']);
+  const todos = await validar(novaConversa(), [{ nome: 'copinho trufado', variacao: 'todos os sabores', quantidade: 2 }]);
+  assert.equal(todos.itens.length, 12);
+  assert.ok(todos.itens.every(i => i.preco === 'R$ 2,50'), JSON.stringify(todos.itens.map(i => `${i.nome} ${i.preco}`)));
 });
 
 teste('Bolo que não existe sugere a torta do mesmo sabor; "mini pastel" acha MINI PASTÉIS; "Frango" não é "Frango com palmito"', async () => {

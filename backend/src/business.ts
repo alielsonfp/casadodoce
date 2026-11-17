@@ -225,13 +225,26 @@ export function periodoDoHorario(horario?: string | null): string {
   return Number(m[1]) < 12 ? 'manhã' : 'tarde';
 }
 
-// Entrega por motoboy: horario_entrega é a preferência para a rota, não garantia
-export function avisoHorarioEntrega(retirada_ou_entrega?: string | null, horario_entrega?: string | null) {
-  const v = (retirada_ou_entrega || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
-  if (v !== 'entrega' || !(horario_entrega || '').trim()) return {};
+export function ehEntrega(retirada_ou_entrega?: string | null): boolean {
+  return (retirada_ou_entrega || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase() === 'entrega';
+}
+
+// Entrega não tem horário exato (pedido da loja, 13/11): só manhã (09:00-12:00) ou
+// tarde (12:00-18:00). Para validar janela, domingo e prazo, o período vale por um
+// horário de referência dentro dele.
+export function horarioDoPeriodo(periodo?: string | null): string {
+  const p = (periodo || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+  return p === 'manha' ? '10:00' : p === 'tarde' ? '15:00' : '';
+}
+
+// Entrega por motoboy: só o período, nunca horário
+export function avisoHorarioEntrega(retirada_ou_entrega?: string | null, horario_entrega?: string | null, periodo_entrega?: string | null) {
+  if (!ehEntrega(retirada_ou_entrega)) return {};
+  const periodo = (periodo_entrega || '').trim() || periodoDoHorario(horario_entrega);
+  if (!periodo && !(horario_entrega || '').trim()) return {};
   return {
     horario_aproximado: true,
-    aviso_horario: `Horário de entrega aproximado (${horario_entrega}): depende da rota do motoboy e pode variar um pouco. Não confirme horário exato ao cliente.`
+    aviso_horario: `Entrega não tem horário exato: diga ao cliente só o período${periodo ? ` (${periodo})` : ' (manhã ou tarde)'}. Nunca confirme nem pergunte horário de entrega.`
   };
 }
 
@@ -276,12 +289,20 @@ export function validarDataHorarioPedido({
   if (periodoBruto && periodo !== 'manha' && periodo !== 'tarde') {
     return invalido('PERIODO_ENTREGA_INVALIDO', 'O período deve ser somente manhã ou tarde.');
   }
-  const horarioValido = /^([01]\d|2[0-3]):[0-5]\d$/.test(horario_entrega || '');
+  // Entrega: só o período conta; o horário (se o cliente disse) só serve para deduzir o período
+  let horario = horario_entrega || '';
+  if (ehEntrega(retirada_ou_entrega)) {
+    if (!periodo) {
+      return invalido('PERIODO_ENTREGA_NECESSARIO', 'Entrega não tem horário exato. Pergunte ao cliente se prefere a entrega de manhã (09:00 às 12:00) ou à tarde (12:00 às 18:00) e envie periodo_entrega "manhã" ou "tarde". Não pergunte horário.');
+    }
+    horario = horarioDoPeriodo(periodo);
+  }
+  const horarioValido = /^([01]\d|2[0-3]):[0-5]\d$/.test(horario);
   if (!periodo || !horarioValido) {
     return invalido('HORARIO_ENTREGA_NECESSARIO', 'Informe o horário no formato HH:mm (o período manhã/tarde é deduzido do horário).');
   }
 
-  const [hh, mm] = (horario_entrega as string).split(':').map(Number);
+  const [hh, mm] = horario.split(':').map(Number);
   const minutosSolicitado = hh * 60 + mm;
   const minutosAgora = agora.getHours() * 60 + agora.getMinutes();
   const ehHoje = dataStr === hojeIso;
@@ -294,7 +315,7 @@ export function validarDataHorarioPedido({
   }
 
   // O horário solicitado precisa estar dentro da janela de retirada/entrega da data escolhida.
-  const janela = validarJanelaHorario(dataStr, horario_entrega as string, retirada_ou_entrega);
+  const janela = validarJanelaHorario(dataStr, horario, retirada_ou_entrega);
   if (!janela.valido) return janela;
 
   if (dataStr < hojeIso || (ehHoje && minutosSolicitado <= minutosAgora)) {
@@ -478,8 +499,9 @@ export const mensagemPedidoFechado = (
   const data = dia ? `${dia}/${mes}/${ano}` : '';
   const quando = pedido.horario_entrega || pedido.periodo_entrega || '';
   const entrega = pedido.retirada_ou_entrega === 'Entrega';
+  const periodoEntrega = pedido.periodo_entrega || periodoDoHorario(pedido.horario_entrega);
   const recebimento = entrega
-    ? `🛵 *Entrega:* ${data}${pedido.horario_entrega ? `, por volta das ${pedido.horario_entrega} (horário aproximado, depende da rota do motoboy)` : quando ? ` (${quando})` : ''}`
+    ? `🛵 *Entrega:* ${data}${periodoEntrega ? `, no período da ${periodoEntrega}` : ''}`
     : `🏪 *Retirada:* ${data}${pedido.horario_entrega ? ` às ${pedido.horario_entrega}` : quando ? ` (${quando})` : ''}${pedido.loja ? ` em ${pedido.loja}` : ''}`;
   return [
     `✅ *Pedido ${pedido.id_pedido} registrado!*`,

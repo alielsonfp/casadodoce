@@ -67,6 +67,9 @@ export interface EntradaItem {
   observacao?: string;
   descricao_personalizacao?: string;
   modo_atualizacao?: string;
+  // uso interno: item de "X de cada" de uma linha, para não cair no sabor de mesmo nome de outra
+  linha_classe?: string;
+  linha_catalogo?: string;
 }
 
 const ORDEM_TAMANHO = ['P', 'M', 'G'];
@@ -88,9 +91,10 @@ export function normalizarCanal(valor: any): Canal | null {
 
 // '' = não informado; null = valor que não é tamanho (ex.: "2kg")
 export function normalizarTamanho(valor: any): string | null {
-  const v = normalizeText(String(valor || ''));
+  const v = normalizeText(String(valor || '')).replace(/^(tamanho|tam|de|do|da)\s+/, '').trim();
   if (!v) return '';
-  if (v === 'p' || v === 'pequeno' || v === 'pequena' || v === 'mini') return 'P';
+  // "tamanho festa" / "festinha" é como a loja chama o P (DSP = doce simples festinha)
+  if (v === 'p' || v === 'pequeno' || v === 'pequena' || v === 'mini' || v === 'festa' || v === 'festinha') return 'P';
   if (v === 'm' || v === 'medio' || v === 'media') return 'M';
   if (v === 'g' || v === 'grande') return 'G';
   return null;
@@ -898,13 +902,17 @@ async function pendenciaClasse(db: D1Database, canal: Canal, nome: string, varia
   };
 }
 
-// Siglas do espelho do sistema da loja, que revendedoras colam no pedido: "DSG CAJU" =
-// doce simples grande (CAJUZINHO G); "DC MORANGO AO LEITE" = doce, sem dizer a linha
+// Siglas do espelho do sistema da loja, que revendedoras colam no pedido (tabela da
+// Graciele, 16/11): DS = doce simples do tamanho da loja (M), DSG = o "tamanhão" da
+// revenda (G), DSP = o festinha (P); DC = camuflado da loja (M), DCP = festinha (P).
+// Camuflado não tem G. DC não diz a linha: "DC MORANGO AO LEITE" é doce especial.
 const SIGLAS_DOCE = new Map<string, { tamanho?: string; linha?: string }>([
+  ['ds', { tamanho: 'M', linha: 'Doces simples' }],
   ['dsp', { tamanho: 'P', linha: 'Doces simples' }],
   ['dsm', { tamanho: 'M', linha: 'Doces simples' }],
   ['dsg', { tamanho: 'G', linha: 'Doces simples' }],
-  ['dc', {}]
+  ['dc', { tamanho: 'M' }],
+  ['dcp', { tamanho: 'P' }]
 ]);
 function expandirSigla(entrada: EntradaItem): EntradaItem {
   const partes = /^(\S+)\s+(.+)$/.exec(String(entrada.nome || entrada.produto || '').trim());
@@ -916,6 +924,90 @@ function expandirSigla(entrada: EntradaItem): EntradaItem {
     produto: undefined,
     tamanho: entrada.tamanho || sigla.tamanho,
     variacao: entrada.variacao || sigla.linha
+  };
+}
+
+// "Morango camuflado" é o doce especial de morango (Graciele, 16/11): cobertura branca =
+// MORANGO BRANCO (DOCE ESPECIAL), ao leite/preta = MORANGO AO LEITE. Sem dizer a
+// cobertura, pergunta só entre os dois. Não há morango na linha dos camuflados.
+const MORANGO_CAMUFLADO = /\bmorangos?\b.*\bcamuflad[oa]s?\b|\bcamuflad[oa]s?\b.*\bmorangos?\b/;
+function morangoCamuflado(entrada: EntradaItem): EntradaItem | PendenciaItem | null {
+  const nomeOriginal = String(entrada.nome || entrada.produto || '').trim();
+  const texto = normalizeText(`${nomeOriginal} ${entrada.variacao || ''}`);
+  if (!MORANGO_CAMUFLADO.test(texto)) return null;
+  const nome = /\bbranc[oa]s?\b/.test(texto) ? 'MORANGO BRANCO (DOCE ESPECIAL)'
+    : /\b(ao leite|leite|pret[oa]s?|escur[oa]s?|chocolate)\b/.test(texto) ? 'MORANGO AO LEITE'
+    : '';
+  if (nome) return { ...entrada, nome, produto: undefined, variacao: '' };
+  const opcoes = ['MORANGO AO LEITE', 'MORANGO BRANCO (DOCE ESPECIAL)'];
+  return {
+    item: nomeOriginal,
+    campo: 'variacao',
+    codigo: 'VARIACAO_OBRIGATORIA',
+    opcoes,
+    mensagem: `Qual morango você deseja? ${listaOu(opcoes.map(tituloProduto))}.`
+  };
+}
+
+// Linhas com sabores de mesmo nome em outras linhas: "castanha", "rosado", "uva branco" e
+// "caju" existem no camuflado, no copinho trufado e/ou no doce simples. "Uva camuflada",
+// "copinho trufado de cereja preto", ou o item com a linha na variação ("Camuflados: 4
+// caju"), procura só naquela linha. Um sabor = esse produto, no tamanho pedido (ou o padrão
+// do canal); vários ("uva": ao leite ou branco) = pergunta entre eles. Nada na linha ou só
+// o nome da linha ("camuflados"): segue o fluxo normal.
+const LINHAS_POR_PALAVRA: Array<{ classe: string; catalogo: string; palavras: RegExp }> = [
+  { classe: 'doces camuflados', catalogo: 'Doces', palavras: /\bcamuflad[oa]s?\b/ },
+  { classe: 'copinho trufado', catalogo: 'Doces', palavras: /\bcopinhos?\s+trufad[oa]s?\b/ }
+];
+const PALAVRAS_DE_LINHA = new Set(['camuflado', 'camuflada', 'copinho', 'trufado', 'trufada']);
+const semLinha = (texto: string) =>
+  chaveNome(texto).split(' ').filter(t => t && !PALAVRAS_DE_LINHA.has(t) && !DESCRITORES.has(t)).join(' ');
+
+function produtoNoTamanho(entrada: EntradaItem, produtos: Produto[], canal: Canal): EntradaItem | PendenciaItem {
+  const pedido = normalizarTamanho(entrada.tamanho);
+  // tamanho que não é P/M/G: o fluxo normal devolve o erro de sempre
+  if (pedido === null) return { ...entrada, nome: produtos[0].nome, produto: undefined, variacao: '' };
+  const tamanhos = ORDEM_TAMANHO.filter(t => produtos.some(p => tamanhoDoProduto(p) === t));
+  let escolhido: Produto | undefined;
+  if (!tamanhos.length) escolhido = produtos[0];
+  else if (pedido) escolhido = produtos.find(p => tamanhoDoProduto(p) === pedido);
+  else escolhido = TAMANHOS_PADRAO[canal].map(t => produtos.find(p => tamanhoDoProduto(p) === t)).find(Boolean)
+    ?? (produtos.length === 1 ? produtos[0] : undefined);
+  const nome = produtos[0].nome;
+  if (!escolhido && pedido) {
+    return { item: nome, campo: 'tamanho', codigo: 'TAMANHO_INVALIDO', opcoes: tamanhos,
+      mensagem: `O ${nome} não tem o tamanho ${pedido}. Opções: ${listaOu(tamanhos)}.` };
+  }
+  if (!escolhido) {
+    return { item: nome, campo: 'tamanho', codigo: 'TAMANHO_OBRIGATORIO', opcoes: tamanhos,
+      mensagem: `Informe o tamanho do ${nome}: ${listaOu(tamanhos)}.` };
+  }
+  return { ...entrada, nome: escolhido.nome, produto: undefined, produto_id: escolhido.id, tamanho: tamanhoDoProduto(escolhido), variacao: '' };
+}
+
+async function itemDaLinha(db: D1Database, canal: Canal, entrada: EntradaItem, ctx: ContextoCatalogo): Promise<EntradaItem | PendenciaItem | null> {
+  const nomeOriginal = String(entrada.nome || entrada.produto || '').trim();
+  const textoPedido = `${nomeOriginal} ${entrada.variacao || ''}`;
+  const daExpansao = !!entrada.linha_classe;
+  const linhaPedida = daExpansao
+    ? { classe: normalizeText(entrada.linha_classe!), catalogo: entrada.linha_catalogo || 'Doces' }
+    : LINHAS_POR_PALAVRA.find(l => l.palavras.test(normalizeText(textoPedido)));
+  if (!linhaPedida) return null;
+  const pedido = semLinha(textoPedido);
+  if (!pedido) return null;
+  const linha = (await produtosDoCatalogo(db, canal, linhaPedida.catalogo, ctx))
+    .filter(p => normalizeText(p.classe || '') === linhaPedida.classe);
+  const exatos = linha.filter(p => semLinha(p.nome) === pedido);
+  const candidatos = exatos.length || daExpansao ? exatos : linha.filter(p => contemTokens(semLinha(p.nome), pedido));
+  const nomes = unicos(candidatos.map(p => p.nome));
+  if (!nomes.length || (daExpansao && nomes.length > 1)) return null;
+  if (nomes.length === 1) return produtoNoTamanho(entrada, candidatos, canal);
+  return {
+    item: nomeOriginal,
+    campo: 'variacao',
+    codigo: 'VARIACAO_OBRIGATORIA',
+    opcoes: nomes,
+    mensagem: `Qual ${tituloProduto(nomeOriginal).toLowerCase()} você deseja? ${listaOu(nomes.map(tituloProduto))}.`
   };
 }
 
@@ -1041,6 +1133,9 @@ export async function resolverItem(
   linhaConferida = false
 ): Promise<{ ok: true; item: ItemMontado; produto: Produto } | { ok: false; pendencia: PendenciaItem }> {
   if (!entrada.produto_id) entrada = expandirSigla(entrada);
+  const camuflado = entrada.produto_id ? null : (morangoCamuflado(entrada) || await itemDaLinha(db, canal, entrada, ctx));
+  if (camuflado && 'codigo' in camuflado) return { ok: false, pendencia: { ...camuflado, quantidade: entrada.quantidade } as PendenciaItem };
+  if (camuflado) entrada = camuflado as EntradaItem;
   const lanche = entrada.produto_id ? null : versaoLanche(entrada);
   if (lanche) entrada = lanche;
   const nome = String(entrada.nome || entrada.produto || '').trim();
@@ -1362,7 +1457,7 @@ export async function validarLote(db: D1Database, body: any, carrinho: Carrinho 
       ? await linhaDoCatalogo(db, canal, String(entrada.nome || entrada.produto || ''), ctx)
       : null;
     for (const nome of linha ? linha.nomes : [null]) {
-      entradas.push(nome ? { ...entrada, nome, produto: undefined, variacao: '' } : entrada);
+      entradas.push(nome && linha ? { ...entrada, nome, produto: undefined, variacao: '', linha_classe: linha.classe, linha_catalogo: linha.catalogo } : entrada);
       origens.push(origem);
     }
   }

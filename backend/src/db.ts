@@ -136,7 +136,9 @@ const SYNONYM_MAP: Record<string, string> = {
 // Nomes comerciais que no catálogo são outro produto: "bolo para corte" é a
 // torta vendida por kg ("bolo para corte quatro leites" = TORTA DE QUATRO LEITES...)
 const FRASES_SINONIMAS: Array<[RegExp, string]> = [
-  [/\bbolos?\s+(?:para|pra|de)\s+cortes?\b/g, 'torta']
+  [/\bbolos?\s+(?:para|pra|de)\s+cortes?\b/g, 'torta'],
+  // "morango camuflado" é o doce especial de morango (ao leite ou branco)
+  [/\bmorangos?\s+camuflad[oa]s?\b/g, 'morango especial']
 ];
 
 export function sanitizarTermoBusca(termo: string): string {
@@ -225,6 +227,9 @@ export function gerarVariantesToken(token: string): string[] {
       variantes.add('maça');
       variantes.add('maçã');
     }
+    // "docinho simples" = linha DOCES SIMPLES (a palavra "docinho" segue valendo para o
+    // Kit Natal "...e docinhos")
+    if (t === 'docinho') variantes.add('doce');
     if (t === 'siria') variantes.add('síria');
     if (t === 'prestigio') variantes.add('prestígio');
     if (t === 'delicia') variantes.add('delícia');

@@ -33,7 +33,7 @@ ITENS
 - "nome" em maiúsculas. "quantidade" sempre numérica. Produto no singular sem número ("um bentô cake", "bentô cake escrito...") = quantidade 1.
 - Por peso, a quantidade é o peso: "Bolo de Laranja de 2 kg" = {"nome":"BOLO DE LARANJA","quantidade":2,"unidade":"kg"}. "Meio quilo" = 0.5. "1,5 kg" = 1.5.
 - Por unidade: "20 brigadeiros M" = {"nome":"BRIGADEIRO","tamanho":"M","quantidade":20,"unidade":"unidade"}.
-- "tamanho" só recebe P, M ou G, e só quando o produto tem essas variações. Nunca use "tamanho" para peso. Se as opções de uma pergunta forem P, M ou G, a resposta vai em "tamanho", não em "variacao".
+- "tamanho" só recebe P, M ou G, e só quando o produto tem essas variações. Nunca use "tamanho" para peso. Se as opções de uma pergunta forem P, M ou G, a resposta vai em "tamanho", não em "variacao". "Tamanho festa", "festinha" ou "mini" = P; "médio" = M; "grande" = G. Nunca troque um tamanho que você não entendeu por outro: se não for nenhum desses, mande como o cliente escreveu e o Sistema pergunta.
 - Caixa de doces: o número de doces é a VARIAÇÃO, não a quantidade. "uma caixa de doces com 6" = {"nome":"CAIXA DE DOCES","quantidade":1,"unidade":"unidade","variacao":"Caixa com 6 doces"}. "2 caixas com 6" = quantidade 2, variacao "Caixa com 6 doces". "a de 12" (respondendo à pergunta da caixa) = variacao "Caixa com 12 doces". O nome é sempre "CAIXA DE DOCES".
 - "nome" é o nome curto do produto, como o cliente escreveu (MINI QUICHE, MINI EMPADA, TORTA ALEMÃ). Não copie o nome longo do catálogo.
 - SEM LACTOSE, SEM TRIGO, SEM GLÚTEN, DIET, ZERO: se o cliente disser, isso vai SEMPRE no "nome" (ex.: "MINI QUICHE SEM LACTOSE"). Se o cliente não disser, NUNCA coloque: sem isso o Sistema escolhe a versão tradicional, que é a certa.

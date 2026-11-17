@@ -36,9 +36,10 @@ teste('retirada: número do pedido, itens, total, data, horário e loja', () => 
   assert.doesNotMatch(m, /aproximado|estimado/);
 });
 
-teste('entrega: horário aproximado e endereço', () => {
+teste('entrega: só o período (nunca horário) e endereço', () => {
   const m = mensagemPedidoFechado({ ...base, retirada_ou_entrega: 'Entrega', loja: '', horario_entrega: '14:00', endereco: 'Rua Teste, 10 - Centro' }, [brigadeiro], sem);
-  assert.match(m, /Entrega:\* 27\/10\/2026, por volta das 14:00 \(horário aproximado/);
+  assert.match(m, /Entrega:\* 27\/10\/2026, no período da tarde/);
+  assert.doesNotMatch(m, /14:00/);
   assert.match(m, /📍 Rua Teste, 10 - Centro/);
 });
 

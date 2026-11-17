@@ -22,3 +22,4 @@ UPDATE clientes SET
 WHERE UPPER(tipo_pessoa) = 'PJ';
 
 INSERT OR IGNORE INTO d1_migrations (name) VALUES ('0013_revenda_aprovada.sql');
+/*  */

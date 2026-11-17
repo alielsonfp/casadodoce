@@ -94,14 +94,14 @@ assert.strictEqual(pedidoFeriado.valido, false);
 assert.strictEqual(pedidoFeriado.codigo, 'DATA_LOJA_FECHADA');
 console.log('  ✅ [PASS] Data em feriado (2026-12-25 Natal): bloqueia com DATA_LOJA_FECHADA');
 
-// Entrega sem período ou horário
+// Entrega sem período (entrega não tem horário exato, só manhã ou tarde)
 const entregaSemHorario = validarDataHorarioPedido({
   data_encomenda: '2027-03-01', // segunda-feira
   retirada_ou_entrega: 'entrega'
 });
 assert.strictEqual(entregaSemHorario.valido, false);
-assert.strictEqual(entregaSemHorario.codigo, 'HORARIO_ENTREGA_NECESSARIO');
-console.log('  ✅ [PASS] Entrega sem período/horário: bloqueia com HORARIO_ENTREGA_NECESSARIO');
+assert.strictEqual(entregaSemHorario.codigo, 'PERIODO_ENTREGA_NECESSARIO');
+console.log('  ✅ [PASS] Entrega sem período: bloqueia com PERIODO_ENTREGA_NECESSARIO');
 
 // Entrega com período e horário válidos para data futura
 const entregaValidaFutura = validarDataHorarioPedido({

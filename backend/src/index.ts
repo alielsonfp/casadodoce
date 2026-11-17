@@ -69,6 +69,7 @@ import {
   calcularStatusAtendimento,
   camposPreco,
   classificarPreco,
+  ehEntrega,
   formatarMoeda,
   MENSAGEM_PEDIR_CADASTRO,
   mensagemPedidoFechado,
@@ -1751,7 +1752,7 @@ const handleChatbotCarrinho = async (c: any) => {
       itens: itensCarrinho.map(i => ({ ...i, ...camposPreco(i) })),
       itens_count: itensCarrinho.length,
       ...resumoPrecoItens(itensCarrinho),
-      ...avisoHorarioEntrega(carrinho.retirada_ou_entrega, carrinho.horario_entrega),
+      ...avisoHorarioEntrega(carrinho.retirada_ou_entrega, carrinho.horario_entrega, carrinho.periodo_entrega),
       ...horarioInvalidoDoCarrinho(carrinho)
     } : {
       chave,
@@ -1767,7 +1768,8 @@ const handleChatbotCarrinho = async (c: any) => {
 // Data e horário já gravados que o fechamento vai recusar (entrega às 19:00, domingo):
 // o agente vê ao consultar o carrinho e resolve antes do resumo, não só no fechamento
 function horarioInvalidoDoCarrinho(carrinho: any) {
-  if (!carrinho.data_encomenda || !carrinho.horario_entrega) return {};
+  const temQuando = carrinho.horario_entrega || (ehEntrega(carrinho.retirada_ou_entrega) && carrinho.periodo_entrega);
+  if (!carrinho.data_encomenda || !temQuando) return {};
   const v = validarDataHorarioPedido({
     data_encomenda: carrinho.data_encomenda,
     retirada_ou_entrega: carrinho.retirada_ou_entrega,
@@ -1804,6 +1806,7 @@ const completarCliente = async (db: D1Database, body: any, carrinhoAtual: any, c
 const resumoCarrinho = (chave: string, canal: string, itens: any[], dados: any, carrinhoAtual: any) => {
   const retiradaOuEntrega = dados.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega || '';
   const horarioEntrega = dados.horario_entrega || carrinhoAtual?.horario_entrega || '';
+  const periodoEntrega = dados.periodo_entrega || carrinhoAtual?.periodo_entrega || '';
   return {
     chave,
     canal,
@@ -1814,9 +1817,9 @@ const resumoCarrinho = (chave: string, canal: string, itens: any[], dados: any, 
     data_encomenda: dados.data_encomenda || carrinhoAtual?.data_encomenda || '',
     retirada_ou_entrega: retiradaOuEntrega,
     loja: dados.loja || carrinhoAtual?.loja || '',
-    periodo_entrega: dados.periodo_entrega || carrinhoAtual?.periodo_entrega || '',
+    periodo_entrega: periodoEntrega,
     horario_entrega: horarioEntrega,
-    ...avisoHorarioEntrega(retiradaOuEntrega, horarioEntrega)
+    ...avisoHorarioEntrega(retiradaOuEntrega, horarioEntrega, periodoEntrega)
   };
 };
 
@@ -2496,10 +2499,12 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
   const retiradaOuEntrega = formaDeEntrega(body.retirada_ou_entrega || carrinho?.retirada_ou_entrega) || 'Retirada';
 
   const dataEncomenda = body.data_encomenda || carrinho?.data_encomenda || null;
-  const horarioEntrega = body.horario_entrega || carrinho?.horario_entrega || '';
+  const horarioInformado = body.horario_entrega || carrinho?.horario_entrega || '';
   // sem período, vale o do horário ("às 14h" = tarde); horário novo nesta chamada manda no período
   const periodoEntrega = body.periodo_entrega || periodoDoHorario(body.horario_entrega) ||
-    carrinho?.periodo_entrega || periodoDoHorario(horarioEntrega);
+    carrinho?.periodo_entrega || periodoDoHorario(horarioInformado);
+  // entrega não tem horário exato: no pedido fica só o período
+  const horarioEntrega = ehEntrega(retiradaOuEntrega) ? '' : horarioInformado;
 
   // regra de horário/fechamento: a API é a autoridade, roda antes de gravar
   const validacaoHorario = validarDataHorarioPedido({
