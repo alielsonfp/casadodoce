@@ -14,9 +14,11 @@ import {
   MapPin,
   MessageSquare,
   Minus,
+  PackagePlus,
   Phone,
   Plus,
   RefreshCw,
+  Save,
   Search,
   ShoppingBag,
   ShoppingCart,
@@ -223,13 +225,22 @@ export const CartsMonitor: React.FC = () => {
                         {itensList.map((item, idx) => (
                           <div
                             key={idx}
-                            className="flex items-center justify-between text-xs py-1 border-b border-slate-800/60 last:border-none"
+                            className="flex items-center justify-between text-xs py-1 border-b border-slate-800/60 last:border-none gap-2"
                           >
-                            <span className="text-slate-200 truncate mr-2">
-                              {item.quantidade}x {item.nome} {item.tamanho ? `(${item.tamanho})` : ''}
+                            <span className="text-slate-200 truncate flex items-center gap-1.5">
+                              <span className="truncate">
+                                {item.quantidade}{item.unidade === 'kg' ? ' kg' : 'x'} {item.nome} {item.tamanho ? `(${item.tamanho})` : ''}
+                              </span>
+                              {(item.avulso || !item.produto_id) && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px] font-semibold flex-shrink-0">
+                                  Exceção
+                                </span>
+                              )}
                             </span>
                             <span className="font-mono text-amber-300 whitespace-nowrap">
-                              R$ {(item.subtotal || 0).toFixed(2)}
+                              {item.preco_tipo === 'sob_consulta' && !(item.subtotal > 0)
+                                ? 'Sob consulta'
+                                : `R$ ${(item.subtotal || 0).toFixed(2)}`}
                             </span>
                           </div>
                         ))}
@@ -257,7 +268,7 @@ export const CartsMonitor: React.FC = () => {
                       className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-vinho to-amber-700 hover:from-vinho-light hover:to-amber-600 text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-md transition-all active:scale-[0.98]"
                     >
                       <CheckCircle className="w-4 h-4 text-amber-300" />
-                      <span>Analisar e Fechar Pedido</span>
+                      <span>Editar / Fechar Pedido</span>
                     </button>
 
                     <div className="flex items-center gap-2">
@@ -301,6 +312,10 @@ export const CartsMonitor: React.FC = () => {
             setModalFecharAberto(false);
             setCarrinhoSelecionado(null);
           }}
+          onCartUpdated={updatedCart => {
+            queryClient.invalidateQueries({ queryKey: ['carrinhos'] });
+            setCarrinhoSelecionado(updatedCart);
+          }}
           onSuccess={() => {
             queryClient.invalidateQueries({ queryKey: ['carrinhos'] });
             queryClient.invalidateQueries({ queryKey: ['pedidos'] });
@@ -319,10 +334,11 @@ export const CartsMonitor: React.FC = () => {
 interface ModalFecharCarrinhoProps {
   cart: Cart;
   onClose: () => void;
+  onCartUpdated: (updatedCart: Cart) => void;
   onSuccess: () => void;
 }
 
-const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose, onSuccess }) => {
+const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose, onCartUpdated, onSuccess }) => {
   // Itens em edição
   const [itens, setItens] = useState<CartItem[]>(() => {
     try {
@@ -340,26 +356,41 @@ const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose
   const [endereco, setEndereco] = useState(cart.endereco || '');
   const [cep, setCep] = useState('');
   const [dataEncomenda, setDataEncomenda] = useState(cart.data_encomenda || '');
-  const [periodoEntrega, setPeriodoEntrega] = useState('Tarde');
-  const [horarioEntrega, setHorarioEntrega] = useState('');
+  const [periodoEntrega, setPeriodoEntrega] = useState(cart.periodo_entrega || 'Tarde');
+  const [horarioEntrega, setHorarioEntrega] = useState(cart.horario_entrega || '');
   const [observacoes, setObservacoes] = useState('');
 
   // Exceção
   const [aprovacaoExcecao, setAprovacaoExcecao] = useState(false);
   const [motivoExcecao, setMotivoExcecao] = useState('');
 
-  // Busca e adição de novos produtos
+  // Busca e adição de novos produtos (do catálogo)
   const [buscaProduto, setBuscaProduto] = useState('');
   const [produtosSugestoes, setProdutosSugestoes] = useState<Product[]>([]);
   const [buscandoProdutos, setBuscandoProdutos] = useState(false);
+  const [buscaRealizada, setBuscaRealizada] = useState(false);
+
+  // Adição de produto fora do catálogo (Exceção — NÃO salva na tabela produtos)
+  const [mostrarFormAvulso, setMostrarFormAvulso] = useState(false);
+  const [avulsoNome, setAvulsoNome] = useState('');
+  const [avulsoTamanho, setAvulsoTamanho] = useState('');
+  const [avulsoUnidade, setAvulsoUnidade] = useState<'unidade' | 'kg'>('unidade');
+  const [avulsoQuantidade, setAvulsoQuantidade] = useState('1');
+  const [avulsoPreco, setAvulsoPreco] = useState('');
+  const [avulsoSobConsulta, setAvulsoSobConsulta] = useState(false);
+  const [avulsoObservacao, setAvulsoObservacao] = useState('');
+  const [avulsoErro, setAvulsoErro] = useState('');
 
   // Estados de submissão
   const [salvando, setSalvando] = useState(false);
+  const [salvandoCarrinho, setSalvandoCarrinho] = useState(false);
   const [erroMsg, setErroMsg] = useState('');
+  const [sucessoMsg, setSucessoMsg] = useState('');
   const [avisoHorario, setAvisoHorario] = useState('');
 
   // Recálculo do Total
   const totalFinal = itens.reduce((sum, item) => {
+    if (item.preco_tipo === 'sob_consulta' && !(Number(item.preco_numerico) > 0)) return sum;
     const qtd = Number(item.quantidade) || 0;
     const preco = item.preco_numerico !== undefined ? item.preco_numerico : parseFloat(String(item.preco).replace(/[^\d.,]/g, '').replace(',', '.')) || 0;
     return sum + (qtd * preco);
@@ -371,12 +402,43 @@ const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose
     const valor = parseFloat(limpo);
     const novas = [...itens];
     if (isNaN(valor) || valor <= 0) {
-      novas[index].quantidade = 0;
-      novas[index].subtotal = 0;
+      novas[index] = { ...novas[index], quantidade: 0, subtotal: 0 };
     } else {
-      novas[index].quantidade = valor;
-      const preco = novas[index].preco_numerico || parseFloat(String(novas[index].preco).replace(/[^\d.,]/g, '').replace(',', '.')) || 0;
-      novas[index].subtotal = Math.round(valor * preco * 100) / 100;
+      const preco = novas[index].preco_numerico !== undefined
+        ? Number(novas[index].preco_numerico)
+        : parseFloat(String(novas[index].preco).replace(/[^\d.,]/g, '').replace(',', '.')) || 0;
+      const ehSobConsulta = novas[index].preco_tipo === 'sob_consulta' && preco <= 0;
+      novas[index] = {
+        ...novas[index],
+        quantidade: valor,
+        subtotal: ehSobConsulta ? 0 : Math.round(valor * preco * 100) / 100
+      };
+    }
+    setItens(novas);
+  };
+
+  // Alteração de Preço Unitário (para itens de exceção / fora do catálogo)
+  const handleAlterarPrecoItem = (index: number, novoPrecoStr: string) => {
+    const limpo = novoPrecoStr.replace(',', '.');
+    const valor = parseFloat(limpo);
+    const novas = [...itens];
+    const qtd = Number(novas[index].quantidade) || 0;
+    if (isNaN(valor) || valor <= 0) {
+      novas[index] = {
+        ...novas[index],
+        preco_numerico: 0,
+        preco: 'Sob consulta',
+        preco_tipo: 'sob_consulta',
+        subtotal: 0
+      };
+    } else {
+      novas[index] = {
+        ...novas[index],
+        preco_numerico: valor,
+        preco: `R$ ${valor.toFixed(2).replace('.', ',')}`,
+        preco_tipo: novas[index].unidade === 'kg' ? 'estimado' : 'fixo',
+        subtotal: Math.round(qtd * valor * 100) / 100
+      };
     }
     setItens(novas);
   };
@@ -390,14 +452,18 @@ const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose
     setBuscaProduto(termo);
     if (termo.trim().length < 2) {
       setProdutosSugestoes([]);
+      setBuscaRealizada(false);
       return;
     }
     setBuscandoProdutos(true);
     try {
-      const res = await api.getProducts({ termo: termo.trim(), canal: 'Cliente', limite: 8 });
+      const canalBusca = cart.canal === 'Revenda' ? 'Revenda' : 'Cliente';
+      const res = await api.getProducts({ termo: termo.trim(), canal: canalBusca, limite: 8 });
       setProdutosSugestoes(res.produtos || []);
+      setBuscaRealizada(true);
     } catch {
       setProdutosSugestoes([]);
+      setBuscaRealizada(true);
     } finally {
       setBuscandoProdutos(false);
     }
@@ -408,6 +474,7 @@ const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose
       produto_id: prod.id,
       nome: prod.nome,
       tamanho: prod.tamanho || '',
+      unidade: prod.unidade || 'unidade',
       preco: prod.preco,
       preco_numerico: prod.preco_numerico,
       quantidade: 1,
@@ -416,6 +483,67 @@ const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose
     setItens([...itens, novoItem]);
     setBuscaProduto('');
     setProdutosSugestoes([]);
+    setBuscaRealizada(false);
+  };
+
+  const abrirFormAvulso = (nomeInicial = '') => {
+    setAvulsoErro('');
+    if (nomeInicial) setAvulsoNome(nomeInicial);
+    setMostrarFormAvulso(true);
+    setBuscaProduto('');
+    setProdutosSugestoes([]);
+    setBuscaRealizada(false);
+  };
+
+  const resetarFormAvulso = () => {
+    setAvulsoNome('');
+    setAvulsoTamanho('');
+    setAvulsoUnidade('unidade');
+    setAvulsoQuantidade('1');
+    setAvulsoPreco('');
+    setAvulsoSobConsulta(false);
+    setAvulsoObservacao('');
+    setAvulsoErro('');
+    setMostrarFormAvulso(false);
+  };
+
+  const handleAdicionarProdutoAvulso = () => {
+    setAvulsoErro('');
+    const nomeLimpo = avulsoNome.trim();
+    if (!nomeLimpo) {
+      setAvulsoErro('Informe o nome do produto de exceção.');
+      return;
+    }
+
+    const qtdNum = parseFloat(avulsoQuantidade.replace(',', '.'));
+    if (isNaN(qtdNum) || qtdNum <= 0) {
+      setAvulsoErro('Informe uma quantidade válida maior que zero.');
+      return;
+    }
+
+    const precoNum = avulsoSobConsulta ? 0 : parseFloat(avulsoPreco.replace(',', '.'));
+    if (!avulsoSobConsulta && (isNaN(precoNum) || precoNum <= 0)) {
+      setAvulsoErro('Informe o preço unitário ou marque "Sob consulta".');
+      return;
+    }
+
+    const subtotal = avulsoSobConsulta ? 0 : Math.round(qtdNum * precoNum * 100) / 100;
+    const novoItem: CartItem = {
+      produto_id: null,
+      nome: nomeLimpo,
+      tamanho: avulsoTamanho.trim(),
+      unidade: avulsoUnidade,
+      preco: avulsoSobConsulta ? 'Sob consulta' : `R$ ${precoNum.toFixed(2).replace('.', ',')}`,
+      preco_numerico: avulsoSobConsulta ? 0 : precoNum,
+      preco_tipo: avulsoSobConsulta ? 'sob_consulta' : avulsoUnidade === 'kg' ? 'estimado' : 'fixo',
+      quantidade: qtdNum,
+      subtotal,
+      observacao: avulsoObservacao.trim() || undefined,
+      avulso: true
+    };
+
+    setItens([...itens, novoItem]);
+    resetarFormAvulso();
   };
 
   // Busca de CEP para preenchimento de endereço
@@ -435,9 +563,41 @@ const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose
     }
   };
 
+  // Salvar alterações no carrinho sem fechar o pedido ainda
+  const handleSalvarCarrinho = async () => {
+    setErroMsg('');
+    setSucessoMsg('');
+
+    const itensValidos = itens.filter(i => (Number(i.quantidade) || 0) > 0);
+    setSalvandoCarrinho(true);
+    try {
+      const payload = {
+        cliente,
+        telefone,
+        itens: itensValidos,
+        retirada_ou_entrega: retiradaOuEntrega,
+        loja: retiradaOuEntrega === 'Retirada' ? loja : '',
+        endereco: retiradaOuEntrega === 'Entrega' ? endereco : '',
+        data_encomenda: dataEncomenda,
+        periodo_entrega: periodoEntrega,
+        horario_entrega: horarioEntrega
+      };
+      const res = await api.updateCartManually(cart.chave, payload);
+      setSucessoMsg('Alterações salvas no carrinho com sucesso (sem alterar o catálogo de produtos).');
+      if (res.carrinho) {
+        onCartUpdated(res.carrinho);
+      }
+    } catch (err: any) {
+      setErroMsg(err.message || 'Erro ao salvar alterações do carrinho.');
+    } finally {
+      setSalvandoCarrinho(false);
+    }
+  };
+
   // Submissão do Fechamento
   const handleConfirmarFechamento = async () => {
     setErroMsg('');
+    setSucessoMsg('');
     setAvisoHorario('');
 
     const itensValidos = itens.filter(i => (Number(i.quantidade) || 0) > 0);
@@ -511,7 +671,21 @@ const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose
 
         {/* Corpo com Scroll */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-6 flex-1 text-xs sm:text-sm">
-          {/* Mensagens de Erro e Alerta */}
+          {/* Mensagens de Sucesso, Erro e Alerta */}
+          {sucessoMsg && (
+            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 flex items-start gap-2.5">
+              <CheckCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+              <div className="flex-1">{sucessoMsg}</div>
+              <button
+                type="button"
+                onClick={() => setSucessoMsg('')}
+                className="text-emerald-400/70 hover:text-emerald-200"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {erroMsg && (
             <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
@@ -598,82 +772,313 @@ const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose
                       </td>
                     </tr>
                   ) : (
-                    itens.map((item, idx) => (
-                      <tr key={idx} className="hover:bg-slate-800/30">
-                        <td className="py-2 px-3 font-medium text-white">{item.nome}</td>
-                        <td className="py-2 px-3 text-slate-400">{item.tamanho || '-'}</td>
-                        <td className="py-2 px-3 text-center">
-                          <input
-                            type="number"
-                            step="0.1"
-                            min="0.1"
-                            value={item.quantidade}
-                            onChange={e => handleAlterarQuantidade(idx, e.target.value)}
-                            className="w-20 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-center text-white font-mono text-xs focus:outline-none focus:border-amber-400"
-                          />
-                        </td>
-                        <td className="py-2 px-3 text-right text-slate-400 font-mono">
-                          R$ {(item.preco_numerico || 0).toFixed(2)}
-                        </td>
-                        <td className="py-2 px-3 text-right text-amber-300 font-mono font-semibold">
-                          R$ {(item.subtotal || 0).toFixed(2)}
-                        </td>
-                        <td className="py-2 px-2 text-center">
-                          <button
-                            type="button"
-                            onClick={() => handleRemoverItem(idx)}
-                            className="p-1 rounded text-slate-400 hover:text-rose-400 transition"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                    itens.map((item, idx) => {
+                      const ehAvulso = Boolean(item.avulso) || !item.produto_id;
+                      const ehSobConsulta = item.preco_tipo === 'sob_consulta' && !(Number(item.preco_numerico) > 0);
+                      return (
+                        <tr key={idx} className="hover:bg-slate-800/30">
+                          <td className="py-2 px-3">
+                            <div className="flex items-center flex-wrap gap-1.5">
+                              <span className="font-medium text-white">{item.nome}</span>
+                              {ehAvulso && (
+                                <span
+                                  className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px] font-semibold"
+                                  title="Item de exceção: adicionado apenas neste carrinho, não cadastrado no catálogo"
+                                >
+                                  Fora do catálogo
+                                </span>
+                              )}
+                            </div>
+                            {item.observacao && (
+                              <div className="text-[10px] text-slate-400 mt-0.5">
+                                Obs: {item.observacao}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-slate-400">
+                            {item.tamanho || '-'}
+                            {item.unidade === 'kg' && (
+                              <span className="ml-1 text-[10px] text-slate-500">(kg)</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-center">
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0.1"
+                              value={item.quantidade}
+                              onChange={e => handleAlterarQuantidade(idx, e.target.value)}
+                              className="w-20 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-center text-white font-mono text-xs focus:outline-none focus:border-amber-400"
+                            />
+                          </td>
+                          <td className="py-2 px-3 text-right text-slate-400 font-mono">
+                            {ehAvulso ? (
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={item.preco_numerico ?? 0}
+                                onChange={e => handleAlterarPrecoItem(idx, e.target.value)}
+                                title="Preço unitário (0 = Sob consulta)"
+                                className="w-24 px-2 py-1 bg-slate-900 border border-amber-500/40 rounded text-right text-white font-mono text-xs focus:outline-none focus:border-amber-400"
+                              />
+                            ) : (
+                              <span>R$ {(item.preco_numerico || 0).toFixed(2)}</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right text-amber-300 font-mono font-semibold">
+                            {ehSobConsulta ? 'Sob consulta' : `R$ ${(item.subtotal || 0).toFixed(2)}`}
+                          </td>
+                          <td className="py-2 px-2 text-center">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoverItem(idx)}
+                              className="p-1 rounded text-slate-400 hover:text-rose-400 transition"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
             </div>
 
-            {/* Adicionar Produto do Catálogo */}
-            <div className="relative">
-              <label className="block text-[11px] text-slate-400 mb-1">
-                Adicionar outro produto ao carrinho:
-              </label>
+            {/* Adicionar Produto do Catálogo ou Produto de Exceção (Fora do Catálogo) */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-[11px] text-slate-400">
+                  Adicionar produto do catálogo ao carrinho:
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (mostrarFormAvulso) {
+                      resetarFormAvulso();
+                    } else {
+                      abrirFormAvulso(buscaProduto.trim());
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 transition cursor-pointer ${
+                    mostrarFormAvulso
+                      ? 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                      : 'bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
+                  }`}
+                >
+                  {mostrarFormAvulso ? (
+                    <>
+                      <X className="w-3.5 h-3.5" />
+                      <span>Fechar produto de exceção</span>
+                    </>
+                  ) : (
+                    <>
+                      <PackagePlus className="w-3.5 h-3.5" />
+                      <span>+ Produto fora do catálogo (Exceção)</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
               <div className="relative">
-                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={buscaProduto}
-                  onChange={e => handleBuscarProdutos(e.target.value)}
-                  placeholder="Pesquise por nome (ex: Torta Alemã, Ninho, Morango...)"
-                  className="w-full pl-9 pr-4 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
-                />
-                {buscandoProdutos && (
-                  <RefreshCw className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 animate-spin" />
+                <div className="relative">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={buscaProduto}
+                    onChange={e => handleBuscarProdutos(e.target.value)}
+                    placeholder="Pesquise por nome no catálogo (ex: Torta Alemã, Ninho, Morango...)"
+                    className="w-full pl-9 pr-4 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+                  />
+                  {buscandoProdutos && (
+                    <RefreshCw className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 animate-spin" />
+                  )}
+                </div>
+
+                {/* Sugestões do catálogo */}
+                {produtosSugestoes.length > 0 && (
+                  <div className="absolute z-20 left-0 right-0 mt-1 bg-slate-950 border border-slate-700 rounded-xl shadow-xl overflow-hidden max-h-48 overflow-y-auto">
+                    {produtosSugestoes.map(p => (
+                      <div
+                        key={p.id}
+                        onClick={() => handleAdicionarProduto(p)}
+                        className="p-2.5 hover:bg-slate-800/80 cursor-pointer flex items-center justify-between border-b border-slate-800/50 last:border-none text-xs"
+                      >
+                        <div>
+                          <span className="font-semibold text-white">{p.nome}</span>
+                          {p.tamanho && <span className="text-slate-400 ml-1.5">({p.tamanho})</span>}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-amber-300">R$ {p.preco_numerico.toFixed(2)}</span>
+                          <span className="px-1.5 py-0.5 bg-amber-500/20 text-amber-300 text-[10px] rounded">
+                            Adicionar +
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Atalho quando a busca não encontra produto no catálogo */}
+                {buscaRealizada && !buscandoProdutos && produtosSugestoes.length === 0 && buscaProduto.trim().length >= 2 && !mostrarFormAvulso && (
+                  <div className="mt-1.5 p-2.5 rounded-xl bg-slate-950 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-400">
+                      Nenhum produto encontrado no catálogo para <strong className="text-white">"{buscaProduto.trim()}"</strong>.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => abrirFormAvulso(buscaProduto.trim())}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <PackagePlus className="w-3.5 h-3.5" />
+                      <span>Adicionar como exceção (fora do catálogo)</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
-              {/* Sugestões do catálogo */}
-              {produtosSugestoes.length > 0 && (
-                <div className="absolute z-20 left-0 right-0 mt-1 bg-slate-950 border border-slate-700 rounded-xl shadow-xl overflow-hidden max-h-48 overflow-y-auto">
-                  {produtosSugestoes.map(p => (
-                    <div
-                      key={p.id}
-                      onClick={() => handleAdicionarProduto(p)}
-                      className="p-2.5 hover:bg-slate-800/80 cursor-pointer flex items-center justify-between border-b border-slate-800/50 last:border-none text-xs"
-                    >
-                      <div>
-                        <span className="font-semibold text-white">{p.nome}</span>
-                        {p.tamanho && <span className="text-slate-400 ml-1.5">({p.tamanho})</span>}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-amber-300">R$ {p.preco_numerico.toFixed(2)}</span>
-                        <span className="px-1.5 py-0.5 bg-amber-500/20 text-amber-300 text-[10px] rounded">
-                          Adicionar +
-                        </span>
-                      </div>
+              {/* Formulário inline: Produto de Exceção (não cadastra no catálogo) */}
+              {mostrarFormAvulso && (
+                <div className="p-4 rounded-xl bg-amber-950/15 border border-amber-500/35 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h5 className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                        <PackagePlus className="w-4 h-4 text-amber-400" />
+                        <span>Adicionar Produto Fora do Catálogo (Exceção)</span>
+                      </h5>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Este item entra apenas neste carrinho/pedido e <strong className="text-slate-200">não</strong> será adicionado ao catálogo de produtos.
+                      </p>
                     </div>
-                  ))}
+                  </div>
+
+                  {avulsoErro && (
+                    <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-[11px] flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                      <span>{avulsoErro}</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                    <div className="sm:col-span-6">
+                      <label className="block text-[11px] text-slate-300 mb-1">Nome do Produto *</label>
+                      <input
+                        type="text"
+                        value={avulsoNome}
+                        onChange={e => setAvulsoNome(e.target.value)}
+                        placeholder="Ex: Torta Especial Pistache com Framboesa"
+                        className="w-full px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label className="block text-[11px] text-slate-300 mb-1">Tamanho (opcional)</label>
+                      <input
+                        type="text"
+                        value={avulsoTamanho}
+                        onChange={e => setAvulsoTamanho(e.target.value)}
+                        placeholder="Ex: P, M, G..."
+                        className="w-full px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label className="block text-[11px] text-slate-300 mb-1">Unidade</label>
+                      <select
+                        value={avulsoUnidade}
+                        onChange={e => setAvulsoUnidade(e.target.value as 'unidade' | 'kg')}
+                        className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                      >
+                        <option value="unidade">Unidade (un)</option>
+                        <option value="kg">Peso (kg)</option>
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label className="block text-[11px] text-slate-300 mb-1">
+                        Quantidade * {avulsoUnidade === 'kg' && <span className="text-slate-500">(kg)</span>}
+                      </label>
+                      <input
+                        type="number"
+                        step={avulsoUnidade === 'kg' ? '0.1' : '1'}
+                        min="0.1"
+                        value={avulsoQuantidade}
+                        onChange={e => setAvulsoQuantidade(e.target.value)}
+                        className="w-full px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono text-xs focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] text-slate-300 mb-1">
+                        Preço Unitário (R$) {!avulsoSobConsulta && '*'}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={avulsoSobConsulta}
+                        value={avulsoSobConsulta ? '' : avulsoPreco}
+                        onChange={e => setAvulsoPreco(e.target.value)}
+                        placeholder={avulsoSobConsulta ? 'Sob consulta' : 'Ex: 85.00'}
+                        className="w-full px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono text-xs focus:outline-none focus:border-amber-400 disabled:opacity-50"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-5 flex items-end pb-1">
+                      <label className="flex items-center gap-2 text-[11px] text-amber-200 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={avulsoSobConsulta}
+                          onChange={e => setAvulsoSobConsulta(e.target.checked)}
+                          className="w-3.5 h-3.5 rounded border-amber-500 text-amber-500 focus:ring-0"
+                        />
+                        <span>Sob consulta (sem preço definido)</span>
+                      </label>
+                    </div>
+
+                    <div className="sm:col-span-12">
+                      <label className="block text-[11px] text-slate-300 mb-1">Observação do item (opcional)</label>
+                      <input
+                        type="text"
+                        value={avulsoObservacao}
+                        onChange={e => setAvulsoObservacao(e.target.value)}
+                        placeholder="Ex: Recheio especial combinado com a cliente pelo WhatsApp"
+                        className="w-full px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-amber-500/20">
+                    <div className="text-[11px] text-slate-300">
+                      Subtotal do item:{' '}
+                      <span className="font-mono font-bold text-amber-300">
+                        {avulsoSobConsulta
+                          ? 'Sob consulta'
+                          : `R$ ${(
+                              (parseFloat(avulsoQuantidade.replace(',', '.')) || 0) *
+                              (parseFloat(avulsoPreco.replace(',', '.')) || 0)
+                            ).toFixed(2)}`}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={resetarFormAvulso}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAdicionarProdutoAvulso}
+                        className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Adicionar ao Carrinho</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -856,17 +1261,17 @@ const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose
         </div>
 
         {/* Footer com Ações */}
-        <div className="p-4 sm:p-5 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between gap-3">
+        <div className="p-4 sm:p-5 border-t border-slate-800 bg-slate-950/80 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
             onClick={onClose}
-            disabled={salvando}
+            disabled={salvando || salvandoCarrinho}
             className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition"
           >
             Cancelar
           </button>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="text-right">
               <div className="text-[10px] text-slate-400">Total a Fechar:</div>
               <div className="text-base font-bold text-amber-300 font-mono">
@@ -874,15 +1279,37 @@ const ModalFecharCarrinho: React.FC<ModalFecharCarrinhoProps> = ({ cart, onClose
               </div>
             </div>
 
+            {cart.status !== 'convertido' && (
+              <button
+                type="button"
+                onClick={handleSalvarCarrinho}
+                disabled={salvando || salvandoCarrinho}
+                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 text-xs font-semibold flex items-center gap-2 transition active:scale-95 disabled:opacity-50 cursor-pointer"
+                title="Salva as alterações neste carrinho sem fechar o pedido ainda"
+              >
+                {salvandoCarrinho ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin text-amber-300" />
+                    <span>Salvando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-4 h-4 text-amber-300" />
+                    <span>Salvar Carrinho</span>
+                  </>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleConfirmarFechamento}
-              disabled={salvando || itens.length === 0}
+              disabled={salvando || salvandoCarrinho || itens.length === 0}
               className={`px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg transition active:scale-95 text-white ${
                 aprovacaoExcecao
                   ? 'bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-600 shadow-amber-600/30'
                   : 'bg-gradient-to-r from-vinho to-vinho-light hover:from-vinho-light hover:to-vinho shadow-vinho/30'
-              } disabled:opacity-50`}
+              } disabled:opacity-50 cursor-pointer`}
             >
               {salvando ? (
                 <>

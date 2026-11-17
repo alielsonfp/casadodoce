@@ -181,6 +181,16 @@ export const api = {
     });
   },
 
+  async updateCartManually(chave: string, dados: any): Promise<{ sucesso: boolean; mensagem: string; carrinho: Cart }> {
+    return await request<{ sucesso: boolean; mensagem: string; carrinho: Cart }>(
+      `/api/admin/carrinhos/${encodeURIComponent(chave)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(dados)
+      }
+    );
+  },
+
   async closeCartManually(chave: string, dados: any): Promise<{ sucesso: boolean; id_pedido: string; pedido: Order }> {
     return await request<{ sucesso: boolean; id_pedido: string; pedido: Order }>(
       `/api/admin/carrinhos/${encodeURIComponent(chave)}/fechar`,

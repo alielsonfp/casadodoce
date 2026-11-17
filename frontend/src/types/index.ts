@@ -62,11 +62,14 @@ export interface CartItem {
   produto_id?: number | null;
   nome: string;
   tamanho?: string;
+  unidade?: string;
   preco: string;
   preco_numerico?: number;
+  preco_tipo?: 'fixo' | 'estimado' | 'sob_consulta';
   quantidade: number;
   subtotal: number;
   observacao?: string;
+  avulso?: boolean;
 }
 
 export interface Cart {
@@ -79,7 +82,10 @@ export interface Cart {
   total_parcial: number;
   data_encomenda?: string;
   retirada_ou_entrega?: string;
+  periodo_entrega?: string;
+  horario_entrega?: string;
   loja?: string;
+  canal?: string;
   status: 'aberto' | 'abandonado' | 'convertido' | 'aguardando_cadastro';
   ultima_atualizacao?: string;
 }

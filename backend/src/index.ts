@@ -474,6 +474,133 @@ app.delete('/api/admin/carrinhos/:chave', authMiddleware, async (c) => {
   return c.json({ sucesso: true, mensagem: `Carrinho ${chave} removido.` });
 });
 
+function normalizarItensCarrinhoManual(itens: any[]) {
+  let totalFinal = 0;
+  const itensProcessados = itens.map((item: any) => {
+    const qtdParsed = parseQuantidadeItem(item.quantidade);
+    const qtd = qtdParsed.valida ? qtdParsed.valor : 1;
+    const precoNum = item.preco_numerico !== undefined && !isNaN(Number(item.preco_numerico))
+      ? Math.max(0, Number(item.preco_numerico))
+      : Math.max(0, parsePreco(item.preco));
+    const ehAvulso = Boolean(item.avulso) || !item.produto_id;
+    const ehSobConsulta =
+      item.preco_tipo === 'sob_consulta' ||
+      (ehAvulso && precoNum === 0);
+    const subtotal = ehSobConsulta ? 0 : Math.round(qtd * precoNum * 100) / 100;
+    totalFinal += subtotal;
+
+    return {
+      produto_id: item.produto_id ? Number(item.produto_id) : null,
+      nome: String(item.nome || 'Produto').trim() || 'Produto',
+      tamanho: String(item.tamanho || '').trim(),
+      preco: ehSobConsulta ? 'Sob consulta' : formatarMoeda(precoNum),
+      preco_numerico: ehSobConsulta ? 0 : precoNum,
+      quantidade: qtd,
+      subtotal,
+      observacao: String(item.observacao || '').trim(),
+      ...(ehSobConsulta
+        ? { preco_tipo: 'sob_consulta' }
+        : item.preco_tipo
+        ? { preco_tipo: item.preco_tipo }
+        : {}),
+      ...(item.unidade ? { unidade: String(item.unidade).trim() } : {}),
+      ...(ehAvulso ? { avulso: true } : {}),
+      personalizado: Boolean(item.personalizado),
+      tipo_personalizado: item.tipo_personalizado || null,
+      aprovado: Boolean(item.aprovado)
+    };
+  });
+
+  return {
+    itensProcessados,
+    totalFinal: Math.round(totalFinal * 100) / 100
+  };
+}
+
+// Edição manual de carrinho pela equipe (permite itens fora do catálogo como exceção, sem cadastrar em produtos)
+app.put('/api/admin/carrinhos/:chave', authMiddleware, async (c) => {
+  const chave = c.req.param('chave') || '';
+  if (!chave) {
+    return c.json({ sucesso: false, erro: 'Chave do carrinho é obrigatória.' }, 400);
+  }
+
+  const carrinho = await obterCarrinho(c.env.DB, chave);
+  if (!carrinho) {
+    return c.json({ sucesso: false, erro: 'Carrinho não encontrado.' }, 404);
+  }
+
+  if (carrinho.status === 'convertido') {
+    return c.json({ sucesso: false, erro: 'Não é possível editar um carrinho já convertido em pedido.' }, 400);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const user = c.get('user');
+
+  const itensBrutos = Array.isArray(body.itens) ? body.itens : [];
+  const itensValidos = itensBrutos.filter((i: any) => {
+    const q = parseQuantidadeItem(i?.quantidade);
+    return q.valida && q.valor > 0 && String(i?.nome || '').trim().length > 0;
+  });
+
+  const { itensProcessados, totalFinal } = normalizarItensCarrinhoManual(itensValidos);
+
+  const retiradaOuEntrega = body.retirada_ou_entrega !== undefined
+    ? formaDeEntrega(body.retirada_ou_entrega)
+    : carrinho.retirada_ou_entrega || null;
+  const loja = body.loja !== undefined ? (body.loja || null) : carrinho.loja || null;
+  const endereco = body.endereco !== undefined ? (body.endereco || null) : carrinho.endereco || null;
+  const dataEncomenda = body.data_encomenda !== undefined ? (body.data_encomenda || null) : carrinho.data_encomenda || null;
+  const periodoEntrega = body.periodo_entrega !== undefined ? (body.periodo_entrega || null) : carrinho.periodo_entrega || null;
+  const horarioEntrega = body.horario_entrega !== undefined ? (body.horario_entrega || null) : carrinho.horario_entrega || null;
+  const cliente = body.cliente !== undefined ? (body.cliente || null) : carrinho.cliente || null;
+  const telefone = body.telefone !== undefined ? (body.telefone || null) : carrinho.telefone || null;
+
+  await c.env.DB.prepare(`
+    UPDATE carrinhos
+    SET cliente = ?,
+        telefone = ?,
+        endereco = ?,
+        itens_json = ?,
+        total_parcial = ?,
+        data_encomenda = ?,
+        retirada_ou_entrega = ?,
+        loja = ?,
+        periodo_entrega = ?,
+        horario_entrega = ?,
+        ultima_atualizacao = datetime('now', 'localtime')
+    WHERE chave = ?
+  `).bind(
+    cliente,
+    telefone,
+    endereco,
+    JSON.stringify(itensProcessados),
+    totalFinal,
+    dataEncomenda,
+    retiradaOuEntrega,
+    loja,
+    periodoEntrega,
+    horarioEntrega,
+    chave
+  ).run();
+
+  const avulsosCount = itensProcessados.filter(i => i.avulso).length;
+  await registrarLogAuditoria(
+    c.env.DB,
+    user.id,
+    'EDITAR_CARRINHO_MANUAL',
+    'carrinhos',
+    chave,
+    `Carrinho ${chave} editado manualmente (${itensProcessados.length} item(ns)${avulsosCount ? `, ${avulsosCount} exceção(ões) fora do catálogo` : ''}). Total: R$ ${totalFinal.toFixed(2)}.`
+  );
+
+  const carrinhoAtualizado = await obterCarrinho(c.env.DB, chave);
+  return c.json({
+    sucesso: true,
+    mensagem: 'Carrinho atualizado com sucesso!',
+    carrinho: carrinhoAtualizado
+  });
+});
+
 // Fechamento manual de pedido/carrinho pela equipe
 app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
   const chave = c.req.param('chave') || '';
@@ -517,35 +644,8 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
     return c.json({ sucesso: false, erro: 'Não é possível fechar um carrinho sem itens.' }, 400);
   }
 
-  // Recalcular subtotais e total_final com suporte a quantidades fracionadas (kg)
-  let totalFinal = 0;
-  const itensProcessados = itens.map((item: any) => {
-    const qtdParsed = parseQuantidadeItem(item.quantidade);
-    const qtd = qtdParsed.valida ? qtdParsed.valor : 1;
-    const precoNum = item.preco_numerico !== undefined && !isNaN(Number(item.preco_numerico))
-      ? Number(item.preco_numerico)
-      : parsePreco(item.preco);
-    const subtotal = Math.round(qtd * precoNum * 100) / 100;
-    totalFinal += subtotal;
-
-    return {
-      produto_id: item.produto_id || null,
-      nome: item.nome || 'Produto',
-      tamanho: item.tamanho || '',
-      preco: item.preco || formatarMoeda(precoNum),
-      preco_numerico: precoNum,
-      quantidade: qtd,
-      subtotal,
-      observacao: item.observacao || '',
-      ...(item.preco_tipo ? { preco_tipo: item.preco_tipo } : {}),
-      ...(item.unidade ? { unidade: item.unidade } : {}),
-      personalizado: Boolean(item.personalizado),
-      tipo_personalizado: item.tipo_personalizado || null,
-      aprovado: Boolean(item.aprovado)
-    };
-  });
-
-  totalFinal = Math.round(totalFinal * 100) / 100;
+  // Recalcular subtotais e total_final com suporte a quantidades fracionadas (kg) e itens fora do catálogo (exceção)
+  const { itensProcessados, totalFinal } = normalizarItensCarrinhoManual(itens);
 
   const retiradaOuEntrega = formaDeEntrega(body.retirada_ou_entrega || carrinho.retirada_ou_entrega) || 'Retirada';
   const loja = body.loja || carrinho.loja || (retiradaOuEntrega === 'Retirada' ? 'Loja Centro' : '');
@@ -606,8 +706,11 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
   // Montar lista legível de itens
   const itensLista = itensProcessados.map(i => {
     const tamStr = i.tamanho ? ` (${i.tamanho})` : '';
+    const unStr = i.unidade === 'kg' ? ' kg' : 'x';
+    const excStr = i.avulso ? ' [Exceção]' : '';
+    const valorStr = i.preco_tipo === 'sob_consulta' && i.subtotal === 0 ? 'Sob consulta' : `R$ ${i.subtotal.toFixed(2)}`;
     const obsStr = i.observacao ? ` [Obs: ${i.observacao}]` : '';
-    return `${i.quantidade}x ${i.nome}${tamStr} - R$ ${i.subtotal.toFixed(2)}${obsStr}`;
+    return `${i.quantidade}${unStr} ${i.nome}${tamStr}${excStr} - ${valorStr}${obsStr}`;
   }).join('\n');
 
   let obsFinal = observacoes;
