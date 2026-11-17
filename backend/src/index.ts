@@ -34,6 +34,7 @@ import {
   removerProduto,
   criarUsuario,
   excluirCliente,
+  fecharCarrinhoPeloConsultor,
   reindexarProdutos,
   limparCarrinho,
   listarCarrinhos,
@@ -1828,6 +1829,85 @@ const handleChatbotProdutos = async (c: any) => {
 app.all('/api/chatbot/produtos', handleChatbotProdutos);
 app.all('/api/chatbot/buscar-produtos', handleChatbotProdutos);
 
+const ETAPA_FECHAR_CONSULTOR_PADRAO = 'cmwf8p4wj079r9cr7rd3jt3h6';
+const MENSAGEM_FECHADO_PELO_CONSULTOR =
+  'O pedido foi finalizado pelo consultor, o espelho do pedido já foi enviado como pdf na conversa, tire duvidas do pedido realizado, caso o cliente queira fazer um novo pedido adicione no carrinho os novos produtos';
+
+const ehFechadoPeloConsultor = (carrinho: any): boolean =>
+  Boolean(carrinho && Number(carrinho.fechado_pelo_consultor) === 1);
+
+const respostaFechadoPeloConsultor = () => ({
+  sucesso: true,
+  codigo: 'FECHADO_PELO_CONSULTOR',
+  fechado_pelo_consultor: true,
+  mensagem: MENSAGEM_FECHADO_PELO_CONSULTOR
+});
+
+// Webhook Chatvolt: ao entrar na etapa do consultor (cmwf8p4wj079r9cr7rd3jt3h6),
+// fecha automaticamente o carrinho da conversa independentemente de campos faltando
+// e marca a flag fechado_pelo_consultor = 1.
+app.post('/api/webhooks/chatvolt/fechar-carrinho', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const eventType = String(body.eventType || '').trim();
+  const stepId = String(body.stepId || body.step_id || '').trim();
+  const stepName = String(body.stepName || body.step_name || '').trim();
+  const conversationId = String(body.conversationId || body.conversation_id || '').trim();
+  const etapaEsperada = (c.env.CHATVOLT_ETAPA_FECHAR_CONSULTOR || ETAPA_FECHAR_CONSULTOR_PADRAO).trim();
+
+  if (eventType && eventType !== 'STEP_ENTERED') {
+    return c.json({
+      sucesso: true,
+      ignorado: true,
+      motivo: `Evento "${eventType}" ignorado (esperado STEP_ENTERED).`
+    });
+  }
+
+  if (!stepId || stepId !== etapaEsperada) {
+    return c.json({
+      sucesso: true,
+      ignorado: true,
+      motivo: 'Etapa diferente da etapa configurada para fechamento pelo consultor.',
+      stepId: stepId || null,
+      stepId_esperado: etapaEsperada
+    });
+  }
+
+  if (!conversationId) {
+    return c.json({
+      sucesso: false,
+      erro: 'conversationId é obrigatório no payload do webhook.'
+    }, 400);
+  }
+
+  const carrinhoAntes = await obterCarrinho(c.env.DB, conversationId);
+  const jaEstavaFechado = ehFechadoPeloConsultor(carrinhoAntes);
+
+  await fecharCarrinhoPeloConsultor(c.env.DB, {
+    chave: conversationId,
+    conversation_id: conversationId,
+    cliente: String(body.userName || '').trim() || undefined,
+    telefone: String(body.userPhoneNumber || '').trim() || undefined
+  });
+
+  await registrarLogAuditoria(
+    c.env.DB,
+    null,
+    'FECHAR_CARRINHO_WEBHOOK_CONSULTOR',
+    'carrinhos',
+    conversationId,
+    `Carrinho fechado automaticamente via webhook Chatvolt (etapa ${stepId}${stepName ? ` - ${stepName}` : ''}).`
+  );
+
+  return c.json({
+    sucesso: true,
+    mensagem: 'Carrinho fechado automaticamente pelo consultor com sucesso.',
+    conversationId,
+    stepId,
+    fechado_pelo_consultor: true,
+    ja_estava_fechado: jaEstavaFechado
+  });
+});
+
 // Consulta e gestão de Carrinho para o Chatbot
 const handleChatbotCarrinho = async (c: any) => {
   let params: any = {};
@@ -1843,6 +1923,10 @@ const handleChatbotCarrinho = async (c: any) => {
   }
 
   const carrinho = await obterCarrinho(c.env.DB, chave);
+  if (ehFechadoPeloConsultor(carrinho)) {
+    return c.json(respostaFechadoPeloConsultor());
+  }
+
   const atendimento = calcularStatusAtendimento();
   let itensCarrinho: any[] = [];
   try { itensCarrinho = JSON.parse(carrinho?.itens_json || '[]'); } catch {}
@@ -1907,9 +1991,13 @@ const completarCliente = async (db: D1Database, body: any, carrinhoAtual: any, c
 
 // Carrinho como o chatbot recebe nas respostas de item/lote
 const resumoCarrinho = (chave: string, canal: string, itens: any[], dados: any, carrinhoAtual: any) => {
-  const retiradaOuEntrega = dados.retirada_ou_entrega || carrinhoAtual?.retirada_ou_entrega || '';
-  const horarioEntrega = dados.horario_entrega || carrinhoAtual?.horario_entrega || '';
-  const periodoEntrega = dados.periodo_entrega || carrinhoAtual?.periodo_entrega || '';
+  const carrinhoAnterior =
+    carrinhoAtual && carrinhoAtual.status !== 'convertido' && !ehFechadoPeloConsultor(carrinhoAtual)
+      ? carrinhoAtual
+      : null;
+  const retiradaOuEntrega = dados.retirada_ou_entrega || carrinhoAnterior?.retirada_ou_entrega || '';
+  const horarioEntrega = dados.horario_entrega || carrinhoAnterior?.horario_entrega || '';
+  const periodoEntrega = dados.periodo_entrega || carrinhoAnterior?.periodo_entrega || '';
   return {
     chave,
     canal,
@@ -1917,9 +2005,9 @@ const resumoCarrinho = (chave: string, canal: string, itens: any[], dados: any, 
     total_parcial: totalItens(itens),
     itens_count: itens.length,
     ...resumoPrecoItens(itens),
-    data_encomenda: dados.data_encomenda || carrinhoAtual?.data_encomenda || '',
+    data_encomenda: dados.data_encomenda || carrinhoAnterior?.data_encomenda || '',
     retirada_ou_entrega: retiradaOuEntrega,
-    loja: dados.loja || carrinhoAtual?.loja || '',
+    loja: dados.loja || carrinhoAnterior?.loja || '',
     periodo_entrega: periodoEntrega,
     horario_entrega: horarioEntrega,
     ...avisoHorarioEntrega(retiradaOuEntrega, horarioEntrega, periodoEntrega)
@@ -2309,6 +2397,9 @@ const handleChatbotEncomenda = async (c: any) => {
   }
 
   const carrinhoAtual = await obterCarrinho(c.env.DB, chave);
+  if (ehFechadoPeloConsultor(carrinhoAtual)) {
+    return c.json(respostaFechadoPeloConsultor());
+  }
   await salvarCarrinho(c.env.DB, {
     chave,
     conversation_id: params.conversationId || params.conversation_id || chave,
@@ -2514,6 +2605,10 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
   // pedido existente (o cadastro já fechou sozinho, a ferramenta foi chamada
   // de novo...). Item novo no carrinho volta o status para 'aberto'.
   const carrinho = await obterCarrinho(c.env.DB, chave);
+  if (ehFechadoPeloConsultor(carrinho)) {
+    logChatbot('/api/chatbot/pedido', chave, 'FECHADO_PELO_CONSULTOR', 200, inicioMs);
+    return responder(respostaFechadoPeloConsultor());
+  }
   if (carrinho?.status === 'convertido') {
     const existente = await c.env.DB.prepare(
       'SELECT * FROM pedidos WHERE conversation_id = ? ORDER BY data_hora DESC LIMIT 1'
@@ -3302,6 +3397,9 @@ app.all('/', async (c) => {
       return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
     }
     const carrinho = await obterCarrinho(c.env.DB, chave);
+    if (ehFechadoPeloConsultor(carrinho)) {
+      return c.json(respostaFechadoPeloConsultor());
+    }
     return c.json({
       sucesso: true,
       chave,

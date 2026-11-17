@@ -1337,7 +1337,7 @@ export function totalItens(itens: any[]): number {
 
 // Itens atuais do carrinho. Carrinho de pedido já fechado não é reaproveitado.
 export function itensDoCarrinho(carrinho: Carrinho | null): any[] {
-  if (!carrinho || carrinho.status === 'convertido' || !carrinho.itens_json) return [];
+  if (!carrinho || carrinho.status === 'convertido' || Number(carrinho.fechado_pelo_consultor) === 1 || !carrinho.itens_json) return [];
   try {
     const itens = JSON.parse(carrinho.itens_json);
     return Array.isArray(itens) ? itens : [];

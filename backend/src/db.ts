@@ -683,6 +683,7 @@ export type DadosCarrinho = {
   horario_entrega?: string;
   canal?: string;
   status?: string;
+  fechado_pelo_consultor?: number;
 };
 
 // Statement do upsert, separado para poder entrar num db.batch() (transação)
@@ -691,8 +692,8 @@ export function stmtSalvarCarrinho(db: D1Database, carrinho: DadosCarrinho): D1P
     INSERT INTO carrinhos (
       chave, conversation_id, telefone, cliente, endereco, itens_json, total_parcial,
       data_encomenda, retirada_ou_entrega, loja, periodo_entrega, horario_entrega, canal,
-      status, ultima_atualizacao
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'aberto'), datetime('now', 'localtime'))
+      status, fechado_pelo_consultor, ultima_atualizacao
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'aberto'), ?, datetime('now', 'localtime'))
     ON CONFLICT(chave) DO UPDATE SET
       conversation_id = COALESCE(excluded.conversation_id, carrinhos.conversation_id),
       telefone = COALESCE(excluded.telefone, carrinhos.telefone),
@@ -700,13 +701,36 @@ export function stmtSalvarCarrinho(db: D1Database, carrinho: DadosCarrinho): D1P
       endereco = COALESCE(excluded.endereco, carrinhos.endereco),
       itens_json = excluded.itens_json,
       total_parcial = excluded.total_parcial,
-      data_encomenda = COALESCE(excluded.data_encomenda, carrinhos.data_encomenda),
-      retirada_ou_entrega = COALESCE(excluded.retirada_ou_entrega, carrinhos.retirada_ou_entrega),
-      loja = COALESCE(excluded.loja, carrinhos.loja),
-      periodo_entrega = COALESCE(excluded.periodo_entrega, carrinhos.periodo_entrega),
-      horario_entrega = COALESCE(excluded.horario_entrega, carrinhos.horario_entrega),
-      canal = COALESCE(excluded.canal, carrinhos.canal),
+      data_encomenda = CASE
+        WHEN (carrinhos.status = 'convertido' OR carrinhos.fechado_pelo_consultor = 1) AND excluded.status = 'aberto' THEN excluded.data_encomenda
+        ELSE COALESCE(excluded.data_encomenda, carrinhos.data_encomenda)
+      END,
+      retirada_ou_entrega = CASE
+        WHEN (carrinhos.status = 'convertido' OR carrinhos.fechado_pelo_consultor = 1) AND excluded.status = 'aberto' THEN excluded.retirada_ou_entrega
+        ELSE COALESCE(excluded.retirada_ou_entrega, carrinhos.retirada_ou_entrega)
+      END,
+      loja = CASE
+        WHEN (carrinhos.status = 'convertido' OR carrinhos.fechado_pelo_consultor = 1) AND excluded.status = 'aberto' THEN excluded.loja
+        ELSE COALESCE(excluded.loja, carrinhos.loja)
+      END,
+      periodo_entrega = CASE
+        WHEN (carrinhos.status = 'convertido' OR carrinhos.fechado_pelo_consultor = 1) AND excluded.status = 'aberto' THEN excluded.periodo_entrega
+        ELSE COALESCE(excluded.periodo_entrega, carrinhos.periodo_entrega)
+      END,
+      horario_entrega = CASE
+        WHEN (carrinhos.status = 'convertido' OR carrinhos.fechado_pelo_consultor = 1) AND excluded.status = 'aberto' THEN excluded.horario_entrega
+        ELSE COALESCE(excluded.horario_entrega, carrinhos.horario_entrega)
+      END,
+      canal = CASE
+        WHEN (carrinhos.status = 'convertido' OR carrinhos.fechado_pelo_consultor = 1) AND excluded.status = 'aberto' THEN excluded.canal
+        ELSE COALESCE(excluded.canal, carrinhos.canal)
+      END,
       status = COALESCE(excluded.status, carrinhos.status),
+      fechado_pelo_consultor = CASE
+        WHEN excluded.fechado_pelo_consultor = 1 THEN 1
+        WHEN excluded.status = 'aberto' THEN 0
+        ELSE carrinhos.fechado_pelo_consultor
+      END,
       ultima_atualizacao = datetime('now', 'localtime')
   `;
 
@@ -724,12 +748,43 @@ export function stmtSalvarCarrinho(db: D1Database, carrinho: DadosCarrinho): D1P
     carrinho.periodo_entrega || null,
     carrinho.horario_entrega || null,
     carrinho.canal || null,
-    carrinho.status || 'aberto'
+    carrinho.status || 'aberto',
+    carrinho.fechado_pelo_consultor ? 1 : 0
   );
 }
 
 export async function salvarCarrinho(db: D1Database, carrinho: DadosCarrinho): Promise<void> {
   await stmtSalvarCarrinho(db, carrinho).run();
+}
+
+// Fecha automaticamente o carrinho via webhook do consultor (Chatvolt), mesmo que faltem dados/itens
+export async function fecharCarrinhoPeloConsultor(
+  db: D1Database,
+  dados: {
+    chave: string;
+    conversation_id: string;
+    cliente?: string;
+    telefone?: string;
+  }
+): Promise<void> {
+  await db.prepare(`
+    INSERT INTO carrinhos (
+      chave, conversation_id, telefone, cliente, itens_json, total_parcial,
+      status, fechado_pelo_consultor, ultima_atualizacao
+    ) VALUES (?, ?, ?, ?, '[]', 0.0, 'convertido', 1, datetime('now', 'localtime'))
+    ON CONFLICT(chave) DO UPDATE SET
+      conversation_id = COALESCE(excluded.conversation_id, carrinhos.conversation_id),
+      telefone = COALESCE(NULLIF(carrinhos.telefone, ''), excluded.telefone),
+      cliente = COALESCE(NULLIF(carrinhos.cliente, ''), excluded.cliente),
+      status = 'convertido',
+      fechado_pelo_consultor = 1,
+      ultima_atualizacao = datetime('now', 'localtime')
+  `).bind(
+    dados.chave,
+    dados.conversation_id,
+    dados.telefone || null,
+    dados.cliente || null
+  ).run();
 }
 
 // Esvazia o carrinho e apaga os dados da encomenda e o canal. O upsert acima
@@ -740,7 +795,7 @@ export async function limparCarrinho(db: D1Database, chave: string): Promise<voi
       itens_json = '[]', total_parcial = 0,
       data_encomenda = NULL, retirada_ou_entrega = NULL, loja = NULL,
       periodo_entrega = NULL, horario_entrega = NULL, canal = NULL,
-      status = 'aberto', ultima_atualizacao = datetime('now', 'localtime')
+      status = 'aberto', fechado_pelo_consultor = 0, ultima_atualizacao = datetime('now', 'localtime')
     WHERE chave = ?
   `).bind(chave).run();
 }

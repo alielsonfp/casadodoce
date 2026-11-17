@@ -8,6 +8,8 @@ export interface Env {
   CHATVOLT_ETAPA_VENDA_FECHADA?: string;
   // etapa do CRM "Cadastro para finalizar pedido"; vazia = a API não transfere
   CHATVOLT_ETAPA_CADASTRO?: string;
+  // etapa do CRM onde o consultor finaliza o pedido (webhook fecha o carrinho automaticamente)
+  CHATVOLT_ETAPA_FECHAR_CONSULTOR?: string;
   JWT_SECRET: string;
   BASE_URL_MIDIA: string;
   ADMIN_EMAIL?: string;
@@ -95,6 +97,7 @@ export interface Carrinho {
   canal?: string;
   // aguardando_cadastro: o fechamento pediu cadastro; o cadastro fecha o pedido
   status: 'aberto' | 'abandonado' | 'convertido' | 'aguardando_cadastro';
+  fechado_pelo_consultor?: number;
   ultima_atualizacao?: string;
 }
 

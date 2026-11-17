@@ -189,7 +189,14 @@ export const CartsMonitor: React.FC = () => {
                         </span>
                       </div>
                     </div>
-                    <StatusBadge status={cart.status} size="sm" />
+                    <div className="flex flex-col items-end gap-1">
+                      <StatusBadge status={cart.status} size="sm" />
+                      {Number(cart.fechado_pelo_consultor) === 1 && (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/35 text-[10px] font-semibold whitespace-nowrap">
+                          Fechado pelo Consultor
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {/* Detalhes da Encomenda */}

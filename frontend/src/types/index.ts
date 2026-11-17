@@ -87,6 +87,7 @@ export interface Cart {
   loja?: string;
   canal?: string;
   status: 'aberto' | 'abandonado' | 'convertido' | 'aguardando_cadastro';
+  fechado_pelo_consultor?: number;
   ultima_atualizacao?: string;
 }
 
