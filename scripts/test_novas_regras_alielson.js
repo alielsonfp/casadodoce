@@ -77,7 +77,7 @@ assert.strictEqual(semData.valido, false);
 assert.strictEqual(semData.codigo, 'ATENDIMENTO_HUMANO_NECESSARIO');
 console.log('  ✅ [PASS] Sem data_encomenda: bloqueia com ATENDIMENTO_HUMANO_NECESSARIO');
 
-// Domingo: 2027-03-07 é domingo - retirada/entrega permitidas das 08:00 às 20:30
+// Domingo: 2027-03-07 é domingo - retirada das 09:00 às 20:30
 const pedidoDomingo = validarDataHorarioPedido({
   data_encomenda: '2027-03-07',
   retirada_ou_entrega: 'retirada'

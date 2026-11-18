@@ -467,6 +467,7 @@ const NUMERO_POR_EXTENSO: Record<string, string> = { '2': 'dois', '4': 'quatro' 
 const tokensComparaveis = (texto: string) =>
   chaveNome(texto).split(' ').filter(t => t && !DESCRITORES.has(t)).map(t => NUMERO_POR_EXTENSO[t] || t);
 
+const PALAVRAS_SEM_SABOR = new Set(['bolo', 'torta', 'doce', 'mini', 'sem', 'lactose', 'trigo', 'farinha', 'gluten', 'diet', 'zero']);
 async function sugerirParecidos(db: D1Database, canal: Canal, texto: string): Promise<Produto[]> {
   const pedidos = unicos(tokensComparaveis(texto));
   if (pedidos.length < 2) return [];
@@ -474,7 +475,12 @@ async function sugerirParecidos(db: D1Database, canal: Canal, texto: string): Pr
     const doProduto = new Set(tokensComparaveis(p.nome));
     return pedidos.filter(t => doProduto.has(t)).length;
   };
-  const candidatos = (await buscarProdutosPorAlgumaPalavra(db, pedidos, canal)).map(p => ({ p, n: pontos(p) }));
+  // parecido tem que ter o sabor: "bolo pamonha sem lactose" não sugere bolo de cenoura sem lactose
+  const sabores = pedidos.filter(t => !PALAVRAS_SEM_SABOR.has(t));
+  const temSabor = (p: Produto) => tokensComparaveis(p.nome).some(t => sabores.includes(t));
+  const candidatos = (await buscarProdutosPorAlgumaPalavra(db, pedidos, canal))
+    .filter(temSabor)
+    .map(p => ({ p, n: pontos(p) }));
   const melhor = Math.max(0, ...candidatos.map(c => c.n));
   if (melhor < 2) return [];
   const escolhidos = candidatos.filter(c => c.n === melhor).map(c => c.p);
@@ -957,9 +963,12 @@ function morangoCamuflado(entrada: EntradaItem): EntradaItem | PendenciaItem | n
 // o nome da linha ("camuflados"): segue o fluxo normal.
 const LINHAS_POR_PALAVRA: Array<{ classe: string; catalogo: string; palavras: RegExp }> = [
   { classe: 'doces camuflados', catalogo: 'Doces', palavras: /\bcamuflad[oa]s?\b/ },
-  { classe: 'copinho trufado', catalogo: 'Doces', palavras: /\bcopinhos?\s+trufad[oa]s?\b/ }
+  { classe: 'copinho trufado', catalogo: 'Doces', palavras: /\bcopinhos?\s+trufad[oa]s?\b/ },
+  // "brigadeiro ao leite gourmet": a linha Doces gourmet; "torta brigadeiro gourmet" e
+  // "brownie gourmet" não têm par na linha e seguem o fluxo normal
+  { classe: 'doces gourmet', catalogo: 'Doces', palavras: /\bgourmets?\b/ }
 ];
-const PALAVRAS_DE_LINHA = new Set(['camuflado', 'camuflada', 'copinho', 'trufado', 'trufada']);
+const PALAVRAS_DE_LINHA = new Set(['camuflado', 'camuflada', 'copinho', 'trufado', 'trufada', 'gourmet']);
 const semLinha = (texto: string) =>
   chaveNome(texto).split(' ').filter(t => t && !PALAVRAS_DE_LINHA.has(t) && !DESCRITORES.has(t)).join(' ');
 
@@ -1092,10 +1101,13 @@ async function sugerirTortas(db: D1Database, canal: Canal, nome: string, variaca
   const texto = `${nome} ${variacao}`;
   if (!chaveNome(texto).split(' ').includes('bolo')) return p;
   const pedidos = unicos(tokensComparaveis(texto.replace(/\bbolos?\b/gi, 'torta')));
-  if (!pedidos.some(t => !SO_RESTRICAO.has(t))) return p;
+  // o sabor não vem do que é restrição: "sem leite" não é sabor (achava TORTA QUATRO LEITES)
+  const sabores = unicos(tokensComparaveis(texto.replace(/\bbolos?\b/gi, 'torta').replace(/\bsem\s+(?:farinha\s+de\s+)?\S+/gi, ' ')))
+    .filter(t => !SO_RESTRICAO.has(t));
+  if (!sabores.length) return p;
   const pontos = (prod: Produto) => {
     const doProduto = new Set(tokensComparaveis(prod.nome));
-    return { total: pedidos.filter(t => t !== 'torta' && doProduto.has(t)).length, sabor: pedidos.some(t => !SO_RESTRICAO.has(t) && doProduto.has(t)) };
+    return { total: pedidos.filter(t => t !== 'torta' && doProduto.has(t)).length, sabor: sabores.some(t => doProduto.has(t)) };
   };
   const tortas = (await buscarProdutosPorAlgumaPalavra(db, pedidos, canal))
     .filter(prod => tokensComparaveis(prod.nome)[0] === 'torta')
@@ -1245,7 +1257,11 @@ export async function resolverItem(
   const qtd = resolverQuantidade(p, entrada, exigirQuantidade);
   if (!qtd.ok) return qtd;
   // descricao_personalizacao (tema, decoração, frase) entra na observação: não pode se perder
-  const observacao = unicos([entrada.observacao, entrada.descricao_personalizacao].map(v => String(v || '').trim())).join('; ');
+  // doce fino é um produto só para todos os modelos: o modelo que o cliente pediu
+  // ("concha fechada branca") vai na observação para a produção saber qual fazer
+  const modeloDoceFino = normalizeText(p.classe || '') === 'doces finos' && !/^(doces?\s+finos?|dfs?)$/.test(normalizeText(nome))
+    ? `Modelo: ${nome}` : '';
+  const observacao = unicos([modeloDoceFino, entrada.observacao, entrada.descricao_personalizacao].map(v => String(v || '').trim())).join('; ');
   return { ok: true, item: montarItem(p, qtd.quantidade, qtd.unidade, observacao), produto: p };
 }
 

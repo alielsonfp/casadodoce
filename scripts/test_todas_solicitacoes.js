@@ -104,7 +104,7 @@ import { parseQuantidadeItem, validarDataHorarioPedido } from '../backend/src/bu
 const qtdFrac = parseQuantidadeItem('0.5');
 assert(qtdFrac.valida === true && qtdFrac.valor === 0.5, `T6: Leitura de quantidade fracionada ('0.5' -> 0.5 kg)`);
 
-// T7: Validação de horário - Domingo permitido para retirada/entrega (08:00-20:30)
+// T7: Validação de horário - Domingo permitido para retirada (09:00-20:30)
 const domingoVal = validarDataHorarioPedido({
   data_encomenda: '2026-09-27', // Domingo
   horario_entrega: '14:00',

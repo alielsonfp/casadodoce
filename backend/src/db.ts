@@ -138,7 +138,16 @@ const SYNONYM_MAP: Record<string, string> = {
 const FRASES_SINONIMAS: Array<[RegExp, string]> = [
   [/\bbolos?\s+(?:para|pra|de)\s+cortes?\b/g, 'torta'],
   // "morango camuflado" é o doce especial de morango (ao leite ou branco)
-  [/\bmorangos?\s+camuflad[oa]s?\b/g, 'morango especial']
+  [/\bmorangos?\s+camuflad[oa]s?\b/g, 'morango especial'],
+  // "caju tradicional" é o doce simples de caju (Graciele, 18/11)
+  [/\bcajus?\s+tradiciona(?:l|is)\b/g, 'cajuzinho'],
+  // "sem leite" = sem lactose
+  [/\bsem\s+leite\b/g, 'sem lactose'],
+  // "trufa branca" = trufa de chocolate branco; "mini maçã do amor" = mini maçã caramelizada
+  [/\b(mini\s+)?trufas?\s+brancas?\b/g, '$1trufa chocolate branco'],
+  [/\bmini\s+macas?\s+do\s+amor\b/g, 'mini maca caramelizada'],
+  // modelos dos doces finos (só fotos no catálogo; um produto para todos): "concha fechada branca"
+  [/\bconchas?\b(?:\s+(?:fechad|abert)[oa]s?)?(?:\s+(?:branc|pret)[oa]s?)?(?:\s+(?:d[oa]s?\s+)?doces?\s+finos?)?/g, 'doce fino']
 ];
 
 export function sanitizarTermoBusca(termo: string): string {
@@ -1348,9 +1357,43 @@ export async function buscarClientePorNome(db: D1Database, termoNome: string): P
   return matches;
 }
 
+// Busca sem acento: o termo chega sem acento ("joao"), mas o cadastro tem ("JOÃO") e o LOWER
+// do SQLite só mexe em A-Z. Tira os acentos da coluna na própria consulta (sem coluna nova).
+const ACENTOS_SQL: Array<[string, string]> = [
+  ['áàâãäÁÀÂÃÄ', 'a'], ['éèêëÉÈÊË', 'e'], ['íìîïÍÌÎÏ', 'i'], ['óòôõöÓÒÔÕÖ', 'o'],
+  ['úùûüÚÙÛÜ', 'u'], ['çÇ', 'c'], ['ñÑ', 'n']
+];
+function semAcentoSql(coluna: string): string {
+  let expr = `IFNULL(${coluna}, '')`;
+  for (const [letras, base] of ACENTOS_SQL) {
+    for (const letra of letras) expr = `REPLACE(${expr}, '${letra}', '${base}')`;
+  }
+  return `LOWER(${expr})`;
+}
+
+// PJ = tipo PJ, ou tipo vazio com CNPJ (mesma regra da tela: importados vieram sem tipo)
+const CLIENTE_EH_PJ = `(UPPER(IFNULL(tipo_pessoa, '')) = 'PJ' OR (IFNULL(tipo_pessoa, '') = '' AND IFNULL(cnpj, '') != ''))`;
+// cliente com pedido: telefone principal ou adicional igual (8 últimos dígitos) ao de algum pedido
+const CLIENTE_COM_PEDIDO = `(telefone_sufixo8 IN (SELECT value FROM json_each(?)) OR id IN (SELECT cliente_id FROM clientes_telefones WHERE telefone_sufixo8 IN (SELECT value FROM json_each(?))))`;
+
+async function sufixosComPedido(db: D1Database): Promise<string> {
+  const { results } = await db.prepare(`SELECT telefone FROM pedidos WHERE telefone IS NOT NULL AND telefone != ''`)
+    .all<{ telefone: string }>();
+  return JSON.stringify(Array.from(new Set((results || []).map(p => extrairSufixo8(p.telefone)).filter(s => s.length === 8))));
+}
+
+export type FiltrosClientes = {
+  termo?: string;
+  limite?: number;
+  offset?: number;
+  tipo?: string;        // 'PF' | 'PJ'
+  revenda?: string;     // 'sim' | 'nao'
+  com_pedidos?: boolean;
+};
+
 export async function listarClientes(
   db: D1Database,
-  filtros: { termo?: string; limite?: number; offset?: number } = {},
+  filtros: FiltrosClientes = {},
   cache?: KVNamespace
 ): Promise<{ total: number; clientes: Cliente[] }> {
   let whereClauses: string[] = [];
@@ -1363,12 +1406,25 @@ export async function listarClientes(
     const numLimpo = filtros.termo.replace(/\D/g, '');
 
     if (sufixo8.length >= 6) {
-      whereClauses.push('(telefone_sufixo8 LIKE ? OR telefone_clean LIKE ? OR LOWER(nome) LIKE ? OR cpf LIKE ? OR cnpj LIKE ? OR id IN (SELECT cliente_id FROM clientes_telefones WHERE telefone_sufixo8 LIKE ? OR telefone_clean LIKE ?))');
+      whereClauses.push(`(telefone_sufixo8 LIKE ? OR telefone_clean LIKE ? OR ${semAcentoSql('nome')} LIKE ? OR cpf LIKE ? OR cnpj LIKE ? OR id IN (SELECT cliente_id FROM clientes_telefones WHERE telefone_sufixo8 LIKE ? OR telefone_clean LIKE ?))`);
       params.push(`%${sufixo8}%`, `%${telLimpo}%`, `%${termoLimpo}%`, `%${numLimpo}%`, `%${numLimpo}%`, `%${sufixo8}%`, `%${telLimpo}%`);
     } else {
-      whereClauses.push('(LOWER(nome) LIKE ? OR LOWER(endereco) LIKE ? OR LOWER(cidade) LIKE ? OR LOWER(razao_social) LIKE ? OR LOWER(nome_fantasia) LIKE ? OR cpf LIKE ? OR cnpj LIKE ?)');
-      params.push(`%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${numLimpo}%`, `%${numLimpo}%`);
+      const doc = numLimpo ? ' OR cpf LIKE ? OR cnpj LIKE ?' : '';
+      whereClauses.push(`(${['nome', 'endereco', 'cidade', 'razao_social', 'nome_fantasia'].map(c => `${semAcentoSql(c)} LIKE ?`).join(' OR ')}${doc})`);
+      params.push(`%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`, `%${termoLimpo}%`);
+      if (numLimpo) params.push(`%${numLimpo}%`, `%${numLimpo}%`);
     }
+  }
+
+  const tipo = String(filtros.tipo || '').toUpperCase();
+  if (tipo === 'PJ') whereClauses.push(CLIENTE_EH_PJ);
+  if (tipo === 'PF') whereClauses.push(`NOT ${CLIENTE_EH_PJ}`);
+  if (filtros.revenda === 'sim') whereClauses.push('revenda_aprovada = 1');
+  if (filtros.revenda === 'nao') whereClauses.push('IFNULL(revenda_aprovada, 0) = 0');
+  if (filtros.com_pedidos) {
+    const sufixos = await sufixosComPedido(db);
+    whereClauses.push(CLIENTE_COM_PEDIDO);
+    params.push(sufixos, sufixos);
   }
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
@@ -1427,6 +1483,73 @@ async function contarPedidosDosClientes(db: D1Database, clientes: Cliente[]): Pr
       porId.get(id)!.total_pedidos! += 1;
     }
   }
+}
+
+// Números dos cards da tela de clientes (todos os clientes, não só a página)
+export async function resumoClientes(db: D1Database, cache?: KVNamespace): Promise<{ total: number; revendedores: number; compradores: number }> {
+  let total = cache ? Number(await cache.get('clientes_total').catch(() => null)) : NaN;
+  if (!Number.isFinite(total) || total <= 0) {
+    total = (await db.prepare('SELECT COUNT(*) AS n FROM clientes').first<{ n: number }>())?.n || 0;
+    if (cache) await cache.put('clientes_total', String(total), { expirationTtl: 600 }).catch(() => {});
+  }
+  const revendedores = (await db.prepare('SELECT COUNT(*) AS n FROM clientes WHERE revenda_aprovada = 1').first<{ n: number }>())?.n || 0;
+  const sufixos = await sufixosComPedido(db);
+  const compradores = (await db.prepare(`SELECT COUNT(*) AS n FROM clientes WHERE ${CLIENTE_COM_PEDIDO}`)
+    .bind(sufixos, sufixos).first<{ n: number }>())?.n || 0;
+  return { total, revendedores, compradores };
+}
+
+export type ConversaSemCadastro = {
+  telefone: string;
+  nome: string;
+  canal: string;
+  status: string;
+  total: number;
+  ultima_atualizacao: string;
+  conversation_id: string | null;
+};
+
+// Quem montou carrinho ou fez pedido pelo WhatsApp nos últimos dias e não tem cadastro com
+// esse número (nem como telefone adicional): foi atendido como Cliente mesmo se for revendedor.
+export async function listarConversasSemCadastro(db: D1Database, dias = 30, limite = 100): Promise<ConversaSemCadastro[]> {
+  const { results } = await db.prepare(`
+    SELECT conversation_id, telefone, cliente, canal, status, total_parcial, ultima_atualizacao
+    FROM carrinhos
+    WHERE telefone IS NOT NULL AND telefone != ''
+      AND ultima_atualizacao >= datetime('now', 'localtime', ?)
+      AND (total_parcial > 0 OR status = 'convertido')
+    ORDER BY ultima_atualizacao DESC
+    LIMIT 2000
+  `).bind(`-${Math.max(1, Math.min(dias, 365))} days`).all<any>();
+
+  // um por número (o mais recente)
+  const porSufixo = new Map<string, any>();
+  for (const r of results || []) {
+    const sufixo = extrairSufixo8(String(r.telefone));
+    if (sufixo.length === 8 && !porSufixo.has(sufixo)) porSufixo.set(sufixo, r);
+  }
+  if (porSufixo.size === 0) return [];
+
+  const lista = JSON.stringify(Array.from(porSufixo.keys()));
+  const { results: cadastrados } = await db.prepare(`
+    SELECT telefone_sufixo8 AS s FROM clientes WHERE telefone_sufixo8 IN (SELECT value FROM json_each(?))
+    UNION
+    SELECT telefone_sufixo8 AS s FROM clientes_telefones WHERE telefone_sufixo8 IN (SELECT value FROM json_each(?))
+  `).bind(lista, lista).all<{ s: string }>();
+  const comCadastro = new Set((cadastrados || []).map(r => r.s));
+
+  return Array.from(porSufixo.entries())
+    .filter(([sufixo]) => !comCadastro.has(sufixo))
+    .slice(0, limite)
+    .map(([, r]) => ({
+      telefone: limparTelefone(String(r.telefone)),
+      nome: String(r.cliente || '').trim(),
+      canal: String(r.canal || 'Cliente'),
+      status: String(r.status || ''),
+      total: Number(r.total_parcial) || 0,
+      ultima_atualizacao: String(r.ultima_atualizacao || ''),
+      conversation_id: r.conversation_id || null
+    }));
 }
 
 // --- cadastro com CEP: constantes e funções auxiliares ---

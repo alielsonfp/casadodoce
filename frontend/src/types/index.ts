@@ -157,3 +157,14 @@ export interface Customer {
   total_pedidos?: number;
   telefones_extras?: string[];
 }
+
+// Número que pediu pelo WhatsApp e não tem cadastro (GET /api/admin/clientes-sem-cadastro)
+export interface ConversaSemCadastro {
+  telefone: string;
+  nome: string;
+  canal: string;
+  status: string;
+  total: number;
+  ultima_atualizacao: string;
+  conversation_id: string | null;
+}

@@ -180,7 +180,7 @@ export interface ValidacaoHorarioResultado {
   mensagem?: string;
 }
 
-const MENSAGEM_EXPEDIENTE = 'Entregas: segunda a sábado das 09:00 às 18:00 (entrega no domingo só combinando com a equipe). Retiradas na loja: segunda a sexta das 07:00 às 20:30; sábado e domingo das 08:00 às 20:30. Feriados não estão disponíveis.';
+const MENSAGEM_EXPEDIENTE = 'Entregas: segunda a sábado das 09:00 às 18:00 (entrega no domingo só combinando com a equipe). Retiradas na loja: segunda a sábado das 08:30 às 20:30; domingo das 09:00 às 20:30. Feriados não estão disponíveis.';
 
 function invalido(codigo: string, erro: string, atendimento_humano = false, mensagem?: string): ValidacaoHorarioResultado {
   return { valido: false, codigo, atendimento_humano, erro, mensagem: mensagem || erro };
@@ -193,7 +193,7 @@ function paraIso(d: Date): string {
 // Janelas de entrega e de retirada, separadas do atendimento humano
 // (calcularStatusAtendimento, o chat fecha às 18:00):
 // - entrega: seg-sáb 09:00-18:00 (18:00 incluso), domingo vai para a equipe (ENTREGA_DOMINGO, atendimento humano);
-// - retirada (ou tipo ainda não informado): seg-sex 07:00-20:30, sáb/dom 08:00-20:30 (20:30 exclusivo).
+// - retirada (ou tipo ainda não informado): seg-sáb 08:30-20:30, domingo 09:00-20:30 (20:30 exclusivo).
 // Recebe data AAAA-MM-DD e horário HH:mm já validados; feriado fica com quem chama.
 export function validarJanelaHorario(data_encomenda: string, horario_entrega: string, retirada_ou_entrega?: string | null): ValidacaoHorarioResultado {
   const min = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
@@ -211,7 +211,8 @@ export function validarJanelaHorario(data_encomenda: string, horario_entrega: st
     }
     return { valido: true };
   }
-  const abertura = diaSemana === 0 || diaSemana === 6 ? min('08:00') : min('07:00');
+  // loja de Cocal do Sul (Graciele, 18/11): seg-sáb 08:30-20:30, domingo 09:00-20:30, sem fechar ao meio-dia
+  const abertura = diaSemana === 0 ? min('09:00') : min('08:30');
   if (minutosSolicitado < abertura || minutosSolicitado >= min('20:30')) {
     return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'O horário de retirada está fora da janela de retiradas.', false, MENSAGEM_EXPEDIENTE);
   }

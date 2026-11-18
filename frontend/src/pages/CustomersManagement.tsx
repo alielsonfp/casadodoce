@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../services/api';
 import { Customer, Order } from '../types';
@@ -8,6 +8,8 @@ import {
   Building2,
   Calendar,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Edit2,
   ExternalLink,
@@ -18,15 +20,23 @@ import {
   Phone,
   RefreshCw,
   Search,
-  ShieldCheck,
   ShoppingBag,
   Store,
   Trash2,
   User,
   UserPlus,
+  UserX,
   Users,
   X
 } from 'lucide-react';
+
+const POR_PAGINA = 50;
+
+// "554899648766" -> "4899648766": o maskPhone corta em 11 dígitos antes de tirar o 55
+function semDDI(tel: string) {
+  const d = (tel || '').replace(/\D/g, '');
+  return d.startsWith('55') && d.length >= 12 ? d.slice(2) : d;
+}
 import { StatusBadge } from '../components/StatusBadge';
 
 // --- MÁSCARAS E VALIDAÇÕES UTILITÁRIAS ---
@@ -133,7 +143,15 @@ export const CustomersManagement: React.FC = () => {
   const { role } = useAuth();
   const queryClient = useQueryClient();
 
+  // o que está no campo; a busca só roda 400 ms depois de parar de digitar
+  const [buscaDigitada, setBuscaDigitada] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+  const [filtroTipo, setFiltroTipo] = useState<'' | 'PF' | 'PJ'>('');
+  const [filtroRevenda, setFiltroRevenda] = useState<'' | 'sim' | 'nao'>('');
+  const [soComPedidos, setSoComPedidos] = useState(false);
+  const [pagina, setPagina] = useState(0);
+  const [semCadastroAberto, setSemCadastroAberto] = useState(false);
+  const [revendaForm, setRevendaForm] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
@@ -168,17 +186,66 @@ export const CustomersManagement: React.FC = () => {
   const [buscandoCep, setBuscandoCep] = useState(false);
   const [formError, setFormError] = useState('');
 
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const termo = buscaDigitada.trim();
+      if (termo !== searchTerm) {
+        setSearchTerm(termo);
+        setPagina(0);
+      }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [buscaDigitada, searchTerm]);
+
   // 1. Query: Listar Clientes
   const {
     data: customersData,
     isLoading,
     isFetching
   } = useQuery({
-    queryKey: ['clientes', searchTerm],
+    queryKey: ['clientes', 'lista', searchTerm, filtroTipo, filtroRevenda, soComPedidos, pagina],
     // sem recarga automática: cada carregamento lê a base de clientes e de pedidos
     // (limite diário de leituras do D1); atualiza ao abrir, buscar ou salvar
-    queryFn: () => api.getCustomers({ termo: searchTerm, limite: 100 })
+    queryFn: () => api.getCustomers({
+      termo: searchTerm,
+      limite: POR_PAGINA,
+      offset: pagina * POR_PAGINA,
+      tipo: filtroTipo,
+      revenda: filtroRevenda,
+      com_pedidos: soComPedidos
+    }),
+    placeholderData: (anterior) => anterior
   });
+
+  // Cards: contam todos os clientes, não só a página
+  const { data: resumo } = useQuery({
+    queryKey: ['clientes', 'resumo'],
+    queryFn: () => api.getCustomersSummary()
+  });
+
+  // Números que pediram pelo WhatsApp sem cadastro: só carrega quando o painel abre
+  const {
+    data: semCadastroData,
+    isLoading: carregandoSemCadastro
+  } = useQuery({
+    queryKey: ['clientes', 'sem-cadastro'],
+    queryFn: () => api.getConversationsWithoutCustomer(30),
+    enabled: semCadastroAberto
+  });
+
+  const mudarFiltro = (aplicar: () => void) => {
+    aplicar();
+    setPagina(0);
+  };
+  const limparFiltros = () => {
+    setBuscaDigitada('');
+    setSearchTerm('');
+    setFiltroTipo('');
+    setFiltroRevenda('');
+    setSoComPedidos(false);
+    setPagina(0);
+  };
+  const temFiltro = !!(searchTerm || filtroTipo || filtroRevenda || soComPedidos);
 
   // 2. Query: Detalhes e Pedidos do Cliente Selecionado
   const {
@@ -193,11 +260,16 @@ export const CustomersManagement: React.FC = () => {
   // 3. Mutations: Criar e Editar
   const saveMutation = useMutation({
     mutationFn: async (dados: Partial<Customer>) => {
-      if (editingCustomer) {
-        return await api.updateCustomer(editingCustomer.id, dados);
-      } else {
-        return await api.createCustomer(dados);
+      const salvo = editingCustomer
+        ? await api.updateCustomer(editingCustomer.id, dados)
+        : await api.createCustomer(dados);
+      // aprovação de revenda marcada no formulário (só admin): usa a mesma rota do botão
+      // da lojinha, que registra quem aprovou e troca o canal da última conversa
+      const id = salvo?.cliente?.id;
+      if (role === 'admin' && id && revendaForm !== !!salvo.cliente.revenda_aprovada) {
+        await api.setCustomerRevenda(id, revendaForm, revendaForm ? 'Aprovado no cadastro' : 'Revogado no cadastro');
       }
+      return salvo;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['clientes'] });
@@ -272,12 +344,22 @@ Motivo (opcional):`,
       bloco: ''
     });
     setTelefonesExtras([]);
+    setRevendaForm(false);
     setFormError('');
   };
 
-  const handleOpenCreate = () => {
+  // prefill: vindo de "Conversas sem cadastro" (nome do WhatsApp e telefone da conversa)
+  const handleOpenCreate = (prefill?: { nome?: string; telefone?: string; revenda?: boolean }) => {
     setEditingCustomer(null);
     resetForm();
+    if (prefill) {
+      setFormData(prev => ({
+        ...prev,
+        nome: prefill.nome || '',
+        telefone: prefill.telefone ? maskPhone(semDDI(prefill.telefone)) : ''
+      }));
+      setRevendaForm(!!prefill.revenda);
+    }
     setModalOpen(true);
   };
 
@@ -294,7 +376,7 @@ Motivo (opcional):`,
       documento: cli.documento || '',
       data_nascimento: cli.data_nascimento || '',
       email: cli.email || '',
-      telefone: cli.telefone ? maskPhone(cli.telefone) : '',
+      telefone: cli.telefone ? maskPhone(semDDI(cli.telefone)) : '',
       cep: cli.cep ? maskCEP(cli.cep) : '',
       logradouro: cli.logradouro || '',
       numero: cli.numero || '',
@@ -307,7 +389,8 @@ Motivo (opcional):`,
       apartamento: cli.apartamento || '',
       bloco: cli.bloco || ''
     });
-    setTelefonesExtras((cli.telefones_extras || []).map(maskPhone));
+    setTelefonesExtras((cli.telefones_extras || []).map(t => maskPhone(semDDI(t))));
+    setRevendaForm(!!cli.revenda_aprovada);
     setFormError('');
     setModalOpen(true);
   };
@@ -419,7 +502,15 @@ Motivo (opcional):`,
 
   const clientes = customersData?.clientes || [];
   const total = customersData?.total || 0;
-  const clientesComPedidos = clientes.filter(c => (c.total_pedidos || 0) > 0).length;
+  const totalPaginas = Math.max(1, Math.ceil(total / POR_PAGINA));
+  const semCadastro = semCadastroData?.conversas || [];
+
+  const botaoFiltro = (ativo: boolean) =>
+    `px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+      ativo
+        ? 'bg-vinho/30 border-vinho-light text-amber-200'
+        : 'bg-slate-900/80 border-slate-700/80 text-slate-400 hover:text-slate-200'
+    }`;
 
   return (
     <div className="space-y-6">
@@ -436,7 +527,7 @@ Motivo (opcional):`,
         </div>
 
         <button
-          onClick={handleOpenCreate}
+          onClick={() => handleOpenCreate()}
           className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-vinho to-vinho-light hover:from-vinho-light hover:to-vinho text-white rounded-xl font-medium shadow-md shadow-vinho/30 transition-all active:scale-95"
         >
           <UserPlus className="w-5 h-5" />
@@ -444,7 +535,7 @@ Motivo (opcional):`,
         </button>
       </div>
 
-      {/* Cards de Métricas */}
+      {/* Cards de Métricas (todos os clientes, não só a página) */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-[#0f172a]/90 border border-slate-800 p-5 rounded-xl flex items-center gap-4 shadow-sm">
           <div className="w-12 h-12 rounded-xl bg-vinho/20 border border-vinho/40 flex items-center justify-center text-amber-300">
@@ -452,47 +543,167 @@ Motivo (opcional):`,
           </div>
           <div>
             <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total de Clientes</span>
-            <div className="text-2xl font-bold text-slate-100">{total}</div>
+            <div className="text-2xl font-bold text-slate-100">{resumo ? resumo.total : '…'}</div>
           </div>
         </div>
 
-        <div className="bg-[#0f172a]/90 border border-slate-800 p-5 rounded-xl flex items-center gap-4 shadow-sm">
+        <button
+          type="button"
+          onClick={() => mudarFiltro(() => setSoComPedidos(true))}
+          title="Mostrar só quem já fez pedido"
+          className="text-left bg-[#0f172a]/90 border border-slate-800 hover:border-amber-500/40 p-5 rounded-xl flex items-center gap-4 shadow-sm transition"
+        >
           <div className="w-12 h-12 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400">
             <ShoppingBag className="w-6 h-6" />
           </div>
           <div>
             <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Clientes Compradores</span>
-            <div className="text-2xl font-bold text-slate-100">{clientesComPedidos}</div>
+            <div className="text-2xl font-bold text-slate-100">{resumo ? resumo.compradores : '…'}</div>
           </div>
-        </div>
+        </button>
 
-        <div className="bg-[#0f172a]/90 border border-slate-800 p-5 rounded-xl flex items-center gap-4 shadow-sm">
+        <button
+          type="button"
+          onClick={() => mudarFiltro(() => setFiltroRevenda('sim'))}
+          title="Mostrar só os revendedores aprovados"
+          className="text-left bg-[#0f172a]/90 border border-slate-800 hover:border-emerald-500/40 p-5 rounded-xl flex items-center gap-4 shadow-sm transition"
+        >
           <div className="w-12 h-12 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
-            <ShieldCheck className="w-6 h-6" />
+            <Store className="w-6 h-6" />
           </div>
           <div>
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Validação e Deduplicação</span>
-            <div className="text-sm font-medium text-emerald-300 mt-1">CPF, CNPJ & Sufixo de 8 Dígitos</div>
+            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Revendedores Aprovados</span>
+            <div className="text-2xl font-bold text-slate-100">{resumo ? resumo.revendedores : '…'}</div>
           </div>
-        </div>
+        </button>
+      </div>
+
+      {/* Conversas sem cadastro */}
+      <div className="bg-[#0f172a]/90 border border-amber-500/30 rounded-xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setSemCadastroAberto(v => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition"
+        >
+          <span className="flex items-center gap-2 text-sm font-semibold text-amber-300">
+            <UserX className="w-4 h-4" />
+            Pediram pelo WhatsApp sem cadastro (últimos 30 dias)
+            {semCadastroData && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] bg-amber-500/20 border border-amber-500/30">{semCadastroData.total}</span>
+            )}
+          </span>
+          <span className="text-xs text-slate-400">{semCadastroAberto ? 'Fechar' : 'Ver lista'}</span>
+        </button>
+
+        {semCadastroAberto && (
+          <div className="border-t border-slate-800">
+            <p className="px-4 pt-3 text-[11px] text-slate-400">
+              Esses números não estão em nenhum cadastro, então a IA atendeu como Cliente (doce M e preço de cliente).
+              Se for revendedor, cadastre o número (ou adicione como telefone extra no cadastro dele) e aprove a revenda.
+            </p>
+            {carregandoSemCadastro ? (
+              <div className="py-6 text-center text-slate-400 text-xs">Carregando...</div>
+            ) : semCadastro.length === 0 ? (
+              <div className="py-6 text-center text-slate-400 text-xs">Nenhum número sem cadastro nos últimos 30 dias.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs text-slate-200 mt-2">
+                  <thead className="text-slate-400 uppercase text-[10px] border-b border-slate-800">
+                    <tr>
+                      <th className="py-2 px-4">Nome no WhatsApp</th>
+                      <th className="py-2 px-4">Telefone</th>
+                      <th className="py-2 px-4">Carrinho</th>
+                      <th className="py-2 px-4">Última atividade</th>
+                      <th className="py-2 px-4 text-right">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {semCadastro.map(conv => (
+                      <tr key={conv.telefone} className="hover:bg-slate-800/40">
+                        <td className="py-2 px-4 font-semibold">{conv.nome || <span className="text-slate-500 italic">sem nome</span>}</td>
+                        <td className="py-2 px-4 font-mono whitespace-nowrap">{maskPhone(semDDI(conv.telefone))}</td>
+                        <td className="py-2 px-4 whitespace-nowrap">
+                          {conv.total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                          <span className="text-slate-500"> · {conv.canal}{conv.status === 'convertido' ? ' · pedido fechado' : ''}</span>
+                        </td>
+                        <td className="py-2 px-4 text-slate-400 whitespace-nowrap">
+                          {conv.ultima_atualizacao
+                            ? new Date(conv.ultima_atualizacao.replace(' ', 'T')).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+                            : '-'}
+                        </td>
+                        <td className="py-2 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCreate({ nome: conv.nome, telefone: conv.telefone })}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-vinho/30 hover:bg-vinho/50 text-amber-200 border border-vinho-light/40 transition whitespace-nowrap"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            Cadastrar
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Barra de Filtro e Busca */}
-      <div className="bg-[#0f172a]/90 border border-slate-800 p-4 rounded-xl flex flex-col sm:flex-row gap-4 justify-between items-center">
-        <div className="relative w-full sm:w-96">
-          <Search className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Buscar por nome, CPF/CNPJ, telefone, cidade..."
-            className="w-full pl-11 pr-4 py-2 bg-slate-900/80 border border-slate-700/80 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-400 transition text-xs sm:text-sm"
-          />
+      <div className="bg-[#0f172a]/90 border border-slate-800 p-4 rounded-xl space-y-3">
+        <div className="flex flex-col sm:flex-row gap-4 justify-between items-center">
+          <div className="relative w-full sm:w-96">
+            <Search className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={buscaDigitada}
+              onChange={(e) => setBuscaDigitada(e.target.value)}
+              placeholder="Buscar por nome, CPF/CNPJ, telefone, cidade..."
+              className="w-full pl-11 pr-4 py-2 bg-slate-900/80 border border-slate-700/80 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-400 transition text-xs sm:text-sm"
+            />
+          </div>
+
+          <div className="text-xs text-slate-400 flex items-center gap-2">
+            {isFetching && <span className="animate-spin w-3 h-3 border-2 border-vinho border-t-transparent rounded-full" />}
+            <span>
+              {total === 0
+                ? 'Nenhum registro'
+                : `Exibindo ${pagina * POR_PAGINA + 1}–${pagina * POR_PAGINA + clientes.length} de ${total} registros`}
+            </span>
+          </div>
         </div>
 
-        <div className="text-xs text-slate-400 flex items-center gap-2">
-          {isFetching && <span className="animate-spin w-3 h-3 border-2 border-vinho border-t-transparent rounded-full" />}
-          <span>Exibindo {clientes.length} de {total} registros</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mr-1">Tipo</span>
+          <button type="button" className={botaoFiltro(filtroTipo === '')} onClick={() => mudarFiltro(() => setFiltroTipo(''))}>Todos</button>
+          <button type="button" className={botaoFiltro(filtroTipo === 'PF')} onClick={() => mudarFiltro(() => setFiltroTipo('PF'))}>PF</button>
+          <button type="button" className={botaoFiltro(filtroTipo === 'PJ')} onClick={() => mudarFiltro(() => setFiltroTipo('PJ'))}>PJ</button>
+
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider ml-3 mr-1">Revenda</span>
+          <button type="button" className={botaoFiltro(filtroRevenda === '')} onClick={() => mudarFiltro(() => setFiltroRevenda(''))}>Todos</button>
+          <button type="button" className={botaoFiltro(filtroRevenda === 'sim')} onClick={() => mudarFiltro(() => setFiltroRevenda('sim'))}>Aprovados</button>
+          <button type="button" className={botaoFiltro(filtroRevenda === 'nao')} onClick={() => mudarFiltro(() => setFiltroRevenda('nao'))}>Não aprovados</button>
+
+          <button
+            type="button"
+            className={`${botaoFiltro(soComPedidos)} ml-3`}
+            onClick={() => mudarFiltro(() => setSoComPedidos(v => !v))}
+          >
+            Só com pedidos
+          </button>
+
+          {temFiltro && (
+            <button
+              type="button"
+              onClick={limparFiltros}
+              className="ml-auto inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition"
+            >
+              <X className="w-3.5 h-3.5" />
+              Limpar filtros
+            </button>
+          )}
         </div>
       </div>
 
@@ -586,7 +797,7 @@ Motivo (opcional):`,
                       {/* Telefone */}
                       <td className="py-4 px-5">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-slate-300 text-xs">{maskPhone(cli.telefone)}</span>
+                          <span className="font-mono text-slate-300 text-xs">{maskPhone(semDDI(cli.telefone))}</span>
                           {waUrl && (
                             <a
                               href={waUrl}
@@ -601,7 +812,7 @@ Motivo (opcional):`,
                         </div>
                         {(cli.telefones_extras || []).map(tel => (
                           <div key={tel} className="font-mono text-slate-400 text-[11px] mt-1">
-                            + {maskPhone(tel)}
+                            + {maskPhone(semDDI(tel))}
                           </div>
                         ))}
                       </td>
@@ -694,6 +905,33 @@ Motivo (opcional):`,
             </tbody>
           </table>
         </div>
+
+        {/* Paginação */}
+        {total > POR_PAGINA && (
+          <div className="flex items-center justify-between gap-3 px-4 py-3 border-t border-slate-800 text-xs text-slate-400">
+            <span>Página {pagina + 1} de {totalPaginas}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPagina(p => Math.max(0, p - 1))}
+                disabled={pagina === 0 || isFetching}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition disabled:opacity-40"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                Anterior
+              </button>
+              <button
+                type="button"
+                onClick={() => setPagina(p => Math.min(totalPaginas - 1, p + 1))}
+                disabled={pagina + 1 >= totalPaginas || isFetching}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition disabled:opacity-40"
+              >
+                Próxima
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Modal Completo de Criação / Edição de Cliente */}
@@ -1079,6 +1317,28 @@ Motivo (opcional):`,
                   </div>
                 </div>
               </div>
+
+              {/* Revenda aprovada (só admin) */}
+              {role === 'admin' && (
+                <label className="flex items-start gap-3 p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={revendaForm}
+                    onChange={(e) => setRevendaForm(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-emerald-500"
+                  />
+                  <span>
+                    <span className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                      <Store className="w-4 h-4" />
+                      Revenda aprovada
+                    </span>
+                    <span className="block text-[11px] text-slate-400 mt-0.5">
+                      A IA atende esse cliente como Revenda (doce G, preço e catálogo de revenda) em todos os
+                      telefones do cadastro. Sem marcar, ele é atendido como Cliente.
+                    </span>
+                  </span>
+                </label>
+              )}
 
               {/* Botões do Rodapé */}
               <div className="pt-3 flex justify-end gap-3 border-t border-slate-800">

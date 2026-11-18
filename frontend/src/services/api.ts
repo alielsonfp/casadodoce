@@ -1,6 +1,7 @@
 import {
   Cart,
   CatalogPDF,
+  ConversaSemCadastro,
   Customer,
   DashboardStats,
   Order,
@@ -392,11 +393,21 @@ export const api = {
   },
 
   // 9. Gestão de Clientes
-  async getCustomers(params?: { termo?: string; limite?: number; offset?: number }): Promise<{ total: number; clientes: Customer[] }> {
+  async getCustomers(params?: {
+    termo?: string;
+    limite?: number;
+    offset?: number;
+    tipo?: '' | 'PF' | 'PJ';
+    revenda?: '' | 'sim' | 'nao';
+    com_pedidos?: boolean;
+  }): Promise<{ total: number; clientes: Customer[] }> {
     const searchParams = new URLSearchParams();
     if (params?.termo) searchParams.append('termo', params.termo);
     if (params?.limite) searchParams.append('limite', String(params.limite));
     if (params?.offset) searchParams.append('offset', String(params.offset));
+    if (params?.tipo) searchParams.append('tipo', params.tipo);
+    if (params?.revenda) searchParams.append('revenda', params.revenda);
+    if (params?.com_pedidos) searchParams.append('com_pedidos', '1');
 
     const qs = searchParams.toString();
     const endpoint = `/api/admin/clientes${qs ? `?${qs}` : ''}`;
@@ -405,6 +416,14 @@ export const api = {
 
   async getCustomerById(id: number): Promise<{ cliente: Customer; pedidos: Order[] }> {
     return await request<{ cliente: Customer; pedidos: Order[] }>(`/api/admin/clientes/${id}`);
+  },
+
+  async getCustomersSummary(): Promise<{ total: number; revendedores: number; compradores: number }> {
+    return await request<{ total: number; revendedores: number; compradores: number }>('/api/admin/clientes-resumo');
+  },
+
+  async getConversationsWithoutCustomer(dias = 30): Promise<{ total: number; conversas: ConversaSemCadastro[] }> {
+    return await request<{ total: number; conversas: ConversaSemCadastro[] }>(`/api/admin/clientes-sem-cadastro?dias=${dias}`);
   },
 
   async createCustomer(cliente: Partial<Customer>): Promise<{ cliente: Customer; criado: boolean }> {

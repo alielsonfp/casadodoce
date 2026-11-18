@@ -19,7 +19,7 @@ const v = (o) => { const r = validarDataHorarioPedido(o); if (process.env.DBG) c
 const HOJE = '2026-09-23', AMANHA = '2026-09-24', DEPOIS = '2026-09-25';
 
 comAgora(`${HOJE} 07:00`, () => {
-  assert.equal(v({ data_encomenda: HOJE, retirada_ou_entrega: 'Retirada', periodo_entrega: 'Manhã', horario_entrega: '07:30' }).valido, true);
+  assert.equal(v({ data_encomenda: HOJE, retirada_ou_entrega: 'Retirada', periodo_entrega: 'Manhã', horario_entrega: '08:30' }).valido, true);
   assert.equal(v({ data_encomenda: HOJE, retirada_ou_entrega: 'Retirada' }).codigo, 'HORARIO_ENTREGA_NECESSARIO');
   assert.equal(v({ data_encomenda: HOJE, retirada_ou_entrega: 'Entrega', periodo_entrega: 'Manhã', horario_entrega: '10:00' }).valido, true);
 });
@@ -77,13 +77,18 @@ comAgora(`${HOJE} 10:00`, () => {
   assert.equal(base(TERCA, 'tarde', '18:00').valido, true);
   assert.equal(base(TERCA, 'tarde', '20:00').valido, true);
   assert.equal(base(TERCA, 'tarde', '20:30').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
-  assert.equal(base(TERCA, 'manha', '06:59').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
+  assert.equal(base(TERCA, 'manha', '08:29').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
+  assert.equal(base(TERCA, 'manha', '08:30').valido, true);
+  assert.equal(base(TERCA, 'manha', '07:30').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
   assert.equal(base(SABADO, 'manha', '11:59').valido, true);
   assert.equal(base(SABADO, 'manha', '12:00').valido, true);
   assert.equal(base(SABADO, 'tarde', '14:00').valido, true);
   assert.equal(base(SABADO, 'tarde', '20:29').valido, true);
   assert.equal(base(SABADO, 'tarde', '20:30').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
-  assert.equal(base(SABADO, 'manha', '07:59').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
+  assert.equal(base(SABADO, 'manha', '08:29').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
+  assert.equal(base(SABADO, 'manha', '08:30').valido, true);
+  assert.equal(base(DOMINGO, 'manha', '08:59').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
+  assert.equal(base(DOMINGO, 'manha', '09:00').valido, true);
   assert.equal(base(DOMINGO, 'manha', '10:00').valido, true);
   assert.equal(base(DOMINGO, 'tarde', '20:29').valido, true);
   assert.equal(base(DOMINGO, 'tarde', '20:30').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
@@ -112,7 +117,7 @@ comAgora(`${HOJE} 10:00`, () => {
   assert.match(dom.mensagem, /domingo/);
   // retirada no domingo e até 20:29 continua valendo
   assert.equal(v({ data_encomenda: DOMINGO, retirada_ou_entrega: 'Retirada', horario_entrega: '20:29' }).valido, true);
-  assert.equal(v({ data_encomenda: TERCA, retirada_ou_entrega: 'Retirada', horario_entrega: '07:00' }).valido, true);
+  assert.equal(v({ data_encomenda: TERCA, retirada_ou_entrega: 'Retirada', horario_entrega: '08:30' }).valido, true);
 });
 // período deduzido do horário e aviso de horário aproximado na entrega
 assert.equal(periodoDoHorario('07:00'), 'manhã');

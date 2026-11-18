@@ -44,6 +44,8 @@ import {
   removerCatalogoDB,
   atualizarCatalogoArquivoDB,
   listarClientes,
+  resumoClientes,
+  listarConversasSemCadastro,
   listarConfiguracoes,
   limparTelefone,
   listarPedidos,
@@ -1539,9 +1541,32 @@ app.get('/api/admin/clientes', authMiddleware, async (c) => {
   const termo = c.req.query('termo') || '';
   const limite = parseInt(c.req.query('limite') || '50', 10);
   const offset = parseInt(c.req.query('offset') || '0', 10);
+  const tipo = c.req.query('tipo') || '';
+  const revenda = c.req.query('revenda') || '';
+  const com_pedidos = ['1', 'true', 'sim'].includes(String(c.req.query('com_pedidos') || '').toLowerCase());
 
-  const { total, clientes } = await listarClientes(c.env.DB, { termo, limite, offset }, c.env.KV_CACHE);
+  const { total, clientes } = await listarClientes(c.env.DB, {
+    termo,
+    limite: Math.min(Math.max(limite || 50, 1), 200),
+    offset: Math.max(offset || 0, 0),
+    tipo,
+    revenda,
+    com_pedidos
+  }, c.env.KV_CACHE);
   return c.json({ sucesso: true, total, clientes });
+});
+
+// Cards da tela de clientes: total, revendedores aprovados e clientes com pedido
+app.get('/api/admin/clientes-resumo', authMiddleware, async (c) => {
+  const resumo = await resumoClientes(c.env.DB, c.env.KV_CACHE);
+  return c.json({ sucesso: true, ...resumo });
+});
+
+// Números que pediram pelo WhatsApp e não têm cadastro (atendidos como Cliente)
+app.get('/api/admin/clientes-sem-cadastro', authMiddleware, async (c) => {
+  const dias = parseInt(c.req.query('dias') || '30', 10) || 30;
+  const conversas = await listarConversasSemCadastro(c.env.DB, dias);
+  return c.json({ sucesso: true, total: conversas.length, conversas });
 });
 
 app.get('/api/admin/clientes/:id', authMiddleware, async (c) => {

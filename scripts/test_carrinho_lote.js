@@ -265,15 +265,13 @@ teste('13. validar-lote não grava nada', async () => {
   assert.equal(c.data_encomenda, undefined);
 });
 
-teste('14. Sob consulta/personalizado não bloqueia; "torta decorada" sem tamanho pede a opção', async () => {
+teste('14. Sob consulta/personalizado não bloqueia; "torta decorada" é por kg (sem P/M/G)', async () => {
   const amb = await validar(novaConversa(), [{ nome: 'torta decorada', quantidade: 1 }]);
-  assert.equal(pendencia(amb).codigo, 'VARIACAO_OBRIGATORIA');
-  // a de Natal (catálogo de Natal 2026) também é torta decorada
-  assert.deepEqual([...pendencia(amb).opcoes].sort(), ['TORTA DECORADA DE NATAL', 'TORTA DECORADA G', 'TORTA DECORADA M', 'TORTA DECORADA P']);
+  assert.equal(pendencia(amb).codigo, 'PESO_OBRIGATORIO', JSON.stringify(amb));
   const conv = novaConversa();
-  const r = await adicionar(conv, [{ nome: 'torta decorada', tamanho: 'P', quantidade: 1, observacao: 'tema futebol' }, { nome: 'brigadeiro', tamanho: 'P', quantidade: 10 }]);
+  const r = await adicionar(conv, [{ nome: 'torta decorada', quantidade: 2, unidade: 'kg', observacao: 'tema futebol' }, { nome: 'brigadeiro', tamanho: 'P', quantidade: 10 }]);
   assert.equal(r.sucesso, true, JSON.stringify(r));
-  assert.equal(r.itens_adicionados[0].nome, 'TORTA DECORADA P');
+  assert.equal(r.itens_adicionados[0].nome, 'TORTA DECORADA');
   assert.equal(r.itens_adicionados[0].preco_sob_consulta, true);
   assert.ok(r.avisos.some(a => a.indice === 0));
 });
@@ -655,13 +653,13 @@ teste('Copinho trufado: sabor com "copinho trufado" no nome fica na linha; "2 de
   ]);
   assert.equal(r.sucesso, true, JSON.stringify(r.pendencias || r));
   assert.deepEqual(r.itens.map(i => `${i.nome} ${i.preco}`), [
-    'CEREJA PRETO R$ 2,50', 'CASTANHA R$ 2,50', 'UVA BRANCO R$ 2,50', 'CASTANHA R$ 2,50', 'CAJU (CAMUFLADO) R$ 2,60'
+    'CEREJA PRETO R$ 3,50', 'CASTANHA R$ 3,50', 'UVA BRANCO R$ 3,50', 'CASTANHA R$ 3,50', 'CAJU (CAMUFLADO) R$ 2,60'
   ]);
   const uva = pendencia(await validar(novaConversa(), [{ nome: 'copinho trufado de uva', quantidade: 4 }]));
   assert.deepEqual(uva.opcoes, ['UVA BRANCO', 'UVA PRETO']);
   const todos = await validar(novaConversa(), [{ nome: 'copinho trufado', variacao: 'todos os sabores', quantidade: 2 }]);
   assert.equal(todos.itens.length, 12);
-  assert.ok(todos.itens.every(i => i.preco === 'R$ 2,50'), JSON.stringify(todos.itens.map(i => `${i.nome} ${i.preco}`)));
+  assert.ok(todos.itens.every(i => i.preco === 'R$ 3,50'), JSON.stringify(todos.itens.map(i => `${i.nome} ${i.preco}`)));
 });
 
 teste('Bolo que não existe sugere a torta do mesmo sabor; "mini pastel" acha MINI PASTÉIS; "Frango" não é "Frango com palmito"', async () => {
@@ -723,12 +721,12 @@ teste('Variação que não existe no cadastro não some: "torta quatro leites" +
   // também com tamanho escolhido e em cadastro único com tamanho
   assert.equal(pendencia(await validar(novaConversa(), [{ nome: 'beijinho', tamanho: 'P', variacao: 'bombom', quantidade: 10 }])).codigo, 'VARIACAO_INVALIDA');
   // personalização vai em observacao (ou descricao_personalizacao, que entra na observação)
-  const deco = pendencia(await validar(novaConversa(), [{ nome: 'torta decorada', tamanho: 'P', variacao: 'tema futebol', quantidade: 1 }]));
+  const deco = pendencia(await validar(novaConversa(), [{ nome: 'torta decorada', variacao: 'tema futebol', quantidade: 2, unidade: 'kg' }]));
   assert.equal(deco.codigo, 'VARIACAO_INVALIDA');
   assert.match(deco.mensagem_agente, /observacao/);
   const pers = await validar(novaConversa(), [
-    { nome: 'torta decorada', tamanho: 'P', quantidade: 1, descricao_personalizacao: 'tema futebol' },
-    { nome: 'torta decorada', tamanho: 'M', quantidade: 1, observacao: 'vela 5 anos', descricao_personalizacao: 'tema futebol' }
+    { nome: 'torta decorada', quantidade: 2, unidade: 'kg', descricao_personalizacao: 'tema futebol' },
+    { nome: 'torta decorada', quantidade: 1.5, unidade: 'kg', observacao: 'vela 5 anos', descricao_personalizacao: 'tema futebol' }
   ]);
   assert.equal(pers.sucesso, true, JSON.stringify(pers));
   assert.deepEqual(pers.itens.map(i => i.observacao), ['tema futebol', 'vela 5 anos; tema futebol']);
