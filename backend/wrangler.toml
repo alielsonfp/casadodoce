@@ -38,6 +38,8 @@ CHATVOLT_ETAPA_VENDA_FECHADA = "cmt1ouypf0eu5rm9k7do29zme"
 CHATVOLT_ETAPA_CADASTRO = "cmvi9oy9t0581joivkyjhukui"
 # Etapa do CRM onde o consultor finaliza o pedido (webhook fecha o carrinho automaticamente)
 CHATVOLT_ETAPA_FECHAR_CONSULTOR = "cmwf8p4wj079r9cr7rd3jt3h6"
+# Etapa do CRM onde o webhook consulta o cliente da conversa
+CHATVOLT_ETAPA_CONSULTAR_CLIENTE = "cmt1oty8s01yd10iarjl17w9d"
 JWT_SECRET = "casa_do_doce_jwt_secret_token_key_2026_super_forte"
 BASE_URL_MIDIA = "https://midia.casadodoce.com.br"
 ADMIN_EMAIL = "admin@casadodoce.com.br"

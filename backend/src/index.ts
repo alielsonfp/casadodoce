@@ -1855,8 +1855,25 @@ app.all('/api/chatbot/produtos', handleChatbotProdutos);
 app.all('/api/chatbot/buscar-produtos', handleChatbotProdutos);
 
 const ETAPA_FECHAR_CONSULTOR_PADRAO = 'cmwf8p4wj079r9cr7rd3jt3h6';
+const ETAPA_CONSULTAR_CLIENTE_PADRAO = 'cmt1oty8s01yd10iarjl17w9d';
+const LIMITE_LEITURA_CHATVOLT_MS = 4000;
 const MENSAGEM_FECHADO_PELO_CONSULTOR =
   'O pedido foi finalizado pelo consultor, o espelho do pedido já foi enviado como pdf na conversa, tire duvidas do pedido realizado, caso o cliente queira fazer um novo pedido adicione no carrinho os novos produtos';
+
+const verificarCadastroCompleto = (cli: any): boolean => {
+  if (!cli) return false;
+  if (cli.endereco_pendente) return false;
+  if (!cli.nome || !cli.telefone) return false;
+  const temEndereco = Boolean((cli.cep && cli.numero) || cli.endereco);
+  const tp = String(cli.tipo_pessoa || '').toUpperCase();
+  if (tp === 'PF') {
+    return !!(cli.cpf || cli.documento) && !!cli.email && !!cli.data_nascimento && temEndereco;
+  }
+  if (tp === 'PJ') {
+    return !!(cli.cnpj || cli.documento) && !!cli.email && temEndereco;
+  }
+  return temEndereco;
+};
 
 const ehFechadoPeloConsultor = (carrinho: any): boolean =>
   Boolean(carrinho && Number(carrinho.fechado_pelo_consultor) === 1);
@@ -1932,6 +1949,218 @@ app.post('/api/webhooks/chatvolt/fechar-carrinho', async (c) => {
     ja_estava_fechado: jaEstavaFechado
   });
 });
+
+// Webhook Chatvolt: ao entrar na etapa de início/consulta (cmt1oty8s01yd10iarjl17w9d),
+// consulta o cliente daquela conversa (por telefone, carrinho, última conversa, KV ou Chatvolt)
+// e sincroniza as variáveis da conversa.
+const handleWebhookConsultarCliente = async (c: any) => {
+  let body: any = {};
+  if (c.req.method === 'POST') {
+    body = await c.req.json().catch(() => ({}));
+  } else {
+    body = c.req.query();
+  }
+
+  const eventType = String(body.eventType || body.event_type || '').trim();
+  const stepId = String(body.stepId || body.step_id || '').trim();
+  const stepName = String(body.stepName || body.step_name || '').trim();
+  const conversationId = String(body.conversationId || body.conversation_id || c.req.header('conversationId') || '').trim();
+  const userPhoneNumber = String(body.userPhoneNumber || body.user_phone_number || body.telefone || body.phone || '').trim();
+  const userName = String(body.userName || body.user_name || body.nome || body.name || '').trim();
+  const etapaEsperada = (c.env.CHATVOLT_ETAPA_CONSULTAR_CLIENTE || ETAPA_CONSULTAR_CLIENTE_PADRAO).trim();
+
+  if (eventType && eventType !== 'STEP_ENTERED') {
+    return c.json({
+      sucesso: true,
+      ignorado: true,
+      motivo: `Evento "${eventType}" ignorado (esperado STEP_ENTERED).`
+    });
+  }
+
+  if (stepId && stepId !== etapaEsperada) {
+    return c.json({
+      sucesso: true,
+      ignorado: true,
+      motivo: 'Etapa diferente da etapa configurada para consulta de cliente.',
+      stepId,
+      stepId_esperado: etapaEsperada
+    });
+  }
+
+  if (!conversationId && !userPhoneNumber && !userName) {
+    return c.json({
+      sucesso: false,
+      erro: 'conversationId, userPhoneNumber ou userName é obrigatório no payload do webhook.'
+    }, 400);
+  }
+
+  let cliente: any = null;
+  let telefoneConsultado = userPhoneNumber;
+  let metodoBusca = '';
+
+  // 1. Busca por telefone enviado diretamente no payload
+  if (userPhoneNumber && /\d/.test(userPhoneNumber)) {
+    cliente = await buscarClientePorTelefone(c.env.DB, userPhoneNumber);
+    if (cliente) {
+      metodoBusca = 'telefone_payload';
+    }
+  }
+
+  // 2. Se não achou e tem conversationId, tenta pelo carrinho ativo/recente da conversa
+  let carrinho: any = null;
+  if (conversationId) {
+    try {
+      carrinho = await obterCarrinho(c.env.DB, conversationId);
+      if (!cliente && carrinho?.telefone && /\d/.test(carrinho.telefone)) {
+        telefoneConsultado = carrinho.telefone;
+        cliente = await buscarClientePorTelefone(c.env.DB, carrinho.telefone);
+        if (cliente) {
+          metodoBusca = 'telefone_carrinho';
+        }
+      }
+    } catch (err) {
+      console.error('[Webhook Cliente] Erro ao obter carrinho:', err);
+    }
+  }
+
+  // 3. Se não achou e tem conversationId, tenta por cliente com ultima_conversa_id = conversationId
+  if (!cliente && conversationId) {
+    try {
+      cliente = await c.env.DB.prepare('SELECT * FROM clientes WHERE ultima_conversa_id = ? ORDER BY id DESC LIMIT 1')
+        .bind(conversationId)
+        .first();
+      if (cliente) {
+        metodoBusca = 'ultima_conversa_id';
+      }
+    } catch (err) {
+      console.error('[Webhook Cliente] Erro ao buscar por ultima_conversa_id:', err);
+    }
+  }
+
+  // 4. Se não achou e tem conversationId, tenta buscar telefone no KV_CACHE
+  if (!cliente && conversationId && c.env.KV_CACHE) {
+    try {
+      const telKv = await c.env.KV_CACHE.get(`telefone_conversa:${conversationId}`);
+      if (telKv && /\d/.test(telKv)) {
+        telefoneConsultado = telKv;
+        cliente = await buscarClientePorTelefone(c.env.DB, telKv);
+        if (cliente) {
+          metodoBusca = 'telefone_kv';
+        }
+      }
+    } catch (err) {
+      console.error('[Webhook Cliente] Erro ao ler KV_CACHE:', err);
+    }
+  }
+
+  // 5. Se não achou e é conversa Chatvolt com API key, busca telefone na API da Chatvolt
+  if (!cliente && conversationId && ehConversaChatvolt(conversationId) && c.env.CHATVOLT_API_KEY) {
+    try {
+      const telChatvolt = await obterTelefoneConversaChatvolt(conversationId, c.env.CHATVOLT_API_KEY, LIMITE_LEITURA_CHATVOLT_MS);
+      if (telChatvolt && /\d/.test(telChatvolt)) {
+        telefoneConsultado = telChatvolt;
+        cliente = await buscarClientePorTelefone(c.env.DB, telChatvolt);
+        if (cliente) {
+          metodoBusca = 'telefone_chatvolt_api';
+        }
+      }
+    } catch (err) {
+      console.error('[Webhook Cliente] Erro ao obter telefone no Chatvolt:', err);
+    }
+  }
+
+  // 6. Se ainda não achou, tenta por nome (do payload ou do carrinho)
+  const nomeBusca = userName || carrinho?.cliente || '';
+  if (!cliente && nomeBusca) {
+    try {
+      const encontrados = await buscarClientePorNome(c.env.DB, nomeBusca);
+      if (encontrados && encontrados.length > 0) {
+        cliente = encontrados[0];
+        metodoBusca = 'nome';
+      }
+    } catch (err) {
+      console.error('[Webhook Cliente] Erro ao buscar por nome:', err);
+    }
+  }
+
+  // Telefones extras
+  if (cliente && cliente.id) {
+    try {
+      const extrasMap = await listarTelefonesExtras(c.env.DB, [cliente.id]);
+      if (extrasMap[cliente.id]) {
+        cliente.telefones_extras = extrasMap[cliente.id];
+      }
+    } catch (err) {
+      console.error('[Webhook Cliente] Erro ao listar telefones extras:', err);
+    }
+  }
+
+  // Sincronização em background com Chatvolt se o cliente foi localizado
+  if (conversationId && cliente) {
+    if (c.executionCtx) {
+      c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversationId, cliente));
+    } else {
+      sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversationId, cliente).catch(() => {});
+    }
+  }
+
+  const existe = Boolean(cliente);
+  const aprovado = existe ? revendaAprovada(cliente) : false;
+  const canalPadrao = aprovado ? 'Revenda' : 'Cliente';
+  const cadastroCompleto = verificarCadastroCompleto(cliente);
+
+  const resumoCarrinhoInfo = carrinho ? {
+    tem_carrinho: true,
+    status: carrinho.status || 'aberto',
+    fechado_pelo_consultor: ehFechadoPeloConsultor(carrinho),
+    total_itens: Array.isArray(carrinho.itens) ? carrinho.itens.length : 0,
+    valor_total: Array.isArray(carrinho.itens) ? totalItens(carrinho.itens) : 0,
+    ultima_atualizacao: carrinho.ultima_atualizacao || null
+  } : {
+    tem_carrinho: false
+  };
+
+  return c.json({
+    sucesso: true,
+    existe,
+    encontrado: existe,
+    mensagem: existe
+      ? `Cliente ${cliente.nome} encontrado com sucesso.`
+      : 'Cliente não encontrado na base de dados.',
+    conversationId: conversationId || null,
+    stepId: stepId || null,
+    stepName: stepName || null,
+    telefone_consultado: telefoneConsultado || null,
+    metodo_busca: metodoBusca || null,
+    cliente: cliente || null,
+    // Atalhos para mapeamento direto no Chatvolt
+    cliente_id: cliente?.id || null,
+    cliente_nome: cliente?.nome || null,
+    cliente_telefone: cliente?.telefone || null,
+    cliente_tipo_pessoa: cliente?.tipo_pessoa || null,
+    cliente_documento: cliente?.documento || cliente?.cpf || cliente?.cnpj || null,
+    cliente_cpf: cliente?.cpf || null,
+    cliente_cnpj: cliente?.cnpj || null,
+    cliente_email: cliente?.email || null,
+    cliente_endereco: cliente?.endereco || null,
+    cliente_cep: cliente?.cep || null,
+    cliente_logradouro: cliente?.logradouro || null,
+    cliente_numero: cliente?.numero || null,
+    cliente_complemento: cliente?.complemento || null,
+    cliente_bairro: cliente?.bairro || null,
+    cliente_cidade: cliente?.cidade || null,
+    cliente_uf: cliente?.uf || null,
+    revenda_aprovada: aprovado,
+    canal_padrao: canalPadrao,
+    cadastro_completo: cadastroCompleto,
+    carrinho: resumoCarrinhoInfo
+  });
+};
+
+app.post('/api/webhooks/chatvolt/consultar-cliente', handleWebhookConsultarCliente);
+app.get('/api/webhooks/chatvolt/consultar-cliente', handleWebhookConsultarCliente);
+app.post('/api/webhooks/chatvolt/cliente', handleWebhookConsultarCliente);
+app.get('/api/webhooks/chatvolt/cliente', handleWebhookConsultarCliente);
 
 // Consulta e gestão de Carrinho para o Chatbot
 const handleChatbotCarrinho = async (c: any) => {
@@ -2505,7 +2734,7 @@ const fecharNoLugarDoComercial = async (c: any, conversationId: string, apiKey: 
 // responde "a equipe vai continuar" e a passagem para a equipe segue em segundo plano
 // (sem a mensagem da etapa: quem avisa é o agente).
 const PRAZO_ENCAMINHAR_MS = 22000;
-const LIMITE_LEITURA_CHATVOLT_MS = 4000;
+// LIMITE_LEITURA_CHATVOLT_MS definido acima (4000 ms)
 const LIMITE_CHAMADA_CHATVOLT_MS = 8000; // segunda tentativa, em segundo plano
 const ESPERA_RESPOSTA_AGENTE_MS = 8000; // a resposta do agente sai antes de a IA ser desligada
 const RESPOSTA_ENCAMINHAMENTO_PENDENTE = {

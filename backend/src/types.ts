@@ -10,6 +10,8 @@ export interface Env {
   CHATVOLT_ETAPA_CADASTRO?: string;
   // etapa do CRM onde o consultor finaliza o pedido (webhook fecha o carrinho automaticamente)
   CHATVOLT_ETAPA_FECHAR_CONSULTOR?: string;
+  // etapa do CRM onde o webhook consulta o cliente da conversa
+  CHATVOLT_ETAPA_CONSULTAR_CLIENTE?: string;
   JWT_SECRET: string;
   BASE_URL_MIDIA: string;
   ADMIN_EMAIL?: string;
