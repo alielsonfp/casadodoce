@@ -3540,6 +3540,12 @@ app.all('/api/chatbot/enviar-catalogo', async (c) => {
     size: tamanhoBytes
   }, msgFinal, apiKey);
 
+  // Workers Logs: o que a IA pediu e o que foi enviado (para investigar catálogo errado ou falha)
+  console.log(JSON.stringify({
+    evento: 'ENVIAR_CATALOGO', conversationId, pedido: catalogoChave, canal,
+    enviado: catDb?.chave || catCanonico?.chave, sucesso: resultado.success, erro: resultado.error
+  }));
+
   return c.json({
     sucesso: resultado.success,
     mensagem: resultado.success

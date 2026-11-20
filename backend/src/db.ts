@@ -146,6 +146,8 @@ const FRASES_SINONIMAS: Array<[RegExp, string]> = [
   // "trufa branca" = trufa de chocolate branco; "mini maçã do amor" = mini maçã caramelizada
   [/\b(mini\s+)?trufas?\s+brancas?\b/g, '$1trufa chocolate branco'],
   [/\bmini\s+macas?\s+do\s+amor\b/g, 'mini maca caramelizada'],
+  // torta de chocolate branco e preto (ou ao leite) é a TORTA MESCLADA (Gabriela, 19/11)
+  [/\btortas?\s+(?:de\s+)?(?:chocolates?\s+)?(?:(?:branco|preto|ao\s+leite)\s+(?:e\s+|com\s+)?(?:chocolate\s+)?(?:branco|preto|ao\s+leite)|dois\s+chocolates|mesclad[oa]s?)\b/g, 'torta mesclada'],
   // modelos dos doces finos (só fotos no catálogo; um produto para todos): "concha fechada branca"
   [/\bconchas?\b(?:\s+(?:fechad|abert)[oa]s?)?(?:\s+(?:branc|pret)[oa]s?)?(?:\s+(?:d[oa]s?\s+)?doces?\s+finos?)?/g, 'doce fino']
 ];

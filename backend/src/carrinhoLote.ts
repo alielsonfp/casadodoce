@@ -478,8 +478,12 @@ async function sugerirParecidos(db: D1Database, canal: Canal, texto: string): Pr
   // parecido tem que ter o sabor: "bolo pamonha sem lactose" não sugere bolo de cenoura sem lactose
   const sabores = pedidos.filter(t => !PALAVRAS_SEM_SABOR.has(t));
   const temSabor = (p: Produto) => tokensComparaveis(p.nome).some(t => sabores.includes(t));
+  // pediu torta (ou bolo): parecido tem que ser torta (ou bolo), nunca chocolate de Natal
+  // com o mesmo sabor; bolo sem parecido ainda ganha as tortas em sugerirTortas
+  const tipo = ['torta', 'bolo'].includes(pedidos[0]) ? pedidos[0] : '';
   const candidatos = (await buscarProdutosPorAlgumaPalavra(db, pedidos, canal))
     .filter(temSabor)
+    .filter(p => !tipo || tokensComparaveis(p.nome)[0] === tipo)
     .map(p => ({ p, n: pontos(p) }));
   const melhor = Math.max(0, ...candidatos.map(c => c.n));
   if (melhor < 2) return [];
