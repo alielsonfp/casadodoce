@@ -1790,6 +1790,11 @@ const handleChatbotProdutos = async (c: any) => {
     });
   }
   const identificacao = identificacaoDaRequisicao(params);
+  // revendedor aprovado não recebe lista de produtos: vai direto para a equipe
+  const revendaEquipe = await passarRevendaParaEquipe(
+    c, { conversationId: identificacao.conversationId || c.req.header('conversationId') || '', telefone: identificacao.telefone }, 'busca de produtos'
+  );
+  if (revendaEquipe) return c.json({ ...revendaEquipe, total: 0, produtos: [] });
   const autorizacao = await verificarAutorizacaoRevenda(c.env.DB, {
     ...identificacao,
     canal: await canalDaChamada(c.env.DB, { ...identificacao, canal: params.canal })
@@ -2109,6 +2114,12 @@ const handleWebhookConsultarCliente = async (c: any) => {
   const aprovado = existe ? revendaAprovada(cliente) : false;
   const canalPadrao = aprovado ? 'Revenda' : 'Cliente';
   const cadastroCompleto = verificarCadastroCompleto(cliente);
+  // conversa de revendedor aprovado entrando no Início vai direto para a equipe
+  // (só cliente achado pelo telefone ou pela própria conversa; nunca pelo nome)
+  let revendaEquipe: Record<string, any> | null = null;
+  if (aprovado && conversationId && metodoBusca !== 'nome') {
+    revendaEquipe = await passarRevendaParaEquipe(c, { conversationId, cliente }, 'etapa Início');
+  }
 
   const resumoCarrinhoInfo = carrinho ? {
     tem_carrinho: true,
@@ -2154,7 +2165,8 @@ const handleWebhookConsultarCliente = async (c: any) => {
     revenda_aprovada: aprovado,
     canal_padrao: canalPadrao,
     cadastro_completo: cadastroCompleto,
-    carrinho: resumoCarrinhoInfo
+    carrinho: resumoCarrinhoInfo,
+    ...(revendaEquipe ? { encaminhado_para_equipe: true, codigo: 'REVENDA_ATENDIMENTO_HUMANO' } : {})
   });
 };
 
@@ -2753,17 +2765,21 @@ const RESPOSTA_ENCAMINHAMENTO_PENDENTE = {
   mensagem: 'A equipe vai continuar o atendimento por aqui. Diga isso ao cliente em uma frase curta, sem falar em erro, falha, ferramenta ou sistema.'
 };
 
-app.post('/api/chatbot/encaminhar', async (c) => {
-  const body = await c.req.json().catch(() => ({} as any));
-  const conversationId = String(body.conversationId || '').trim();
-  const destinoPedido = normalizeText(String(body.destino || '')).replace(/[^a-z]/g, '');
-  // motivo/resumo que o agente mandou: no Workers Logs, para saber por que ele encaminhou
-  const motivo = String(body.motivo || body.resumo || '').trim().slice(0, 500);
+// Passa a conversa para a equipe (usado pela ferramenta Encaminhar e pela passagem automática
+// do revendedor). Devolve o status HTTP e o corpo da resposta em vez de responder.
+type ResultadoEncaminhar = { status: number; corpo: Record<string, any> };
+const encaminharConversa = async (
+  c: any,
+  conversationId: string,
+  destinoPedido: string,
+  motivo: string,
+  opcoes: { fecharSeConfirmou?: boolean } = {}
+): Promise<ResultadoEncaminhar> => {
   // Emergência sem reclamação de pedido no motivo vai para o Comercial (cliente não recebe o número de emergência)
   const { destino, trocado } = destinoDoEncaminhamento(destinoPedido, motivo);
   const etapa = ETAPAS_EQUIPE[destino];
   if (!ehConversaChatvolt(conversationId) || !etapa) {
-    return c.json({ sucesso: false, erro: `Envie conversationId e destino (${Object.keys(ETAPAS_EQUIPE).join(', ')}).` }, 400);
+    return { status: 400, corpo: { sucesso: false, erro: `Envie conversationId e destino (${Object.keys(ETAPAS_EQUIPE).join(', ')}).` } };
   }
   console.log(`[Encaminhar] ${conversationId} -> ${destino}${trocado ? ' (pedido: emergencia, sem reclamação de pedido no motivo)' : ''}${motivo ? `: ${motivo}` : ' (sem motivo)'}`);
   const apiKey = c.env.CHATVOLT_API_KEY;
@@ -2778,9 +2794,9 @@ app.post('/api/chatbot/encaminhar', async (c) => {
     ? { ...RESPOSTA_ENCAMINHAMENTO_PENDENTE, mensagem: `Diga ao cliente exatamente: "${foraDoHorario}" Sem falar em erro, falha, ferramenta ou sistema.` }
     : RESPOSTA_ENCAMINHAMENTO_PENDENTE;
 
-  if (destino === 'comercial') {
+  if (destino === 'comercial' && opcoes.fecharSeConfirmou !== false) {
     const fechamento = await fecharNoLugarDoComercial(c, conversationId, apiKey, leitura());
-    if (fechamento) return c.json(fechamento);
+    if (fechamento) return { status: 200, corpo: fechamento };
   }
   // já na etapa (a equipe religou a IA e deixou no Comercial): mover para a mesma etapa não
   // manda a mensagem inicial e o cliente ficava sem resposta; passa pelo Início e volta
@@ -2803,7 +2819,7 @@ app.post('/api/chatbot/encaminhar', async (c) => {
       }
     })();
     if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(passarDepois);
-    return c.json({ ...respostaPendente, destino });
+    return { status: 200, corpo: { ...respostaPendente, destino } };
   }
   // sem saber a etapa, a conversa pode já estar no destino: aí a mensagem da etapa não
   // sai, então o agente avisa o cliente (e a IA fica ligada até ele responder)
@@ -2815,13 +2831,87 @@ app.post('/api/chatbot/encaminhar', async (c) => {
       }
     })();
     if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(desligarDepois);
-    return c.json({ ...respostaPendente, destino });
+    return { status: 200, corpo: { ...respostaPendente, destino } };
   }
   const iaDesligada = await definirIaChatvolt(conversationId, false, apiKey, Math.max(restante(), 1000));
   if (!iaDesligada) console.error(`[Encaminhar] ${conversationId}: movida para ${destino}, mas a IA não foi desligada`);
   // aqui a mensagem da etapa Comercial já saiu, e ela já fala do horário do atendimento:
   // o aviso de fora do horário só vai quando a etapa não manda mensagem (respostaPendente)
-  return c.json({ sucesso: true, destino, ia_desligada: iaDesligada, mensagem: 'Conversa encaminhada; a etapa já avisou o cliente. Não escreva mais nada.' });
+  return { status: 200, corpo: { sucesso: true, destino, ia_desligada: iaDesligada, mensagem: 'Conversa encaminhada; a etapa já avisou o cliente. Não escreva mais nada.' } };
+};
+
+app.post('/api/chatbot/encaminhar', async (c) => {
+  const body = await c.req.json().catch(() => ({} as any));
+  const conversationId = String(body.conversationId || '').trim();
+  const destinoPedido = normalizeText(String(body.destino || '')).replace(/[^a-z]/g, '');
+  // motivo/resumo que o agente mandou: no Workers Logs, para saber por que ele encaminhou
+  const motivo = String(body.motivo || body.resumo || '').trim().slice(0, 500);
+  const { status, corpo } = await encaminharConversa(c, conversationId, destinoPedido, motivo);
+  return c.json(corpo, status as any);
+});
+
+// =========================================================================
+// Revendedor aprovado vai direto para a equipe (Graciele, 25/11): as revendas fixas
+// pedem todo dia e a IA fazia perguntas e oferecia produtos sem necessidade. Quando
+// o telefone da conversa é de cliente com revenda aprovada, a conversa vai para o
+// Comercial (a etapa avisa o cliente e a IA é desligada) antes de qualquer pergunta.
+// Só pelo telefone (nunca pelo nome). Chamado pelo Worker de pedidos (antes do
+// Intérprete), pela consulta do cliente no início e pela busca/catálogo.
+// =========================================================================
+const MENSAGEM_REVENDA_EQUIPE = 'Recebemos sua mensagem! 😊 Vou passar para a nossa equipe, que já continua o seu atendimento e o seu pedido por aqui.';
+const RESPOSTA_REVENDA_EQUIPE = {
+  sucesso: true,
+  codigo: 'REVENDA_ATENDIMENTO_HUMANO',
+  revenda_aprovada: true,
+  encaminhado_para_equipe: true,
+  mensagem: 'Revendedor aprovado: a conversa já foi passada para a equipe, que faz o pedido. Não escreva nada ao cliente e não chame outra ferramenta.'
+};
+const telefoneDaConversa = async (c: any, conversationId: string, telefone?: string): Promise<string> => {
+  if (telefone && /\d{8}/.test(telefone.replace(/\D/g, ''))) return telefone;
+  const doCarrinho = conversationId ? (await obterCarrinho(c.env.DB, conversationId).catch(() => null))?.telefone : '';
+  if (doCarrinho && /\d{8}/.test(String(doCarrinho).replace(/\D/g, ''))) return doCarrinho;
+  if (ehConversaChatvolt(conversationId) && c.env.CHATVOLT_API_KEY) {
+    return (await obterTelefoneConversaChatvolt(conversationId, c.env.CHATVOLT_API_KEY, LIMITE_LEITURA_CHATVOLT_MS).catch(() => '')) || '';
+  }
+  return '';
+};
+// null = não é revendedor aprovado (segue o fluxo normal); senão, a resposta para quem chamou
+const passarRevendaParaEquipe = async (
+  c: any,
+  { conversationId, telefone, cliente }: { conversationId: string; telefone?: string; cliente?: any },
+  origem: string
+): Promise<Record<string, any> | null> => {
+  if (!ehConversaChatvolt(conversationId)) return null;
+  const tel = cliente ? '' : await telefoneDaConversa(c, conversationId, telefone);
+  const cadastro = cliente || (tel ? await buscarClientePorTelefone(c.env.DB, tel) : null);
+  if (!revendaAprovada(cadastro)) return null;
+  // várias ferramentas na mesma rodada (e a etapa Início, quando a conversa passa por ela)
+  // não podem mover a conversa de novo: a marca vale 2 minutos
+  const chave = `revenda_equipe:${conversationId}`;
+  if (c.env.KV_CACHE && await c.env.KV_CACHE.get(chave).catch(() => null)) {
+    return { ...RESPOSTA_REVENDA_EQUIPE, ja_encaminhado: true };
+  }
+  if (c.env.KV_CACHE) await c.env.KV_CACHE.put(chave, origem, { expirationTtl: 120 }).catch(() => undefined);
+  console.log(`[Revenda] ${conversationId}: revendedor aprovado (${cadastro.nome}, cliente ${cadastro.id}) pela ${origem}; passando para a equipe`);
+  const { corpo } = await encaminharConversa(
+    c, conversationId, 'comercial',
+    `Revendedor aprovado (${cadastro.nome}): atendimento direto pela equipe, pedido feito pelo consultor.`,
+    { fecharSeConfirmou: false }
+  );
+  // sem a mensagem da etapa (não deu para mover na hora ou ler a etapa), o sistema avisa o cliente
+  if (corpo.codigo === 'ENCAMINHAMENTO_EM_ANDAMENTO') {
+    const envio = await dispararEnvioChatvolt(conversationId, null, MENSAGEM_REVENDA_EQUIPE, c.env.CHATVOLT_API_KEY);
+    if (!envio.success) console.error(`[Revenda] ${conversationId}: aviso ao revendedor não enviado: ${envio.error}`);
+  }
+  return { ...RESPOSTA_REVENDA_EQUIPE, ia_desligada: corpo.ia_desligada ?? null };
+};
+
+// Worker de pedidos (v3.14) pergunta antes de chamar o Intérprete
+app.post('/api/chatbot/revenda-equipe', async (c) => {
+  const body = await c.req.json().catch(() => ({} as any));
+  const { conversationId, telefone } = identificacaoDaRequisicao(body);
+  const resposta = await passarRevendaParaEquipe(c, { conversationId, telefone }, 'mensagem de pedido');
+  return c.json(resposta || { sucesso: true, codigo: 'NAO_E_REVENDA', encaminhado_para_equipe: false });
 });
 app.all('/api/chatbot/definir-dados-encomenda', handleChatbotEncomenda);
 
@@ -3459,6 +3549,11 @@ const handleChatbotCliente = async (c: any) => {
   if (existe && conversaConsulta && c.executionCtx) {
     c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversaConsulta, cliente));
   }
+  // revendedor aprovado (achado pelo telefone, nunca pelo nome) vai direto para a equipe
+  if (existe && telefoneConsulta && revendaAprovada(cliente)) {
+    const revendaEquipe = await passarRevendaParaEquipe(c, { conversationId: conversaConsulta, cliente }, 'consulta do cliente');
+    if (revendaEquipe) return c.json({ ...revendaEquipe, existe: true, cliente, canal_padrao: 'Revenda' });
+  }
 
   return c.json({
     sucesso: true,
@@ -3516,6 +3611,11 @@ app.all('/api/chatbot/enviar-catalogo', async (c) => {
   if (!conversationId) {
     return c.json({ sucesso: false, erro: 'conversationId ou telefone é obrigatório.' }, 400);
   }
+  // revendedor aprovado: a equipe atende (e manda o catálogo de Revenda se ele pedir)
+  const revendaEquipe = await passarRevendaParaEquipe(
+    c, { conversationId: String(params.conversationId || params.conversation_id || c.req.header('conversationId') || ''), telefone: String(params.telefone || '') }, 'pedido de catálogo'
+  );
+  if (revendaEquipe) return c.json(revendaEquipe);
 
   params.canal = await canalDaChamada(c.env.DB, { ...identificacaoDaRequisicao(params), canal: params.canal });
   const bloqueioCanal = await autorizarCanalCatalogo(c.env.DB, params, params.canal);

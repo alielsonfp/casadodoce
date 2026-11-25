@@ -1,5 +1,7 @@
-// Casa do Doce: Worker de pedidos (v3.13, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
+// Casa do Doce: Worker de pedidos (v3.14, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
 // Gerado a partir de src/ do projeto casa-do-doce-worker. Não precisa de nodejs_compat.
+// v3.14 (25/11/2026): revendedor aprovado (telefone no cadastro com revenda aprovada) não passa pelo Intérprete:
+// /api/chatbot/revenda-equipe passa a conversa para o Comercial e o Worker não manda nada (a etapa avisa).
 // v3.13 (25/11/2026): erro técnico ou pedido que o Intérprete não entendeu nunca pede para o cliente tentar de novo
 // (25/11, 02:11: "Pode tentar novamente em alguns minutos?" duas vezes): a conversa vai para o Comercial pelo
 // sistema (/api/chatbot/encaminhar: move a etapa, a etapa avisa o cliente com o horário e a IA é desligada). Se o
@@ -1909,10 +1911,27 @@ async function atualizarVariavelCanal(c, canal, atual) {
     console.warn(`[Canal] ${c.conversationId}: n\xE3o foi poss\xEDvel atualizar a vari\xE1vel ${c.cfg.varCanal}:`, err?.message ?? err);
   }
 }
+// v3.14: revendedor aprovado não passa pelo Intérprete; o sistema passa a conversa para a equipe
+// (a etapa avisa o cliente e a IA é desligada). Erro aqui não trava o pedido: segue o fluxo normal.
+async function revendaVaiParaEquipe(c, telefone) {
+  try {
+    const { json: json2 } = await post(c.sistema, "/api/chatbot/revenda-equipe", { conversationId: c.conversationId, telefone: telefone ?? void 0 });
+    if (json2?.encaminhado_para_equipe) {
+      console.log(`[Revenda] ${c.conversationId}: revendedor aprovado, conversa passada para a equipe${json2.ja_encaminhado ? " (j\xE1 estava)" : ""}`);
+      return true;
+    }
+  } catch (err) {
+    console.warn(`[Revenda] ${c.conversationId}: n\xE3o foi poss\xEDvel consultar revenda; segue o fluxo normal:`, err?.message ?? err);
+  }
+  return false;
+}
 async function executarProcessamento(c, proc) {
   const { db, cfg, conversationId } = c;
   if (!proc.plano) {
     const estado2 = await carregarEstado(db, conversationId);
+    if (await revendaVaiParaEquipe(c, estado2.dados_cliente.telefone_whatsapp ?? estado2.dados_cliente.telefone ?? null)) {
+      return concluir(c, proc, null, [comandoEncerrarPendencia(db, conversationId, "DESCARTADA")]);
+    }
     const pendencia = await buscarPendenciaAberta(db, conversationId);
     if (pendencia && clienteRecusouOpcoes(proc.source_mensagens.map((m) => m.text))) {
       return encaminharEquipe(c, proc, "cliente recusou as op\xE7\xF5es");
