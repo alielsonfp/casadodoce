@@ -1,5 +1,9 @@
-// Casa do Doce: Worker de pedidos (v3.12, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
+// Casa do Doce: Worker de pedidos (v3.13, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
 // Gerado a partir de src/ do projeto casa-do-doce-worker. Não precisa de nodejs_compat.
+// v3.13 (25/11/2026): erro técnico ou pedido que o Intérprete não entendeu nunca pede para o cliente tentar de novo
+// (25/11, 02:11: "Pode tentar novamente em alguns minutos?" duas vezes): a conversa vai para o Comercial pelo
+// sistema (/api/chatbot/encaminhar: move a etapa, a etapa avisa o cliente com o horário e a IA é desligada). Se o
+// sistema não responder, o Worker avisa que a equipe vai continuar e move direto para ETAPA_EQUIPE_ID.
 // v3.12 (10/11/2026): "não encontrado" pela segunda vez seguida (mesmo com outro sabor) encaminha para a
 // equipe em vez de perguntar de novo (conversa cmw96l14y00koxkpa4lmeh33z: "empadinha" 3 vezes).
 // v3.11 (27/10/2026): correção de item ("está errado empada frango, o certo é assado frango"): itens_removidos
@@ -1249,6 +1253,7 @@ var PREFIXOS_WORKER = [
   "Antes de adicionar seu pedido ao carrinho",
   "Desculpe, n\xE3o consegui entender seu pedido",
   "Desculpe, tive um problema para registrar",
+  "Recebi seu pedido! \u{1F60A} Nossa equipe vai conferir",
   "Seu carrinho j\xE1 tem itens com pre\xE7o de"
 ];
 function ehMensagemDoWorker(texto2) {
@@ -1256,8 +1261,9 @@ function ehMensagemDoWorker(texto2) {
   return PREFIXOS_WORKER.some((p) => t.startsWith(p));
 }
 var MENSAGENS = {
+  /** v3.13: nunca pede para o cliente mandar de novo; a equipe continua (só quando o sistema não encaminhou). */
   erroTecnico() {
-    return "Desculpe, tive um problema para registrar seu pedido agora. Nossa equipe j\xE1 foi avisada. Pode tentar novamente em alguns minutos?";
+    return "Recebi seu pedido! \u{1F60A} Nossa equipe vai conferir e continuar seu atendimento por aqui, n\xE3o precisa enviar de novo.";
   },
   /** O Worker desistiu de perguntar: o cliente recusou as opções ou a pergunta se repetiria. */
   encaminharEquipe() {
@@ -1590,12 +1596,19 @@ async function falharProcessamento(c, proc, erro) {
   let enviadaEm = proc.mensagem_enviada_em;
   let mensagem = proc.mensagem_cliente;
   if (!enviadaEm) {
-    mensagem = MENSAGENS.erroTecnico();
-    try {
-      await enviar(c, mensagem);
+    // v3.13: passa para o Comercial em vez de pedir para o cliente tentar de novo
+    const passou = await passarParaEquipe(c, `Falha ao registrar o pedido automaticamente (${truncar(erro.message, 200)}); conferir as \xFAltimas mensagens do cliente.`);
+    if (passou === "etapa") {
+      mensagem = null;
       enviadaEm = Date.now();
-    } catch (e) {
-      console.error(`[Queue] n\xE3o foi poss\xEDvel avisar o cliente de ${c.conversationId}:`, descreverErro(e));
+    } else {
+      mensagem = MENSAGENS.erroTecnico();
+      try {
+        await enviar(c, mensagem);
+        enviadaEm = Date.now();
+      } catch (e) {
+        console.error(`[Queue] n\xE3o foi poss\xEDvel avisar o cliente de ${c.conversationId}:`, descreverErro(e));
+      }
     }
   }
   await atualizarProcessamento(
@@ -1943,7 +1956,9 @@ async function executarProcessamento(c, proc) {
   }
   const plano = proc.plano;
   if (plano.acao === "ERRO_INTERPRETACAO") {
-    return concluir(c, proc, MENSAGENS.erroInterpretacao());
+    // v3.13: não pede para o cliente reenviar; a equipe confere as mensagens
+    const passou = await passarParaEquipe(c, "O pedido n\xE3o foi entendido automaticamente; conferir as \xFAltimas mensagens do cliente.");
+    return concluir(c, proc, passou === "etapa" ? null : MENSAGENS.erroTecnico());
   }
   if (plano.acao === "JA_NO_CARRINHO") {
     return concluir(c, proc, MENSAGENS.jaNoCarrinho(plano.jaNoCarrinho ?? []));
@@ -2103,6 +2118,36 @@ async function encaminharEquipe(c, proc, motivo) {
   } catch (err) {
     console.warn(`[Pend\xEAncia] ${c.conversationId}: n\xE3o foi poss\xEDvel mover para a equipe:`, err?.message ?? err);
   }
+}
+// v3.13: passa a conversa para o Comercial pelo sistema (move a etapa, a etapa avisa o cliente com o
+// horário do atendimento e a IA é desligada). Devolve "etapa" quando a mensagem da etapa saiu,
+// "sem_mensagem" quando a conversa foi passada mas o cliente ainda precisa ser avisado, e false se
+// não deu (aí move direto para ETAPA_EQUIPE_ID, sem mensagem da etapa: quem avisa é o Worker).
+async function passarParaEquipe(c, motivo) {
+  try {
+    const { json: json2 } = await post(
+      criarClienteSistema(c.env, c.cfg),
+      "/api/chatbot/encaminhar",
+      { conversationId: c.conversationId, destino: "comercial", motivo },
+      `${c.conversationId}:encaminhar:${Date.now()}`
+    );
+    if (json2?.sucesso) {
+      const semMensagem = json2.codigo === "ENCAMINHAMENTO_EM_ANDAMENTO";
+      console.log(`[Equipe] ${c.conversationId}: encaminhada para o Comercial${semMensagem ? " (sem mensagem da etapa)" : ""}: ${motivo}`);
+      return semMensagem ? "sem_mensagem" : "etapa";
+    }
+    console.warn(`[Equipe] ${c.conversationId}: o sistema n\xE3o encaminhou:`, jsonMascarado(resumoResposta(json2)));
+  } catch (err) {
+    console.warn(`[Equipe] ${c.conversationId}: n\xE3o foi poss\xEDvel encaminhar pelo sistema:`, err?.message ?? err);
+  }
+  if (c.cfg.etapaEquipeId) {
+    try {
+      await moveConversationStep(c.conversationId, c.cfg.etapaEquipeId, c.env.CHATVOLT_TOKEN, c.cfg.timeoutChatvoltMs);
+    } catch (err) {
+      console.warn(`[Equipe] ${c.conversationId}: n\xE3o foi poss\xEDvel mover para a equipe:`, err?.message ?? err);
+    }
+  }
+  return false;
 }
 async function concluir(c, proc, mensagem, extras = []) {
   await atualizarProcessamento(c.db, proc, { mensagem_cliente: mensagem }, [...comandosConsumirMensagens(c.db, proc), ...extras]);

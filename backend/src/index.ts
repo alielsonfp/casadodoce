@@ -2819,15 +2819,8 @@ app.post('/api/chatbot/encaminhar', async (c) => {
   }
   const iaDesligada = await definirIaChatvolt(conversationId, false, apiKey, Math.max(restante(), 1000));
   if (!iaDesligada) console.error(`[Encaminhar] ${conversationId}: movida para ${destino}, mas a IA não foi desligada`);
-  // fora do horário: depois da mensagem da etapa, o sistema avisa quando a equipe volta
-  if (foraDoHorario) {
-    const avisar = (async () => {
-      const envio = await dispararEnvioChatvolt(conversationId, null, foraDoHorario, apiKey);
-      passo(envio.success ? 'aviso de fora do horário enviado' : `aviso de fora do horário não enviado: ${envio.error}`);
-    })();
-    if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(avisar);
-    else await avisar;
-  }
+  // aqui a mensagem da etapa Comercial já saiu, e ela já fala do horário do atendimento:
+  // o aviso de fora do horário só vai quando a etapa não manda mensagem (respostaPendente)
   return c.json({ sucesso: true, destino, ia_desligada: iaDesligada, mensagem: 'Conversa encaminhada; a etapa já avisou o cliente. Não escreva mais nada.' });
 });
 app.all('/api/chatbot/definir-dados-encomenda', handleChatbotEncomenda);

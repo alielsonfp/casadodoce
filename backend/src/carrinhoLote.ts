@@ -945,6 +945,8 @@ function morangoCamuflado(entrada: EntradaItem): EntradaItem | PendenciaItem | n
   const nomeOriginal = String(entrada.nome || entrada.produto || '').trim();
   const texto = normalizeText(`${nomeOriginal} ${entrada.variacao || ''}`);
   if (!MORANGO_CAMUFLADO.test(texto)) return null;
+  // morango cravejado é outro doce (R$ 8,00), mesmo listado embaixo de "Doces camuflados" (25/11)
+  if (/\bcravejad[oa]s?\b/.test(texto)) return { ...entrada, nome: 'MORANGO CRAVEJADO', produto: undefined, variacao: '' };
   const nome = /\bbranc[oa]s?\b/.test(texto) ? 'MORANGO BRANCO (DOCE ESPECIAL)'
     : /\b(ao leite|leite|pret[oa]s?|escur[oa]s?|chocolate)\b/.test(texto) ? 'MORANGO AO LEITE'
     : '';
