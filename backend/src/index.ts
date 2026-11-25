@@ -71,6 +71,7 @@ import {
   avisoHorarioEntrega,
   calcularStatusAtendimento,
   camposPreco,
+  destinoDoEncaminhamento,
   classificarPreco,
   ehEntrega,
   formatarMoeda,
@@ -2737,6 +2738,15 @@ const PRAZO_ENCAMINHAR_MS = 22000;
 // LIMITE_LEITURA_CHATVOLT_MS definido acima (4000 ms)
 const LIMITE_CHAMADA_CHATVOLT_MS = 8000; // segunda tentativa, em segundo plano
 const ESPERA_RESPOSTA_AGENTE_MS = 8000; // a resposta do agente sai antes de a IA ser desligada
+// Fora do horário do atendimento humano o encaminhamento vale igual (a equipe vê na
+// abertura), mas o cliente precisa saber quando: 25/11 a IA respondeu ao comprovante
+// das 18:33 "não consegui encaminhar, envie de novo amanhã". O aviso sai pelo sistema.
+const avisoForaDoHorario = (): string => {
+  const status = calcularStatusAtendimento();
+  if (status.aberto_agora) return '';
+  const quando = status.proxima_abertura.charAt(0).toLowerCase() + status.proxima_abertura.slice(1);
+  return `Nosso atendimento humano está fora do horário agora (segunda a sexta das 07:00 às 18:00 e sábado das 08:00 às 12:00). Sua mensagem já ficou registrada e a equipe continua por aqui ${quando}. Não precisa enviar de novo.`;
+};
 const RESPOSTA_ENCAMINHAMENTO_PENDENTE = {
   sucesso: true,
   codigo: 'ENCAMINHAMENTO_EM_ANDAMENTO',
@@ -2746,20 +2756,27 @@ const RESPOSTA_ENCAMINHAMENTO_PENDENTE = {
 app.post('/api/chatbot/encaminhar', async (c) => {
   const body = await c.req.json().catch(() => ({} as any));
   const conversationId = String(body.conversationId || '').trim();
-  const destino = normalizeText(String(body.destino || '')).replace(/[^a-z]/g, '');
+  const destinoPedido = normalizeText(String(body.destino || '')).replace(/[^a-z]/g, '');
+  // motivo/resumo que o agente mandou: no Workers Logs, para saber por que ele encaminhou
+  const motivo = String(body.motivo || body.resumo || '').trim().slice(0, 500);
+  // Emergência sem reclamação de pedido no motivo vai para o Comercial (cliente não recebe o número de emergência)
+  const { destino, trocado } = destinoDoEncaminhamento(destinoPedido, motivo);
   const etapa = ETAPAS_EQUIPE[destino];
   if (!ehConversaChatvolt(conversationId) || !etapa) {
     return c.json({ sucesso: false, erro: `Envie conversationId e destino (${Object.keys(ETAPAS_EQUIPE).join(', ')}).` }, 400);
   }
-  // motivo/resumo que o agente mandou: no Workers Logs, para saber por que ele encaminhou
-  const motivo = String(body.motivo || body.resumo || '').trim().slice(0, 500);
-  console.log(`[Encaminhar] ${conversationId} -> ${destino}${motivo ? `: ${motivo}` : ' (sem motivo)'}`);
+  console.log(`[Encaminhar] ${conversationId} -> ${destino}${trocado ? ' (pedido: emergencia, sem reclamação de pedido no motivo)' : ''}${motivo ? `: ${motivo}` : ' (sem motivo)'}`);
   const apiKey = c.env.CHATVOLT_API_KEY;
   const inicioMs = Date.now();
   const fimMs = inicioMs + PRAZO_ENCAMINHAR_MS;
   const restante = () => fimMs - Date.now();
   const leitura = () => Math.min(LIMITE_LEITURA_CHATVOLT_MS, restante());
   const passo = (texto: string) => console.log(`[Encaminhar] ${conversationId}: ${texto} (${Date.now() - inicioMs} ms)`);
+  const foraDoHorario = destino === 'comercial' ? avisoForaDoHorario() : '';
+  // resposta para o agente dizer ao cliente quando a mensagem da etapa não sai
+  const respostaPendente = foraDoHorario
+    ? { ...RESPOSTA_ENCAMINHAMENTO_PENDENTE, mensagem: `Diga ao cliente exatamente: "${foraDoHorario}" Sem falar em erro, falha, ferramenta ou sistema.` }
+    : RESPOSTA_ENCAMINHAMENTO_PENDENTE;
 
   if (destino === 'comercial') {
     const fechamento = await fecharNoLugarDoComercial(c, conversationId, apiKey, leitura());
@@ -2786,7 +2803,7 @@ app.post('/api/chatbot/encaminhar', async (c) => {
       }
     })();
     if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(passarDepois);
-    return c.json({ ...RESPOSTA_ENCAMINHAMENTO_PENDENTE, destino });
+    return c.json({ ...respostaPendente, destino });
   }
   // sem saber a etapa, a conversa pode já estar no destino: aí a mensagem da etapa não
   // sai, então o agente avisa o cliente (e a IA fica ligada até ele responder)
@@ -2798,10 +2815,19 @@ app.post('/api/chatbot/encaminhar', async (c) => {
       }
     })();
     if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(desligarDepois);
-    return c.json({ ...RESPOSTA_ENCAMINHAMENTO_PENDENTE, destino });
+    return c.json({ ...respostaPendente, destino });
   }
   const iaDesligada = await definirIaChatvolt(conversationId, false, apiKey, Math.max(restante(), 1000));
   if (!iaDesligada) console.error(`[Encaminhar] ${conversationId}: movida para ${destino}, mas a IA não foi desligada`);
+  // fora do horário: depois da mensagem da etapa, o sistema avisa quando a equipe volta
+  if (foraDoHorario) {
+    const avisar = (async () => {
+      const envio = await dispararEnvioChatvolt(conversationId, null, foraDoHorario, apiKey);
+      passo(envio.success ? 'aviso de fora do horário enviado' : `aviso de fora do horário não enviado: ${envio.error}`);
+    })();
+    if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(avisar);
+    else await avisar;
+  }
   return c.json({ sucesso: true, destino, ia_desligada: iaDesligada, mensagem: 'Conversa encaminhada; a etapa já avisou o cliente. Não escreva mais nada.' });
 });
 app.all('/api/chatbot/definir-dados-encomenda', handleChatbotEncomenda);

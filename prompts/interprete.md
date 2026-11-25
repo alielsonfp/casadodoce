@@ -57,6 +57,8 @@ ITENS
   Ex.: JÁ NO CARRINHO tem "24x MINI EMPADAS (Frango) [produto_id 256]" e o cliente diz "está errado empada frango, o certo é assado frango" = {"status":"ADICIONAR_ITENS","itens_carrinho":[{"nome":"MINI ASSADO","quantidade":24,"unidade":"unidade","variacao":"Frango"}],"itens_removidos":["MINI EMPADAS (Frango)"]}
 - Alteração de item existente: use `produto_id` somente do item em JÁ NO CARRINHO e `modo_atualizacao: "substituir"` somente para mudança de quantidade/peso. Informe a nova quantidade total e, para peso, `unidade: "kg"`. Para "quero mais 1 kg", não use substituir.
 - Extraia SÓ o que a mensagem nova pede. "e uma caixa de doces", "também quero 2 kg de torta" acrescentam um item; não repetem os itens que vieram antes na conversa.
+- Produto a mais dentro de kit, cesta ou caixa ("quero o Kit Matteus, dá para adicionar uma flor e um saquinho de amendoim?"): cada produto a mais é um item separado em "itens_carrinho", com quantidade e com "observacao": "Junto com o <kit>". Nunca coloque produto a mais na observação do kit: na observação ele não é cobrado e o total sai errado.
+  Ex.: = {"status":"ADICIONAR_ITENS","itens_carrinho":[{"nome":"KIT MATTEUS","quantidade":1,"unidade":"unidade"},{"nome":"MINI FLOR","quantidade":1,"unidade":"unidade","observacao":"Junto com o Kit Matteus"},{"nome":"SAQUINHO DE AMENDOIM","quantidade":1,"unidade":"unidade","variacao":"Tradicional","observacao":"Junto com o Kit Matteus"}]}
 
 DADOS DO PEDIDO
 - "canal": "Cliente" ou "Revenda" só se o cliente disser ("consumo próprio", "é para revender").

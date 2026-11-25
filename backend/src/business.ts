@@ -533,3 +533,26 @@ export const MENSAGEM_PEDIR_CADASTRO = [
   '',
   'Seu carrinho fica guardado: assim que o cadastro estiver pronto, o pedido é fechado.'
 ].join('\n');
+
+// Emergência é só reclamação de pedido já feito (faltou produto, não chegou, veio com
+// problema). O agente às vezes escolhe a ferramenta de Emergência no lugar da Comercial
+// (19/11: catálogo que não foi enviado; 25/11: cliente perguntando de uma foto do status)
+// e o cliente recebe o número de emergência. Pelo motivo que o agente escreve, o que não
+// for reclamação de pedido vai para o Comercial (também atendimento humano).
+const RECLAMACAO_DE_PEDIDO = new RegExp([
+  /\bfalt(?:ou|ando|aram|a)\b/,
+  /\bnao (?:chegou|veio|recebi|recebeu|recebemos|entregaram|foi entregu)/,
+  /\b(?:atras(?:ou|ado|ada)|demor(?:ou|ando))\b/,
+  /\b(?:estragad|derretid|derreteu|derreteram|amassad|quebrad|mofad|azed|vencid|danificad|esmagad|violad)/,
+  /\b(?:veio|vieram|chegou|chegaram|entregue|entregaram|mandaram) (?:errad|diferente|incomplet|faltando|sem|com defeito|com problema|estragad|amassad|quebrad|derretid)/,
+  /\b(?:pedido|encomenda|entrega|produto|bolo|torta|doces?|salgados?|cesta|kit) (?:errad|incomplet|com problema|com defeito)/,
+  /\bproblema (?:com|no|na) (?:o )?(?:pedido|encomenda|entrega|produto)/,
+  /\b(?:reembolso|devolucao|devolver|estorno)\b/,
+  /\b(?:intoxica|passou mal|cabelo|corpo estranho)/
+].map(r => r.source).join('|'));
+export function destinoDoEncaminhamento(destino: string, motivo: string): { destino: string; trocado: boolean } {
+  if (destino !== 'emergencia') return { destino, trocado: false };
+  const texto = normalizeText(motivo || '');
+  if (RECLAMACAO_DE_PEDIDO.test(texto)) return { destino, trocado: false };
+  return { destino: 'comercial', trocado: true };
+}

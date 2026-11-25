@@ -1244,6 +1244,23 @@ export async function resolverItem(
   if (!resolucao.ok) return lanche ? { ok: false, pendencia: soUnitarias(resolucao.pendencia) } : resolucao;
   const p = resolucao.produto;
 
+  // doce com tamanho P/M/G não vira torta ou bolo por kg: "leite ninho" embaixo de "Doce simples
+  // tamanho P" achava a torta LEITE NINHO E CREME DE AVELÃ (25/11). Sem "torta"/"bolo" no pedido,
+  // não é esse produto: o sistema pergunta em vez de pedir os kg de uma torta
+  if (!produtoId && /^[PMG]$/i.test(String(tamanho || '').trim()) && ['tortas', 'bolos'].includes(normalizeText(p.catalogo || ''))
+    && !/\b(?:tortas?|bolos?|rocamboles?|pudins?)\b/.test(normalizeText(`${nome} ${variacao}`))) {
+    return {
+      ok: false,
+      pendencia: {
+        item: nome,
+        campo: 'produto',
+        codigo: 'PRODUTO_NAO_ENCONTRADO',
+        mensagem: `Não encontramos o doce "${nome}" no catálogo. Pode conferir o nome?`,
+        mensagem_agente: `"${nome}" com tamanho de doce achou só ${p.nome} (${p.catalogo}, por kg), que não é doce: não adicione. Pergunte o nome ou ofereça o catálogo de doces.`
+      }
+    };
+  }
+
   // preço sempre do banco; zero só é aceito em produto sob consulta
   if (!semPrecoDefinido(p) && !(Number(p.preco_numerico) > 0)) {
     return {
@@ -1265,7 +1282,23 @@ export async function resolverItem(
   // ("concha fechada branca") vai na observação para a produção saber qual fazer
   const modeloDoceFino = normalizeText(p.classe || '') === 'doces finos' && !/^(doces?\s+finos?|dfs?)$/.test(normalizeText(nome))
     ? `Modelo: ${nome}` : '';
-  const observacao = unicos([modeloDoceFino, entrada.observacao, entrada.descricao_personalizacao].map(v => String(v || '').trim())).join('; ');
+  // cookies gourmet: um produto para avelã, brigadeiro, maracujá e red velvet; o sabor vai na observação
+  const saborCookie = p.nome === 'COOKIES GOURMET'
+    ? (/\b(avela|brigadeiro|maracuja|red(?:\s+velvet)?)\b/.exec(normalizeText(`${nome} ${variacao}`))?.[1] || '') : '';
+  const SABORES_COOKIE: Record<string, string> = { avela: 'avelã', maracuja: 'maracujá', red: 'red velvet' };
+  const observacaoCookie = saborCookie ? `Sabor: ${SABORES_COOKIE[saborCookie] || saborCookie}` : '';
+  // produto com os sabores na lista do recheio ("Cebola e salsa; Churrasco; Pimenta; Tradicional"):
+  // o sabor pedido não escolhe outro produto, então vai na observação para não se perder
+  // (vale o sabor dito na variação ou no nome; a opção mais longa ganha: "ao leite com amendoim" antes de "ao leite")
+  const opcoesSabor = String(p.recheio || '').split(';').map(o => o.trim())
+    .filter(o => o && !/^(grande|pequeno|medio|opcao\b)/.test(normalizeText(o)));
+  const textoPedido = ` ${normalizeText(`${nome} ${variacao || ''}`)} `;
+  const saborDaLista = opcoesSabor.length > 1
+    ? opcoesSabor.filter(o => textoPedido.includes(` ${normalizeText(o)} `))
+      .sort((a, b) => b.length - a.length)[0]
+    : undefined;
+  const observacaoSabor = saborDaLista ? `Sabor: ${saborDaLista}` : '';
+  const observacao = unicos([modeloDoceFino, observacaoCookie, observacaoSabor, entrada.observacao, entrada.descricao_personalizacao].map(v => String(v || '').trim())).join('; ');
   return { ok: true, item: montarItem(p, qtd.quantidade, qtd.unidade, observacao), produto: p };
 }
 

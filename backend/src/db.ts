@@ -146,6 +146,20 @@ const FRASES_SINONIMAS: Array<[RegExp, string]> = [
   // "trufa branca" = trufa de chocolate branco; "mini maçã do amor" = mini maçã caramelizada
   [/\b(mini\s+)?trufas?\s+brancas?\b/g, '$1trufa chocolate branco'],
   [/\bmini\s+macas?\s+do\s+amor\b/g, 'mini maca caramelizada'],
+  // Linha Presente 2027: cookie gourmet de avelã/brigadeiro/maracujá/red velvet é o COOKIES GOURMET
+  // (o sabor vai na observação); cookie de chocolate saiu, o de gotas de chocolate é o COOKIES DA CASA
+  [/\bcookies?\s+gourmets?\s+(?:de\s+|sabor\s+)?(?:avela|brigadeiro|maracuja|red(?:\s+velvet)?)\b/g, 'cookies gourmet'],
+  [/\bcookies?\s+(?:de\s+|com\s+)?(?:gotas\s+de\s+)?chocolate\b/g, 'cookies da casa'],
+  // "saquinho de amendoim" (nas cestas: "cone de amendoim salgado 100g") é o CONE DE AMENDOIM CROCANTE
+  // (o sabor dito junto sai daqui e volta como "Sabor:" na observação, lido do nome original)
+  [/\b(?:saquinhos?|pacotes?|cones?)\s+(?:de\s+)?amendoi(?:m|ns)(?:\s+(?:salgados?|crocantes?))?(?:\s+(?:sabor\s+)?(?:tradiciona(?:l|is)|pimenta|churrasco|cebola\s+e\s+salsa))?\b/g, 'cone de amendoim crocante'],
+  // a torta está cadastrada sem "TORTA" no nome: "LEITE NINHO E CREME DE AVELÃ"
+  [/\btortas?\s+(?:de\s+)?(?:leite\s+)?ninho(?:\s+(?:e|com|c)\s+(?:creme\s+de\s+)?(?:avela|nutella))?\b/g, 'leite ninho e creme de avela'],
+  // "leite ninho com morango" é o doce especial NINHO COM MORANGO
+  [/\bleite\s+ninho\s+(?:com|e|c)\s+morangos?\b/g, 'ninho com morango'],
+  // doce simples "leite ninho" é o LEITINHO (25/11). Não mexe em torta/bolo de leite ninho
+  // nem em "leite ninho com morango" (NINHO COM MORANGO) ou "leite ninho e creme de avelã" (torta)
+  [/(?<!\b(?:tortas?|bolos?|pudins?|rocamboles?)\s+(?:de\s+)?)\bleite\s+ninho\b(?!\s+(?:com|e|c)\s+(?:morangos?|creme|avela|nutella))/g, 'leitinho'],
   // torta de chocolate branco e preto (ou ao leite) é a TORTA MESCLADA (Gabriela, 19/11)
   [/\btortas?\s+(?:de\s+)?(?:chocolates?\s+)?(?:(?:branco|preto|ao\s+leite)\s+(?:e\s+|com\s+)?(?:chocolate\s+)?(?:branco|preto|ao\s+leite)|dois\s+chocolates|mesclad[oa]s?)\b/g, 'torta mesclada'],
   // modelos dos doces finos (só fotos no catálogo; um produto para todos): "concha fechada branca"
