@@ -141,6 +141,16 @@ const FRASES_SINONIMAS: Array<[RegExp, string]> = [
   [/\bmorangos?\s+camuflad[oa]s?\b/g, 'morango especial'],
   // "caju tradicional" é o doce simples de caju (Graciele, 18/11)
   [/\bcajus?\s+tradiciona(?:l|is)\b/g, 'cajuzinho'],
+  // diminutivo de produto (26/11: "bolinho sem glúten" não achava os bolos). Só nomes que não
+  // são produto do catálogo: cajuzinho, beijinho, casadinho, leitinho e coxinha ficam como estão
+  [/\bbolinhos?\b/g, 'bolo'],
+  [/\btortinhas?\b/g, 'torta'],
+  [/\bbrigadeirinhos?\b/g, 'brigadeiro'],
+  [/\btrufinhas?\b/g, 'trufa'],
+  [/\bbombonzinhos?\b/g, 'bombom'],
+  [/\bpaezinhos?\b|\bpaozinhos?\b/g, 'pao'],
+  // "sem glúten" é como o catálogo chama "sem farinha de trigo"
+  [/\bsem\s+gluten\b/g, 'sem farinha de trigo'],
   // "sem leite" = sem lactose
   [/\bsem\s+leite\b/g, 'sem lactose'],
   // "trufa branca" = trufa de chocolate branco; "mini maçã do amor" = mini maçã caramelizada
