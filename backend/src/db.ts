@@ -144,11 +144,19 @@ const FRASES_SINONIMAS: Array<[RegExp, string]> = [
   // diminutivo de produto (26/11: "bolinho sem glúten" não achava os bolos). Só nomes que não
   // são produto do catálogo: cajuzinho, beijinho, casadinho, leitinho e coxinha ficam como estão
   [/\bbolinhos?\b/g, 'bolo'],
-  [/\btortinhas?\b/g, 'torta'],
+  // (MINI TORTINHA DE BANANA/MAÇÃ é o nome do produto: fica)
+  [/(?<!\bmini\s)\btortinhas?\b/g, 'torta'],
   [/\bbrigadeirinhos?\b/g, 'brigadeiro'],
   [/\btrufinhas?\b/g, 'trufa'],
   [/\bbombonzinhos?\b/g, 'bombom'],
   [/\bpaezinhos?\b|\bpaozinhos?\b/g, 'pao'],
+  // "bolo no pote" = BOLO DE POTE; cup cake grande/pequeno = CUP CAKE G/P (auditoria 26/11)
+  [/\bbol(?:o|inho)s?\s+(?:no|em|de|do)\s+potes?\b/g, 'bolo de pote'],
+  [/\bcup\s*cakes?\s+grandes?\b/g, 'cup cake g'],
+  [/\bcup\s*cakes?\s+(?:pequenos?|mini)\b/g, 'cup cake p'],
+  [/\bcupcakes?\b/g, 'cup cake'],
+  // abreviações e diminutivo de pacote ("6 pacts de bolacha de natal")
+  [/\b(?:pcts?|pctes?|pacts?|pacotinhos?)\b/g, 'pacote'],
   // "sem glúten" é como o catálogo chama "sem farinha de trigo"
   [/\bsem\s+gluten\b/g, 'sem farinha de trigo'],
   // "sem leite" = sem lactose
@@ -163,6 +171,8 @@ const FRASES_SINONIMAS: Array<[RegExp, string]> = [
   // "saquinho de amendoim" (nas cestas: "cone de amendoim salgado 100g") é o CONE DE AMENDOIM CROCANTE
   // (o sabor dito junto sai daqui e volta como "Sabor:" na observação, lido do nome original)
   [/\b(?:saquinhos?|pacotes?|cones?)\s+(?:de\s+)?amendoi(?:m|ns)(?:\s+(?:salgados?|crocantes?))?(?:\s+(?:sabor\s+)?(?:tradiciona(?:l|is)|pimenta|churrasco|cebola\s+e\s+salsa))?\b/g, 'cone de amendoim crocante'],
+  // "cocadinha" é o doce simples COCO QUEIMADO (Graciele, 26/11)
+  [/\bcocadinhas?\b/g, 'coco queimado'],
   // a torta está cadastrada sem "TORTA" no nome: "LEITE NINHO E CREME DE AVELÃ"
   [/\btortas?\s+(?:de\s+)?(?:leite\s+)?ninho(?:\s+(?:e|com|c)\s+(?:creme\s+de\s+)?(?:avela|nutella))?\b/g, 'leite ninho e creme de avela'],
   // "leite ninho com morango" é o doce especial NINHO COM MORANGO

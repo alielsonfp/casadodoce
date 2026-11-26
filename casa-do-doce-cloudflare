@@ -1,5 +1,7 @@
-// Casa do Doce: Worker de pedidos (v3.14, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
+// Casa do Doce: Worker de pedidos (v3.15, só adiciona ao carrinho; quem fecha é o Agente de Vendas) em arquivo único para colar no dashboard da Cloudflare.
 // Gerado a partir de src/ do projeto casa-do-doce-worker. Não precisa de nodejs_compat.
+// v3.15 (26/11/2026): quando a mesma pergunta se repete (ou o cliente recusa as opções), a mensagem não diz mais
+// "Não encontrei esse produto" (26/11: MINI CHOCOTONE existia e a cliente tinha escolhido a opção).
 // v3.14 (25/11/2026): revendedor aprovado (telefone no cadastro com revenda aprovada) não passa pelo Intérprete:
 // /api/chatbot/revenda-equipe passa a conversa para o Comercial e o Worker não manda nada (a etapa avisa).
 // v3.13 (25/11/2026): erro técnico ou pedido que o Intérprete não entendeu nunca pede para o cliente tentar de novo
@@ -1256,6 +1258,7 @@ var PREFIXOS_WORKER = [
   "Desculpe, n\xE3o consegui entender seu pedido",
   "Desculpe, tive um problema para registrar",
   "Recebi seu pedido! \u{1F60A} Nossa equipe vai conferir",
+  "Vou passar seu pedido para a nossa equipe conferir",
   "Seu carrinho j\xE1 tem itens com pre\xE7o de"
 ];
 function ehMensagemDoWorker(texto2) {
@@ -1267,9 +1270,10 @@ var MENSAGENS = {
   erroTecnico() {
     return "Recebi seu pedido! \u{1F60A} Nossa equipe vai conferir e continuar seu atendimento por aqui, n\xE3o precisa enviar de novo.";
   },
-  /** O Worker desistiu de perguntar: o cliente recusou as opções ou a pergunta se repetiria. */
-  encaminharEquipe() {
-    return "N\xE3o encontrei esse produto no nosso cat\xE1logo. Vou passar seu pedido para a nossa equipe, que vai fazer o or\xE7amento e continuar o atendimento com voc\xEA.";
+  /** O Worker desistiu de perguntar: o cliente recusou as opções ou a pergunta se repetiria.
+   *  v3.15: "não encontrei" só quando o produto não foi encontrado de verdade. */
+  encaminharEquipe(naoEncontrado = true) {
+    return naoEncontrado ? "N\xE3o encontrei esse produto no nosso cat\xE1logo. Vou passar seu pedido para a nossa equipe, que vai fazer o or\xE7amento e continuar o atendimento com voc\xEA." : "Vou passar seu pedido para a nossa equipe conferir e continuar o seu atendimento por aqui \u{1F60A}";
   },
   erroInterpretacao() {
     return "Desculpe, n\xE3o consegui entender seu pedido com seguran\xE7a. Pode me enviar de novo os produtos, com a quantidade e o tamanho de cada um?";
@@ -2130,7 +2134,7 @@ function naoEncontradoDeNovo(anterior, pendencias) {
 // ETAPA_EQUIPE_ID, move a conversa para a equipe (depois da mensagem, para não cortá-la)
 async function encaminharEquipe(c, proc, motivo) {
   console.log(`[Pend\xEAncia] ${c.conversationId}: ${motivo}; encaminhando para a equipe`);
-  await concluir(c, proc, MENSAGENS.encaminharEquipe(), [comandoEncerrarPendencia(c.db, c.conversationId, "DESCARTADA")]);
+  await concluir(c, proc, MENSAGENS.encaminharEquipe(/n[aã]o encontrado/.test(motivo)), [comandoEncerrarPendencia(c.db, c.conversationId, "DESCARTADA")]);
   if (!c.cfg.etapaEquipeId) return;
   try {
     await moveConversationStep(c.conversationId, c.cfg.etapaEquipeId, c.env.CHATVOLT_TOKEN, c.cfg.timeoutChatvoltMs);

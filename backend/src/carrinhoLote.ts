@@ -560,6 +560,13 @@ export async function resolverProduto(
   if (grupo.length) return escolherNaFamilia(grupo, tamanho, variacao, grupo[0].grupo_variacao!.toUpperCase(), 'grupo');
 
   let candidatos = preferirSemRestricao(await buscarCandidatosProduto(db, nome, canal), `${nome} ${variacao}`);
+  // bolo de pote só quando o cliente diz "pote": "bolo de morango" é a TORTA MORANGO (o sistema
+  // sugere), não o BOLO DE POTE MORANGO (auditoria do catálogo, 26/11)
+  // (só a classe BOLOS DE POTE sai; "pote de bolacha" e outros continuam)
+  const ehBoloDePote = (p: Produto) => /\bbolos? de pote\b/.test(normalizeText(p.classe || ''));
+  if (!/\bpotes?\b/.test(normalizeText(`${nome} ${variacao}`))) {
+    candidatos = candidatos.filter(p => !ehBoloDePote(p));
+  }
   // Prioridade: "NOME (variação)" igual ao catálogo ("QUICHES" + "Frango" = QUICHES (Frango),
   // não a QUICHE (Frango) por kg) > variação contida no nome do cadastro ("FUDGES (a unidade)")
   // > nome igual ao catálogo. Variação já usada para escolher o cadastro não é conferida de novo.
@@ -1102,7 +1109,8 @@ async function pendenciaMiniAssado(db: D1Database, canal: Canal, nome: string, s
 
 // Cliente chama torta de bolo ("bolo de morango sem lactose" = TORTA MORANGO SEM LACTOSE):
 // bolo que não existe ganha as tortas com o mesmo sabor como sugestão, nunca escolhida sozinha
-const SO_RESTRICAO = new Set(['torta', 'sem', 'lactose', 'trigo', 'farinha', 'gluten']);
+// "bolo" entra aqui porque "bolinho" vira "bolo" nos sinônimos e não é sabor
+const SO_RESTRICAO = new Set(['torta', 'bolo', 'sem', 'lactose', 'trigo', 'farinha', 'gluten']);
 async function sugerirTortas(db: D1Database, canal: Canal, nome: string, variacao: string, p: PendenciaItem): Promise<PendenciaItem> {
   const texto = `${nome} ${variacao}`;
   if (!chaveNome(texto).split(' ').includes('bolo')) return p;
@@ -1122,9 +1130,16 @@ async function sugerirTortas(db: D1Database, canal: Canal, nome: string, variaca
   if (!tortas.length) return p;
   const melhor = Math.max(...tortas.map(c => c.total));
   // nome mais curto primeiro: "bolo de morango" mostra a TORTA MORANGO antes das combinações
-  const escolhidas = preferirSemRestricao(tortas.filter(c => c.total === melhor).map(c => c.prod), texto)
-    .sort((a, b) => tokensComparaveis(a.nome).length - tokensComparaveis(b.nome).length)
-    .slice(0, 5);
+  const ordenadas = preferirSemRestricao(tortas.filter(c => c.total === melhor).map(c => c.prod), texto)
+    .sort((a, b) => tokensComparaveis(a.nome).length - tokensComparaveis(b.nome).length);
+  // torta com exatamente o sabor pedido ("bolo de morango" = TORTA MORANGO): pergunta só por ela,
+  // sem lista de combinações (Graciele, 26/11)
+  const saborDaTorta = (prod: Produto) => unicos(tokensComparaveis(prod.nome).filter(t => t !== 'torta' && !SO_RESTRICAO.has(t)));
+  const mesmaTorta = ordenadas.find(prod => {
+    const doProduto = saborDaTorta(prod);
+    return doProduto.length === sabores.length && sabores.every(t => doProduto.includes(t));
+  });
+  const escolhidas = mesmaTorta ? [mesmaTorta] : ordenadas.slice(0, 3);
   const rotulos = new Map(escolhidas.map(t => [t.id, `${t.nome} - ${t.preco}${t.unidade === 'kg' ? '/kg' : ' a unidade'}`]));
   const lista = listaOu(escolhidas.map(t => rotulos.get(t.id)!));
   // o mesmo bolo sem o sabor pedido continua como opção; parecidos de outros sabores, não
@@ -1136,7 +1151,9 @@ async function sugerirTortas(db: D1Database, canal: Canal, nome: string, variaca
     codigo: 'PRODUTO_NAO_ENCONTRADO',
     opcoes: [...(mesmoBolo.opcoes || []), ...escolhidas.map(t => rotulos.get(t.id)!)],
     opcoes_detalhe: [...(mesmoBolo.opcoes_detalhe || []), ...opcoesDetalhe(escolhidas, rotulos)],
-    mensagem: `Em bolo não temos "${pedido}", mas em torta temos ${lista}.${temosEmBolo} Alguma dessas serve?`,
+    mensagem: escolhidas.length === 1 && !temosEmBolo
+      ? `Não temos "${pedido}", mas temos a ${tituloProduto(escolhidas[0].nome)} (${escolhidas[0].preco}${escolhidas[0].unidade === 'kg' ? '/kg' : ''}). Seria ela?`
+      : `Em bolo não temos "${pedido}", mas em torta temos ${lista}.${temosEmBolo} Alguma dessas serve?`,
     mensagem_agente: 'Sugestões de torta (o cliente costuma chamar torta de bolo): só adicione a que o cliente escolher, reenviando com o produto_id.'
   };
 }
@@ -1156,6 +1173,11 @@ export async function resolverItem(
   if (camuflado) entrada = camuflado as EntradaItem;
   const lanche = entrada.produto_id ? null : versaoLanche(entrada);
   if (lanche) entrada = lanche;
+  // gramas no tamanho ("80G" do MINI CHOCOTONE (Sem decoração 80g)) é a versão do produto,
+  // não tamanho P/M/G nem peso em kg: vai para a variação (26/11)
+  if (/^\s*\d+([.,]\d+)?\s*(g|gr|gramas?)\s*$/i.test(String(entrada.tamanho || ''))) {
+    entrada = { ...entrada, tamanho: '', variacao: [entrada.variacao, String(entrada.tamanho).trim()].filter(Boolean).join(' ') };
+  }
   const nome = String(entrada.nome || entrada.produto || '').trim();
   const tamanho = normalizarTamanho(entrada.tamanho);
   if (tamanho === null) {
@@ -1225,6 +1247,13 @@ export async function resolverItem(
   }
 
   let resolucao = await resolverProduto(db, canal, { nome: nomeBusca, produto_id: produtoId, tamanho, variacao: variacaoBusca }, ctx);
+  // a opção escolhida veio na observação ("sem decoração 80g" para MINI CHOCOTONE): com ela
+  // como variação acha o produto, em vez de repetir a mesma pergunta (26/11, conversa da Patrícia)
+  const observacaoComoOpcao = String(entrada.observacao || '').trim();
+  if (!resolucao.ok && resolucao.pendencia.codigo === 'VARIACAO_OBRIGATORIA' && !produtoId && !variacaoBusca && observacaoComoOpcao) {
+    const pelaObservacao = await resolverProduto(db, canal, { nome: nomeBusca, produto_id: null, tamanho, variacao: observacaoComoOpcao }, ctx);
+    if (pelaObservacao.ok) resolucao = pelaObservacao;
+  }
   // não encontrado sem sugestão: tenta o núcleo do nome (com sugestão, ela já é a pergunta)
   if (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO' && !resolucao.pendencia.opcoes?.length && !produtoId && nomeBusca) {
     resolucao = await resolverPeloNucleo(db, canal, nomeBusca, tamanho, variacaoBusca, ctx);
@@ -1240,6 +1269,22 @@ export async function resolverItem(
         (!!resolucao.pendencia.opcoes_detalhe?.length && !resolucao.pendencia.opcoes_detalhe.some(o => naCategoria(o.catalogo)));
     if (fora) return { ok: false, pendencia: await pendenciaCategoria(db, canal, categoria, nome, variacao) };
   }
+  // nome solto de torta ("macron", "alemã": a revenda escreve só o nome): se "torta X" acha o
+  // produto, entra direto em vez de perguntar "Seria TORTA MACRON?" (Graciele, 26/11). Só para
+  // pedido em kg ou poucas unidades sem tamanho de doce: "10 ferrero" continua sendo o doce
+  const qtdPedida = Number(String(entrada.quantidade ?? '').replace(',', '.'));
+  const pedidoEmKg = normalizarUnidade(String(entrada.unidade || '')) === 'kg';
+  const pedidoDeTorta = pedidoEmKg || (!tamanho && (!qtdPedida || qtdPedida <= 3));
+  // pedido em kg com nome de doce ("1kg de brigadeiro", "prestígio 2kg", "nozes 1kg"): doce não é
+  // vendido por kg, então é a torta do sabor (antes: "vendido por unidade" ou pergunta entre doces)
+  const kgEmProdutoDeUnidade = pedidoEmKg && (resolucao.ok
+    ? normalizeText(String(resolucao.produto.unidade || '')) !== 'kg'
+    : ['VARIACAO_OBRIGATORIA', 'UNIDADE_INVALIDA'].includes(resolucao.pendencia.codigo));
+  if (!produtoId && nomeBusca && pedidoDeTorta && (kgEmProdutoDeUnidade || (!resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO'))
+    && !/\b(?:tortas?|bolos?|doces?|salgad\w*|mini)\b/.test(normalizeText(nomeBusca))) {
+    const comoTorta = await resolverProduto(db, canal, { nome: `torta ${nomeBusca}`, produto_id: null, tamanho, variacao: variacaoBusca }, ctx);
+    if (comoTorta.ok && normalizeText(comoTorta.produto.catalogo || '') === 'tortas') resolucao = comoTorta;
+  }
   if (!resolucao.ok && !produtoId && ['PRODUTO_NAO_ENCONTRADO', 'VARIACAO_INVALIDA'].includes(resolucao.pendencia.codigo)) {
     resolucao = { ok: false, pendencia: await sugerirTortas(db, canal, nome, variacao, resolucao.pendencia) };
   }
@@ -1249,7 +1294,9 @@ export async function resolverItem(
   // doce com tamanho P/M/G não vira torta ou bolo por kg: "leite ninho" embaixo de "Doce simples
   // tamanho P" achava a torta LEITE NINHO E CREME DE AVELÃ (25/11). Sem "torta"/"bolo" no pedido,
   // não é esse produto: o sistema pergunta em vez de pedir os kg de uma torta
+  // (só produto vendido por kg e sem tamanho: o QUINDIM, do catálogo de bolos, tem P e G)
   if (!produtoId && /^[PMG]$/i.test(String(tamanho || '').trim()) && ['tortas', 'bolos'].includes(normalizeText(p.catalogo || ''))
+    && !p.tamanho && normalizeText(String(p.unidade || '')) === 'kg'
     && !/\b(?:tortas?|bolos?|rocamboles?|pudins?)\b/.test(normalizeText(`${nome} ${variacao}`))) {
     return {
       ok: false,

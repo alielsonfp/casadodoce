@@ -2,3 +2,6 @@
 *.env
 *.wrangler
 *dist
+# auditoria do catálogo (gerados)
+produtos_auditoria.json
+auditoria_resultados.json
