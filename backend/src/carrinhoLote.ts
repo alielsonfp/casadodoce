@@ -481,10 +481,13 @@ async function sugerirParecidos(db: D1Database, canal: Canal, texto: string): Pr
   // pediu torta (ou bolo): parecido tem que ser torta (ou bolo), nunca chocolate de Natal
   // com o mesmo sabor; bolo sem parecido ainda ganha as tortas em sugerirTortas
   const tipo = ['torta', 'bolo'].includes(pedidos[0]) ? pedidos[0] : '';
-  const candidatos = (await buscarProdutosPorAlgumaPalavra(db, pedidos, canal))
+  const achados = (await buscarProdutosPorAlgumaPalavra(db, pedidos, canal))
     .filter(temSabor)
-    .filter(p => !tipo || tokensComparaveis(p.nome)[0] === tipo)
-    .map(p => ({ p, n: pontos(p) }));
+    .filter(p => !tipo || tokensComparaveis(p.nome)[0] === tipo);
+  // a primeira palavra é o tipo do produto quando algum cadastro começa com ela ("fudge de
+  // chocolate ao leite" não sugere Papai Noel de chocolate ao leite: só fudges)
+  const doMesmoTipo = achados.filter(p => tokensComparaveis(p.nome)[0] === pedidos[0]);
+  const candidatos = (doMesmoTipo.length ? doMesmoTipo : achados).map(p => ({ p, n: pontos(p) }));
   const melhor = Math.max(0, ...candidatos.map(c => c.n));
   if (melhor < 2) return [];
   const escolhidos = candidatos.filter(c => c.n === melhor).map(c => c.p);
@@ -1158,6 +1161,14 @@ async function sugerirTortas(db: D1Database, canal: Canal, nome: string, variaca
   };
 }
 
+// Quantidade mínima de venda por produto (Graciele, 26/11: vale o catálogo novo, fudges só acima
+// de 20 unidades). Pelo começo do nome, para valer também nos dois canais.
+const QUANTIDADES_MINIMAS: Array<[RegExp, number]> = [[/^fudges?\b/, 20]];
+function quantidadeMinima(p: Produto): number {
+  const nome = normalizeText(p.nome || '');
+  return QUANTIDADES_MINIMAS.find(([regra]) => regra.test(nome))?.[1] || 0;
+}
+
 // Resolve produto + quantidade e monta o item. Falha = pendência (nada gravado).
 export async function resolverItem(
   db: D1Database,
@@ -1285,6 +1296,37 @@ export async function resolverItem(
     const comoTorta = await resolverProduto(db, canal, { nome: `torta ${nomeBusca}`, produto_id: null, tamanho, variacao: variacaoBusca }, ctx);
     if (comoTorta.ok && normalizeText(comoTorta.produto.catalogo || '') === 'tortas') resolucao = comoTorta;
   }
+  // sabor no nome ("fudge de chocolate ao leite e castanhas", "cone de amendoim de pimenta"): o
+  // começo é o produto e o resto, o sabor; vale só se assim achar o produto
+  const partes = /^(.+?)\s+(?:de|com|sabor)\s+(.+)$/.exec(nomeBusca || '');
+  // o produto escolhido não começa com o tipo pedido ("brigadeiro de chocolate" achava a BARRA DE
+  // CHOCOLATE DE NATAL RECHEADA COM BRIGADEIRO, auditoria 26/11): o tipo pedido vem primeiro
+  const tipoPedido = partes ? tokensComparaveis(partes[1]) : [];
+  const comecaComTipo = (prod: Produto) => {
+    const doProduto = tokensComparaveis(prod.nome);
+    return tipoPedido.length > 0 && tipoPedido.every((t, i) => doProduto[i] === t);
+  };
+  const tipoErrado = resolucao.ok && partes && !comecaComTipo(resolucao.produto);
+  const naoAchado = !resolucao.ok && resolucao.pendencia.codigo === 'PRODUTO_NAO_ENCONTRADO';
+  if (partes && !produtoId && !variacaoBusca && (naoAchado || tipoErrado)) {
+    // 1. o resto é o sabor do produto ("fudge de chocolate ao leite e castanhas" = FUDGES); o sabor
+    //    vai para a observação pelo nome original do pedido, mais abaixo. Também cortando no último
+    //    "de" ("cone de amendoim" + "pimenta"), desde que o produto comece com o tipo pedido
+    const pelaParte = await resolverProduto(db, canal, { nome: partes[1], produto_id: null, tamanho, variacao: partes[2] }, ctx);
+    const noUltimo = /^(.+)\s+(?:de|com|sabor)\s+(.+)$/.exec(nomeBusca || '');
+    const pelaUltima = !(pelaParte.ok && comecaComTipo(pelaParte.produto)) && noUltimo && noUltimo[1] !== partes[1]
+      ? await resolverProduto(db, canal, { nome: noUltimo[1], produto_id: null, tamanho, variacao: noUltimo[2] }, ctx)
+      : null;
+    if (pelaParte.ok && comecaComTipo(pelaParte.produto)) {
+      resolucao = pelaParte;
+    } else if (pelaUltima?.ok && comecaComTipo(pelaUltima.produto)) {
+      resolucao = pelaUltima;
+    } else if (/^(?:chocolate|coco|leite|leite condensado|leite ninho)$/.test(normalizeText(partes[2]))) {
+      // 2. sabor que já é o do próprio doce ("brigadeiro de chocolate", "beijinho de coco"): o doce
+      const soTipo = await resolverProduto(db, canal, { nome: partes[1], produto_id: null, tamanho, variacao: '' }, ctx);
+      if (soTipo.ok && comecaComTipo(soTipo.produto)) resolucao = soTipo;
+    }
+  }
   if (!resolucao.ok && !produtoId && ['PRODUTO_NAO_ENCONTRADO', 'VARIACAO_INVALIDA'].includes(resolucao.pendencia.codigo)) {
     resolucao = { ok: false, pendencia: await sugerirTortas(db, canal, nome, variacao, resolucao.pendencia) };
   }
@@ -1326,6 +1368,20 @@ export async function resolverItem(
 
   const qtd = resolverQuantidade(p, entrada, exigirQuantidade);
   if (!qtd.ok) return qtd;
+  // quantidade mínima de venda (catálogo da Linha Presente 2027: fudges "acima de 20 unidades")
+  const minimo = quantidadeMinima(p);
+  if (minimo && qtd.quantidade < minimo) {
+    return {
+      ok: false,
+      pendencia: {
+        item: nome,
+        campo: 'quantidade',
+        codigo: 'QUANTIDADE_MINIMA',
+        quantidade_minima: minimo,
+        mensagem: `${tituloProduto(p.nome)} é vendido a partir de ${minimo} unidades. Quantos você deseja (mínimo ${minimo})?`
+      } as PendenciaItem
+    };
+  }
   // descricao_personalizacao (tema, decoração, frase) entra na observação: não pode se perder
   // doce fino é um produto só para todos os modelos: o modelo que o cliente pediu
   // ("concha fechada branca") vai na observação para a produção saber qual fazer
