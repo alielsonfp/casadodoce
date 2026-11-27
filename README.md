@@ -51,10 +51,8 @@ Acesse no seu navegador: **`http://localhost:8787`**
 * A API responderá em `http://localhost:8787/api/*`.
 * O healthcheck responderá em `http://localhost:8787/health`.
 
-### 🔑 Credenciais Padrão (RBAC):
-* **👑 Administrador**: `admin@casadodoce.com.br` | Senha: `SenhaForteSegura123!`
-* **💼 Operador**: `operador@casadodoce.com.br` | Senha: `Operador123!`
-* **👨‍🍳 Cozinha**: `cozinha@casadodoce.com.br` | Senha: `Cozinha123!`
+### 🔑 Usuários (RBAC):
+Perfis: administrador, operador e cozinha. As senhas não ficam no repositório: os usuários são criados pelo painel (Usuários e Acessos) e o seed local fica em `backend/scripts/generate_seed.js`.
 
 ---
 

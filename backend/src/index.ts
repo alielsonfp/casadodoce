@@ -758,7 +758,7 @@ app.post('/api/admin/carrinhos/:chave/fechar', authMiddleware, async (c) => {
     WHERE chave = ?
   `).bind(JSON.stringify(itensProcessados), totalFinal, chave).run();
 
-  // Chatvolt: mesma etapa "Cliente fechou a venda" do fechamento pelo chatbot
+  // Chatvolt: mesma etapa de pedido fechado (Finalizado) do fechamento pelo chatbot
   if (c.env.CHATVOLT_API_KEY && ehConversaChatvolt(conversationId)) {
     c.executionCtx.waitUntil((async () => {
       try {
@@ -2777,7 +2777,8 @@ const encaminharConversa = async (
 ): Promise<ResultadoEncaminhar> => {
   // Emergência sem reclamação de pedido no motivo vai para o Comercial (cliente não recebe o número de emergência)
   const { destino, trocado } = destinoDoEncaminhamento(destinoPedido, motivo);
-  const etapa = ETAPAS_EQUIPE[destino];
+  // "revenda" é a etapa Revenda do CRM (configurada no deploy: CHATVOLT_ETAPA_REVENDA)
+  const etapa = destino === 'revenda' ? String(c.env.CHATVOLT_ETAPA_REVENDA || '').trim() : ETAPAS_EQUIPE[destino];
   if (!ehConversaChatvolt(conversationId) || !etapa) {
     return { status: 400, corpo: { sucesso: false, erro: `Envie conversationId e destino (${Object.keys(ETAPAS_EQUIPE).join(', ')}).` } };
   }
@@ -2893,8 +2894,11 @@ const passarRevendaParaEquipe = async (
   }
   if (c.env.KV_CACHE) await c.env.KV_CACHE.put(chave, origem, { expirationTtl: 120 }).catch(() => undefined);
   console.log(`[Revenda] ${conversationId}: revendedor aprovado (${cadastro.nome}, cliente ${cadastro.id}) pela ${origem}; passando para a equipe`);
+  // etapa Revenda do CRM (humano, IA desligada, tag REVENDA; Graciele/usuário 27/11); sem ela
+  // configurada no deploy, continua indo para o Comercial
+  const destinoRevenda = String(c.env.CHATVOLT_ETAPA_REVENDA || '').trim() ? 'revenda' : 'comercial';
   const { corpo } = await encaminharConversa(
-    c, conversationId, 'comercial',
+    c, conversationId, destinoRevenda,
     `Revendedor aprovado (${cadastro.nome}): atendimento direto pela equipe, pedido feito pelo consultor.`,
     { fecharSeConfirmou: false }
   );
@@ -3206,7 +3210,7 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
   const requerAtendimentoHumano = pendencias.length > 0;
 
   // Chatvolt: variáveis, confirmação ao cliente e, só depois de ela sair, a etapa
-  // "Cliente fechou a venda" (mover antes cortaria a mensagem).
+  // de pedido fechado, o Finalizado (mover antes cortaria a mensagem).
   // Sem confirmação enviada a conversa fica onde está e o agente avisa o cliente.
   let confirmacaoEnviada = false;
   if (c.env.CHATVOLT_API_KEY && ehConversaChatvolt(chave)) {
@@ -3219,7 +3223,7 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
     });
     // IA desligada antes da confirmação: a resposta que o agente (Vendas ou Recepção) está
     // escrevendo para a ferramenta não sai depois do "✅ Pedido registrado", e daí em
-    // diante quem fala é a equipe. A etapa "Cliente fechou a venda" não desliga a IA.
+    // diante quem fala é a equipe (o Finalizado também deixa a IA desligada por 12 h).
     await definirIaChatvolt(chave, false, c.env.CHATVOLT_API_KEY);
     const envio = await dispararEnvioChatvolt(chave, null, confirmacao, c.env.CHATVOLT_API_KEY);
     confirmacaoEnviada = envio.success;

@@ -4,12 +4,14 @@ export interface Env {
   KV_CACHE: KVNamespace;
   ASSETS?: Fetcher;
   CHATVOLT_API_KEY: string;
-  // etapa do CRM "Cliente fechou a venda"; vazia = API não move a conversa
+  // etapa do CRM de pedido fechado (Finalizado desde 27/11); vazia = API não move a conversa
   CHATVOLT_ETAPA_VENDA_FECHADA?: string;
   // etapa do CRM "Cadastro para finalizar pedido"; vazia = a API não transfere
   CHATVOLT_ETAPA_CADASTRO?: string;
   // etapa do CRM onde o consultor finaliza o pedido (webhook fecha o carrinho automaticamente)
   CHATVOLT_ETAPA_FECHAR_CONSULTOR?: string;
+  // etapa "Revenda" do CRM (revendedor aprovado, humano, IA desligada); vazia = revendedor vai para o Comercial
+  CHATVOLT_ETAPA_REVENDA?: string;
   // etapa do CRM onde o webhook consulta o cliente da conversa
   CHATVOLT_ETAPA_CONSULTAR_CLIENTE?: string;
   JWT_SECRET: string;

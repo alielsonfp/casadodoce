@@ -208,7 +208,7 @@ curl -X POST "https://api.casadodoce.com.br/api/auth/login" \
   -H "Content-Type: application/json" \
   -d '{
     "email": "admin@casadodoce.com.br",
-    "senha": "SenhaForteSegura123!"
+    "senha": "SUA_SENHA"
   }'
 ```
 

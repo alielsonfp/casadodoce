@@ -32,10 +32,15 @@ enabled = true
 
 [vars]
 CHATVOLT_API_KEY = "fcf3431d-6217-4299-8897-e6b9d40874d6"
-# Etapa "Cliente fechou a venda" do CRM do Chatvolt (chatbot e painel); vazio = a API não move a conversa
-CHATVOLT_ETAPA_VENDA_FECHADA = "cmt1ouypf0eu5rm9k7do29zme"
+# Etapa para onde vai a conversa quando o pedido fecha (chatbot e painel); vazio = a API não move a conversa.
+# Desde 27/11 é o "Finalizado" (antes "Cliente fechou a venda", cmt1ouypf0eu5rm9k7do29zme, que sai do CRM):
+# IA desligada por 12 h, dúvida vai para "Duvidas" (humano) e depois "Religar IA" volta tudo ao Início
+CHATVOLT_ETAPA_VENDA_FECHADA = "cmwf8p4wj079r9cr7rd3jt3h6"
 # Etapa "Cadastro para finalizar pedido": a API pede os dados e transfere para a Recepção; vazio = não transfere
 CHATVOLT_ETAPA_CADASTRO = "cmvi9oy9t0581joivkyjhukui"
+# Etapa "Revenda" do CRM: revendedor aprovado vai direto para ela (humano, IA desligada, tag REVENDA).
+# Vazio = o revendedor vai para o Atendimento comercial. Criada pelo MCP em 27/11.
+CHATVOLT_ETAPA_REVENDA = "cmwz8c3md06i87wzcanoizfpk"
 # Etapa do CRM onde o consultor finaliza o pedido (webhook fecha o carrinho automaticamente)
 CHATVOLT_ETAPA_FECHAR_CONSULTOR = "cmwf8p4wj079r9cr7rd3jt3h6"
 # Etapa do CRM onde o webhook consulta o cliente da conversa

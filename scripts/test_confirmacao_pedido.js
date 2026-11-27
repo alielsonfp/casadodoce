@@ -41,6 +41,14 @@ teste('entrega: só o período (nunca horário) e endereço', () => {
   assert.match(m, /Entrega:\* 27\/10\/2026, no período da tarde/);
   assert.doesNotMatch(m, /14:00/);
   assert.match(m, /📍 Rua Teste, 10 - Centro/);
+  // taxa de entrega: o total é dos produtos e a equipe informa a taxa
+  assert.match(m, /\*Total dos produtos:\*/);
+  assert.match(m, /taxa de entrega depende da região e não está incluída no total/);
+});
+
+teste('retirada não fala de taxa de entrega', () => {
+  const m = mensagemPedidoFechado(base, [brigadeiro], sem);
+  assert.doesNotMatch(m, /taxa de entrega|dos produtos/);
 });
 
 teste('kg com vírgula e total estimado; preço a definir; revisão e fora do horário', () => {

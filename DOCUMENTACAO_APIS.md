@@ -117,7 +117,7 @@ curl -X POST "https://casadodoce-sistema.anderson-9d7.workers.dev/api/auth/login
   -H "Content-Type: application/json" \
   -d '{
     "email": "admin@casadodoce.com.br",
-    "senha": "SenhaForteSegura123!"
+    "senha": "SUA_SENHA"
   }'
 ```
 

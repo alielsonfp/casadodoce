@@ -482,7 +482,7 @@ export function gerarIdPedido(): string {
 }
 
 // Confirmação do pedido enviada pelo próprio sistema. A conversa vai em seguida
-// para "Cliente fechou a venda" (IA desligada), o que corta a resposta do agente.
+// para a etapa de pedido fechado (Finalizado, IA desligada), o que corta a resposta do agente.
 export const mensagemPedidoFechado = (
   pedido: Pedido,
   itens: any[],
@@ -509,9 +509,11 @@ export const mensagemPedidoFechado = (
     '',
     ...linhas,
     '',
-    `💰 *Total${estimado ? ' estimado' : ''}:* ${formatarMoeda(pedido.total_final)}`,
+    // na entrega o total é só dos produtos: a taxa depende da região e quem informa é a equipe (27/11)
+    `💰 *Total${estimado ? ' estimado' : ''}${entrega ? ' dos produtos' : ''}:* ${formatarMoeda(pedido.total_final)}`,
     recebimento,
     ...(entrega && pedido.endereco ? [`📍 ${pedido.endereco}`] : []),
+    ...(entrega ? ['', '🚚 A taxa de entrega depende da região e não está incluída no total. Nossa equipe informa o valor junto com o pagamento.'] : []),
     ...(estimado ? ['', 'Itens vendidos por kg têm o valor final ajustado na pesagem.'] : []),
     ...(revisao ? ['', 'Nossa equipe vai revisar os detalhes (personalização e/ou preço a definir) e confirmar o valor antes da produção.'] : []),
     '',
