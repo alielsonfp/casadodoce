@@ -87,11 +87,8 @@ comAgora(`${HOJE} 10:00`, () => {
   assert.equal(base(SABADO, 'tarde', '20:30').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
   assert.equal(base(SABADO, 'manha', '08:29').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
   assert.equal(base(SABADO, 'manha', '08:30').valido, true);
-  assert.equal(base(DOMINGO, 'manha', '08:59').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
-  assert.equal(base(DOMINGO, 'manha', '09:00').valido, true);
-  assert.equal(base(DOMINGO, 'manha', '10:00').valido, true);
-  assert.equal(base(DOMINGO, 'tarde', '20:29').valido, true);
-  assert.equal(base(DOMINGO, 'tarde', '20:30').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
+  // domingo não tem encomenda nem produção (30/11): retirada recusada em qualquer horário
+  for (const h of ['09:00', '10:00', '20:29']) assert.equal(base(DOMINGO, 'manha', h).codigo, 'DOMINGO_SEM_ENCOMENDA', h);
   assert.equal(base('2026-10-12', 'manha', '10:00').codigo, 'DATA_LOJA_FECHADA');
   assert.equal(base(TERCA, 'noite', '20:00').codigo, 'PERIODO_ENTREGA_INVALIDO');
   assert.equal(base(TERCA, 'Tarde/Noite', '15:00').codigo, 'PERIODO_ENTREGA_INVALIDO');
@@ -103,7 +100,7 @@ comAgora(`${HOJE} 10:00`, () => {
   assert.equal(base('2026-09-22', 'manha', '10:00').codigo, 'HORARIO_PASSADO');
   assert.equal(base(HOJE, 'tarde', '09:00').codigo, 'HORARIO_PASSADO');
 });
-// entrega: segunda a sábado, manhã ou tarde, sem domingo; retirada segue a janela acima (agora = quarta 10:00)
+// entrega: segunda a sábado, manhã ou tarde; domingo sem encomenda; retirada segue a janela acima (agora = quarta 10:00)
 comAgora(`${HOJE} 10:00`, () => {
   const TERCA = '2026-09-29', SABADO = '2026-09-26', DOMINGO = '2026-09-27';
   const ent = (data, periodo) => v({ data_encomenda: data, retirada_ou_entrega: 'Entrega', periodo_entrega: periodo });
@@ -111,12 +108,13 @@ comAgora(`${HOJE} 10:00`, () => {
     assert.equal(ent(data, 'manhã').valido, true, data);
     assert.equal(ent(data, 'tarde').valido, true, data);
   }
+  // domingo: nem entrega nem retirada; não passa para a equipe, a IA pede outro dia
   const dom = ent(DOMINGO, 'manhã');
-  assert.equal(dom.codigo, 'ENTREGA_DOMINGO');
-  assert.equal(dom.atendimento_humano, true);
-  assert.match(dom.mensagem, /domingo/);
-  // retirada no domingo e até 20:29 continua valendo
-  assert.equal(v({ data_encomenda: DOMINGO, retirada_ou_entrega: 'Retirada', horario_entrega: '20:29' }).valido, true);
+  assert.equal(dom.codigo, 'DOMINGO_SEM_ENCOMENDA');
+  assert.equal(dom.atendimento_humano, false);
+  assert.match(dom.mensagem, /domingos não fazemos encomendas/);
+  assert.equal(v({ data_encomenda: DOMINGO, retirada_ou_entrega: 'Retirada', horario_entrega: '20:29' }).codigo, 'DOMINGO_SEM_ENCOMENDA');
+  assert.equal(v({ data_encomenda: DOMINGO, retirada_ou_entrega: 'Retirada' }).codigo, 'DOMINGO_SEM_ENCOMENDA');
   assert.equal(v({ data_encomenda: TERCA, retirada_ou_entrega: 'Retirada', horario_entrega: '08:30' }).valido, true);
 });
 // período deduzido do horário e aviso de horário aproximado na entrega

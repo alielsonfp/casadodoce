@@ -2075,9 +2075,11 @@ const handleWebhookConsultarCliente = async (c: any) => {
     }
   }
 
-  // 6. Se ainda não achou, tenta por nome (do payload ou do carrinho)
+  // 6. Por nome, só quando não há telefone nenhum: com telefone, contato sem cadastro é cliente
+  // sem cadastro. 30/11: "Carol" (sem cadastro neste número) pegou o cadastro de outra Carolina
+  // e gravou o telefone e o nome dela nas variáveis da conversa
   const nomeBusca = userName || carrinho?.cliente || '';
-  if (!cliente && nomeBusca) {
+  if (!cliente && nomeBusca && !/\d{8}/.test(String(telefoneConsultado || '').replace(/\D/g, ''))) {
     try {
       const encontrados = await buscarClientePorNome(c.env.DB, nomeBusca);
       if (encontrados && encontrados.length > 0) {
@@ -2101,8 +2103,9 @@ const handleWebhookConsultarCliente = async (c: any) => {
     }
   }
 
-  // Sincronização em background com Chatvolt se o cliente foi localizado
-  if (conversationId && cliente) {
+  // Sincronização em background com Chatvolt se o cliente foi localizado (nunca por nome: pode ser
+  // outra pessoa, e o canal dela iria para a conversa)
+  if (conversationId && cliente && metodoBusca !== 'nome') {
     if (c.executionCtx) {
       c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversationId, cliente));
     } else {

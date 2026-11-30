@@ -180,7 +180,8 @@ export interface ValidacaoHorarioResultado {
   mensagem?: string;
 }
 
-const MENSAGEM_EXPEDIENTE = 'Entregas: segunda a sábado das 09:00 às 18:00 (entrega no domingo só combinando com a equipe). Retiradas na loja: segunda a sábado das 08:30 às 20:30; domingo das 09:00 às 20:30. Feriados não estão disponíveis.';
+const MENSAGEM_EXPEDIENTE = 'Entregas: segunda a sábado das 09:00 às 18:00. Retiradas na loja: segunda a sábado das 08:30 às 20:30. Domingo e feriados não têm encomendas.';
+export const MENSAGEM_DOMINGO = 'Aos domingos não fazemos encomendas nem temos produção. No domingo a loja vende só o que tem a pronta entrega. Para encomendar, escolha um dia de segunda a sábado.';
 
 function invalido(codigo: string, erro: string, atendimento_humano = false, mensagem?: string): ValidacaoHorarioResultado {
   return { valido: false, codigo, atendimento_humano, erro, mensagem: mensagem || erro };
@@ -192,27 +193,24 @@ function paraIso(d: Date): string {
 
 // Janelas de entrega e de retirada, separadas do atendimento humano
 // (calcularStatusAtendimento, o chat fecha às 18:00):
-// - entrega: seg-sáb 09:00-18:00 (18:00 incluso), domingo vai para a equipe (ENTREGA_DOMINGO, atendimento humano);
-// - retirada (ou tipo ainda não informado): seg-sáb 08:30-20:30, domingo 09:00-20:30 (20:30 exclusivo).
-// Recebe data AAAA-MM-DD e horário HH:mm já validados; feriado fica com quem chama.
+// - entrega: seg-sáb 09:00-18:00 (18:00 incluso);
+// - retirada (ou tipo ainda não informado): seg-sáb 08:30-20:30 (20:30 exclusivo).
+// Domingo não tem encomenda (DOMINGO_SEM_ENCOMENDA, conferido antes, com os feriados).
+// Recebe data AAAA-MM-DD e horário HH:mm já validados; feriado e domingo ficam com quem chama.
 export function validarJanelaHorario(data_encomenda: string, horario_entrega: string, retirada_ou_entrega?: string | null): ValidacaoHorarioResultado {
   const min = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
   const [ano, mes, dia] = data_encomenda.slice(0, 10).split('-').map(Number);
   const diaSemana = new Date(ano, mes - 1, dia).getDay();
   const minutosSolicitado = min(horario_entrega);
+  if (diaSemana === 0) return invalido('DOMINGO_SEM_ENCOMENDA', 'Domingo não tem encomenda nem produção.', false, MENSAGEM_DOMINGO);
   if (/entrega/i.test(retirada_ou_entrega || '')) {
-    // entrega no domingo não é recusada: quem combina é a equipe
-    if (diaSemana === 0) {
-      return invalido('ENTREGA_DOMINGO', 'Entrega no domingo é combinada com a equipe.', true,
-        'Entrega no domingo é combinada com a nossa equipe. Encaminhe para o atendimento humano.');
-    }
     if (minutosSolicitado < min('09:00') || minutosSolicitado > min('18:00')) {
       return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'O horário de entrega está fora da janela de entregas.', false, MENSAGEM_EXPEDIENTE);
     }
     return { valido: true };
   }
-  // loja de Cocal do Sul (Graciele, 18/11): seg-sáb 08:30-20:30, domingo 09:00-20:30, sem fechar ao meio-dia
-  const abertura = diaSemana === 0 ? min('09:00') : min('08:30');
+  // loja de Cocal do Sul (Graciele, 18/11): seg-sáb 08:30-20:30, sem fechar ao meio-dia
+  const abertura = min('08:30');
   if (minutosSolicitado < abertura || minutosSolicitado >= min('20:30')) {
     return invalido('HORARIO_FORA_DO_EXPEDIENTE', 'O horário de retirada está fora da janela de retiradas.', false, MENSAGEM_EXPEDIENTE);
   }
@@ -278,9 +276,14 @@ export function validarDataHorarioPedido({
   if (!m || !dataPedido || paraIso(dataPedido) !== dataStr) {
     return invalido('DATA_INVALIDA', 'Data do pedido inválida ou inexistente (esperado AAAA-MM-DD).');
   }
-  // Feriados permanecem fechados. Domingo só tem retirada (sem entrega): ver validarJanelaHorario.
+  // Feriados permanecem fechados.
   if (FERIADOS_LOJA.includes(dataStr)) {
     return invalido('DATA_LOJA_FECHADA', 'A loja não funciona nessa data (feriado). Por favor, escolha outra data para retirada/entrega.');
+  }
+  // Domingo não tem encomenda nem produção (Graciele, 30/11): nem retirada nem entrega. A loja
+  // abre no domingo, mas só com o que tem a pronta entrega. Vale também para "hoje" num domingo.
+  if (dataPedido.getDay() === 0) {
+    return invalido('DOMINGO_SEM_ENCOMENDA', 'Domingo não tem encomenda nem produção.', false, MENSAGEM_DOMINGO);
   }
 
   // período: só manhã/tarde (aceita "Manhã"/"Tarde"); qualquer outro valor é rejeitado, nunca convertido.

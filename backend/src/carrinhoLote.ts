@@ -1179,6 +1179,14 @@ export async function resolverItem(
   linhaConferida = false
 ): Promise<{ ok: true; item: ItemMontado; produto: Produto } | { ok: false; pendencia: PendenciaItem }> {
   if (!entrada.produto_id) entrada = expandirSigla(entrada);
+  // doce "preto" é o ao leite (30/11: "6 doces de morango preto e 6 branco" virou copinho trufado no
+  // preto e doce especial no branco). Só o copinho trufado tem PRETO no nome: ele continua quando o
+  // cliente diz "copinho" (no nome ou na linha)
+  // (a linha da expansão "2 de cada" também conta: os sabores da linha do copinho ficam no copinho)
+  const textoDoPreto = normalizeText(`${entrada.nome || entrada.produto || ''} ${entrada.variacao || ''} ${entrada.linha_classe || ''}`);
+  if (!entrada.produto_id && /\b(?:morangos?|uvas?)\s+pret[oa]s?\b/.test(textoDoPreto) && !/\bcopinhos?\b/.test(textoDoPreto)) {
+    entrada = { ...entrada, nome: String(entrada.nome || entrada.produto || '').replace(/\bpret[oa]s?\b/gi, 'ao leite'), produto: undefined };
+  }
   const camuflado = entrada.produto_id ? null : (morangoCamuflado(entrada) || await itemDaLinha(db, canal, entrada, ctx));
   if (camuflado && 'codigo' in camuflado) return { ok: false, pendencia: { ...camuflado, quantidade: entrada.quantidade } as PendenciaItem };
   if (camuflado) entrada = camuflado as EntradaItem;
@@ -1543,7 +1551,7 @@ export interface DadosEncomenda {
 
 function campoDoCodigoHorario(codigo?: string): string {
   if (!codigo) return 'horario_entrega';
-  if (codigo.startsWith('DATA_') || codigo === 'ATENDIMENTO_HUMANO_NECESSARIO' || codigo === 'ENTREGA_DOMINGO') return 'data_encomenda';
+  if (codigo.startsWith('DATA_') || codigo === 'ATENDIMENTO_HUMANO_NECESSARIO' || codigo === 'ENTREGA_DOMINGO' || codigo === 'DOMINGO_SEM_ENCOMENDA') return 'data_encomenda';
   if (codigo.startsWith('PERIODO_')) return 'periodo_entrega';
   return 'horario_entrega';
 }
