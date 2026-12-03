@@ -87,8 +87,9 @@ comAgora(`${HOJE} 10:00`, () => {
   assert.equal(base(SABADO, 'tarde', '20:30').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
   assert.equal(base(SABADO, 'manha', '08:29').codigo, 'HORARIO_FORA_DO_EXPEDIENTE');
   assert.equal(base(SABADO, 'manha', '08:30').valido, true);
-  // domingo não tem encomenda nem produção (30/11): retirada recusada em qualquer horário
-  for (const h of ['09:00', '10:00', '20:29']) assert.equal(base(DOMINGO, 'manha', h).codigo, 'DOMINGO_SEM_ENCOMENDA', h);
+  // domingo (02/12): retirada das 09:00 às 20:30, pedida até sábado às 11:00 (agora é quarta)
+  for (const h of ['09:00', '10:00', '20:29']) assert.equal(base(DOMINGO, '', h).valido, true, h);
+  for (const h of ['08:30', '08:59', '20:30']) assert.equal(base(DOMINGO, '', h).codigo, 'HORARIO_FORA_DO_EXPEDIENTE', h);
   assert.equal(base('2026-10-12', 'manha', '10:00').codigo, 'DATA_LOJA_FECHADA');
   assert.equal(base(TERCA, 'noite', '20:00').codigo, 'PERIODO_ENTREGA_INVALIDO');
   assert.equal(base(TERCA, 'Tarde/Noite', '15:00').codigo, 'PERIODO_ENTREGA_INVALIDO');
@@ -108,15 +109,41 @@ comAgora(`${HOJE} 10:00`, () => {
     assert.equal(ent(data, 'manhã').valido, true, data);
     assert.equal(ent(data, 'tarde').valido, true, data);
   }
-  // domingo: nem entrega nem retirada; não passa para a equipe, a IA pede outro dia
+  // entrega no domingo: depende de disponibilidade, vai para a equipe
   const dom = ent(DOMINGO, 'manhã');
-  assert.equal(dom.codigo, 'DOMINGO_SEM_ENCOMENDA');
-  assert.equal(dom.atendimento_humano, false);
-  assert.match(dom.mensagem, /domingos não fazemos encomendas/);
-  assert.equal(v({ data_encomenda: DOMINGO, retirada_ou_entrega: 'Retirada', horario_entrega: '20:29' }).codigo, 'DOMINGO_SEM_ENCOMENDA');
-  assert.equal(v({ data_encomenda: DOMINGO, retirada_ou_entrega: 'Retirada' }).codigo, 'DOMINGO_SEM_ENCOMENDA');
+  assert.equal(dom.codigo, 'ENTREGA_DOMINGO');
+  assert.equal(dom.atendimento_humano, true);
+  assert.match(dom.mensagem, /depende de disponibilidade/);
+  assert.equal(v({ data_encomenda: DOMINGO, retirada_ou_entrega: 'Retirada', horario_entrega: '20:29' }).valido, true);
+  assert.equal(v({ data_encomenda: DOMINGO, retirada_ou_entrega: 'Retirada' }).codigo, 'HORARIO_ENTREGA_NECESSARIO');
   assert.equal(v({ data_encomenda: TERCA, retirada_ou_entrega: 'Retirada', horario_entrega: '08:30' }).valido, true);
 });
+// prazo do domingo (27/09): até sábado (26/09) às 11:00; depois, a equipe vê se encaixa
+const DOM = '2026-09-27';
+const retDom = () => v({ data_encomenda: DOM, retirada_ou_entrega: 'Retirada', horario_entrega: '15:00' });
+comAgora('2026-09-25 19:00', () => assert.equal(retDom().valido, true, 'sexta à noite pode'));
+comAgora('2026-09-26 10:59', () => assert.equal(retDom().valido, true, 'sábado 10:59 pode'));
+comAgora('2026-09-26 11:00', () => {
+  const r = retDom();
+  assert.equal(r.codigo, 'PEDIDO_DOMINGO_FORA_PRAZO');
+  assert.equal(r.atendimento_humano, true);
+  assert.match(r.mensagem, /até sábado às 11:00/);
+});
+comAgora('2026-09-26 16:00', () => assert.equal(retDom().codigo, 'PEDIDO_DOMINGO_FORA_PRAZO'));
+// no próprio domingo, para hoje: só pronta entrega, sem passar para a equipe
+comAgora('2026-09-27 09:30', () => {
+  for (const tipo of ['Retirada', 'Entrega']) {
+    const r = v({ data_encomenda: DOM, retirada_ou_entrega: tipo, horario_entrega: '15:00', periodo_entrega: 'tarde' });
+    assert.equal(r.codigo, 'DOMINGO_SEM_ENCOMENDA', tipo);
+    assert.equal(r.atendimento_humano, false);
+    assert.match(r.mensagem, /pronta entrega/);
+  }
+  // no domingo, pedido para segunda segue a regra normal (até 18:00 de domingo)
+  assert.equal(v({ data_encomenda: '2026-09-28', retirada_ou_entrega: 'Retirada', horario_entrega: '10:00' }).valido, true);
+});
+comAgora('2026-09-27 18:30', () => assert.equal(v({ data_encomenda: '2026-09-28', retirada_ou_entrega: 'Retirada', horario_entrega: '10:00' }).codigo, 'PEDIDO_DIA_SEGUINTE_FORA_PRAZO'));
+// sábado depois das 11:00, para o próprio sábado: equipe
+comAgora('2026-09-26 11:30', () => assert.equal(v({ data_encomenda: '2026-09-26', retirada_ou_entrega: 'Retirada', horario_entrega: '15:00' }).codigo, 'PEDIDO_MESMO_DIA_FORA_LIMITE'));
 // período deduzido do horário e aviso de horário aproximado na entrega
 assert.equal(periodoDoHorario('07:00'), 'manhã');
 assert.equal(periodoDoHorario('11:59'), 'manhã');

@@ -57,12 +57,12 @@ function novoCpf() {
   n.push(dv(n)); n.push(dv(n));
   return n.join('');
 }
-// cadastro completo, como a Recepção faz (o CEP é consultado de verdade)
+// cadastro completo, como a Recepção faz (endereço do jeito que o cliente escreveu)
 const cadastrar = (conversationId, telefone, extra) =>
   post('/api/chatbot/cliente', {
     action: 'cadastrar', conversationId, telefone, nome: `Cliente Novo ${rodada}`,
     tipo_pessoa: 'PF', cpf: novoCpf(), data_nascimento: '1990-01-01', email: `teste${++seq}@exemplo.com`,
-    cep: '01310100', numero: '10', ...extra
+    cep: '88801000', logradouro: 'Rua Teste', numero: '10', bairro: 'Centro', cidade: 'Criciúma', ...extra
   });
 const carrinho = async (conversationId) => (await get(`/api/chatbot/carrinho?conversationId=${conversationId}`)).carrinho;
 const pedidosDaConversa = async (conversationId) => {
@@ -234,19 +234,22 @@ teste('10. carrinho alterado depois do CADASTRO_NECESSARIO volta a aberto: cadas
   assert.equal(r.fechamento, undefined);
 });
 
-teste('14. CEP geral da cidade (sem rua): pede rua e bairro; com eles, o cadastro fecha o pedido', async () => {
+teste('14. endereço sem consulta de CEP: falta rua/bairro/cidade pede o dado; a rua é a do cliente', async () => {
   const conv = novaConversa();
   const tel = novoTelefone();
   await adicionarItem(conv, tel, ITEM_CLIENTE);
   assert.equal((await fechar(conv, tel)).codigo, 'CADASTRO_NECESSARIO');
-  const sem = await cadastrar(conv, tel, { cep: '88840000', numero: '719' });
+  const sem = await cadastrar(conv, tel, { logradouro: '', bairro: '', cidade: '', cep: '8880' });
   assert.equal(sem.codigo, 'DADOS_INVALIDOS', JSON.stringify(sem));
-  assert.deepEqual(sem.campos, ['logradouro']);
-  assert.match(sem.mensagem, /rua e o bairro/);
+  assert.deepEqual([...sem.campos].sort(), ['bairro', 'cep', 'cidade', 'logradouro']);
   assert.equal((await carrinho(conv)).status, 'aguardando_cadastro');
-  const com = await cadastrar(conv, tel, { cep: '88840000', numero: '719', logradouro: 'Rua Teste', bairro: 'Centro' });
+  // CEP 88804-350 é da Rua Pedro Manoel Apolinário: fica a rua que o cliente escreveu
+  const com = await cadastrar(conv, tel, { cep: '88804-350', numero: '719', logradouro: 'Rua Rosalino Dal Bó', bairro: 'Santa Augusta', cidade: 'Criciúma', edificio: 'Solar', bloco: 'B', apartamento: '302' });
   assert.equal(com.fechamento?.pedido_fechado, true, JSON.stringify(com));
-  assert.equal(com.cliente?.logradouro, 'Rua Teste', JSON.stringify(com.cliente));
+  assert.equal(com.cliente?.logradouro, 'Rua Rosalino Dal Bó', JSON.stringify(com.cliente));
+  assert.equal(com.cliente?.uf, 'SC');
+  assert.equal(com.cliente?.endereco_pendente ? 1 : 0, 0);
+  assert.match(com.cliente?.endereco || '', /Edifício Solar - Apto 302 - Bloco B - Santa Augusta - Criciúma\/SC - CEP 88804350/);
 });
 
 teste('11. CPF inválido: 200 com DADOS_INVALIDOS e o campo; corrigido, o cadastro fecha o pedido', async () => {

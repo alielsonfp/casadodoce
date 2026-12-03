@@ -69,7 +69,7 @@ teste('só período, sem horário', () => {
 });
 
 teste('pedido de cadastro: todos os dados de uma vez, sem pedir telefone', () => {
-  for (const campo of [/Nome completo/, /CPF \(ou CNPJ/, /Data de nascimento/, /E-mail/, /CEP e número/]) {
+  for (const campo of [/Nome completo/, /CPF \(ou CNPJ/, /Data de nascimento/, /E-mail/, /Rua e número/, /Bairro/, /Cidade/, /• CEP/, /edifício, bloco e apartamento/]) {
     assert.match(MENSAGEM_PEDIR_CADASTRO, campo);
   }
   assert.doesNotMatch(MENSAGEM_PEDIR_CADASTRO, /telefone/i);

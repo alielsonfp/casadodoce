@@ -3102,7 +3102,7 @@ const fecharPedidoChatbot = async (c: any, body: any): Promise<{ resposta: any; 
   // agente pergunta o endereço e fecha de novo com ele (vai no pedido, não no cadastro)
   if (cliDb && retiradaOuEntrega === 'Entrega' && !clienteEndereco) {
     logChatbot('/api/chatbot/pedido', chave, 'ENDERECO_NECESSARIO', 200, inicioMs);
-    const mensagem = 'Falta o endereço de entrega. O pedido NÃO foi criado e o carrinho continua igual: pergunte ao cliente o endereço completo (rua, número, bairro, cidade) e chame o fechamento de novo com o campo "endereco". Não encaminhe para cadastro.';
+    const mensagem = 'Falta o endereço de entrega. O pedido NÃO foi criado e o carrinho continua igual: pergunte ao cliente o endereço completo (rua, número, bairro, cidade, CEP e, se for prédio, nome do edifício, bloco e apartamento) e chame o fechamento de novo com o campo "endereco". Não encaminhe para cadastro.';
     return responder({
       sucesso: false,
       codigo: 'ENDERECO_NECESSARIO',
@@ -3321,7 +3321,10 @@ const CAMPOS_DOS_ERROS: [RegExp, string][] = [
   [/e-?mail/, 'email'],
   [/nascimento/, 'data_nascimento'],
   [/numero do endereco/, 'numero'],
-  [/rua e o bairro/, 'logradouro'],
+  [/\brua\b/, 'logradouro'],
+  [/\bbairro\b/, 'bairro'],
+  [/\bcidade\b/, 'cidade'],
+  [/\bcep\b/, 'cep'],
   [/telefone/, 'telefone'],
   [/nome|razao social/, 'nome']
 ];
@@ -3368,7 +3371,7 @@ const handleChatbotCliente = async (c: any) => {
   const telefone = params.telefone || params.phone || '';
   const nome = params.nome || params.name || '';
   const conversationId = params.conversationId || params.conversation_id || '';
-  const temCamposNovos = !!(params.tipo_pessoa || params.cep || params.cpf || params.cnpj);
+  const temCamposNovos = !!(params.tipo_pessoa || params.cep || params.logradouro || params.cpf || params.cnpj);
   const ehCadastro = action.includes('cadastr') || action.includes('criar') || action.includes('salvar') || (c.req.method === 'POST' && nome && telefone);
 
   if (ehCadastro && temCamposNovos) {
@@ -3376,23 +3379,19 @@ const handleChatbotCliente = async (c: any) => {
       return c.json(respostaDadosInvalidos(['Telefone é obrigatório.']));
     }
 
-    // consulta o CEP por dentro (função direta, não é ferramenta nova pro agente)
-    const resultadoCep = await buscarEnderecoPorCep(params.cep);
-    if (!resultadoCep.ok && resultadoCep.motivo === 'CEP_NAO_ENCONTRADO') {
-      // CEP não existe = não cadastra; o agente pede para conferir e, na 2ª vez, atendimento humano
-      return c.json({
-        sucesso: false,
-        codigo: resultadoCep.motivo,
-        campos: ['cep'],
-        mensagem: 'CEP não encontrado. Peça ao cliente para conferir o CEP e chame o cadastro de novo. Se o CEP não for encontrado pela segunda vez, encaminhe para atendimento de cadastro.'
-      }, 200);
-    }
-    // Todas as APIs de CEP fora do ar = não bloqueia o atendimento: cadastra sem
-    // endereço validado e marca como pendente pra equipe completar depois
-    const cadastroParcial = !resultadoCep.ok;
-    const endereco = resultadoCep.ok
-      ? resultadoCep.endereco
-      : { cep: (params.cep || '').replace(/\D/g, ''), logradouro: '', bairro: '', cidade: '', uf: '', estado: '' };
+    // Endereço como o cliente escreveu, sem consultar o CEP (Graciele, 02/12): a consulta
+    // trocava a rua quando o cliente mandava o CEP de outra rua. CEP de SC começa com 88 ou 89.
+    const cepLimpo = String(params.cep || '').replace(/\D/g, '');
+    const ufInformada = String(params.uf || '').trim().toUpperCase();
+    const uf = ufInformada || (/^8[89]/.test(cepLimpo) ? 'SC' : '');
+    const endereco = {
+      cep: cepLimpo,
+      logradouro: String(params.logradouro || params.rua || '').trim(),
+      bairro: String(params.bairro || '').trim(),
+      cidade: String(params.cidade || '').trim(),
+      uf,
+      estado: String(params.estado || '').trim() || (uf === 'SC' ? 'Santa Catarina' : '')
+    };
 
     const tipoPessoa = (params.tipo_pessoa || '').toUpperCase();
     const erros: string[] = [];
@@ -3413,14 +3412,12 @@ const handleChatbotCliente = async (c: any) => {
     }
     if (!params.email) erros.push('E-mail é obrigatório.');
     else if (!validarEmail(params.email)) erros.push('E-mail inválido.');
-    if (!params.numero && !cadastroParcial) erros.push('Número do endereço é obrigatório.');
-    // CEP geral da cidade (88840-000 etc.) não traz rua nem bairro: vêm do cliente, senão o
-    // pedido sai com endereço incompleto
-    if (resultadoCep.ok && !endereco.logradouro) {
-      endereco.logradouro = String(params.logradouro || params.rua || '').trim();
-      endereco.bairro = endereco.bairro || String(params.bairro || '').trim();
-      if (!endereco.logradouro || !endereco.bairro) erros.push('CEP geral da cidade: informe a rua e o bairro.');
-    }
+    if (!endereco.logradouro) erros.push('Rua do endereço é obrigatória.');
+    if (!String(params.numero || '').trim()) erros.push('Número do endereço é obrigatório.');
+    if (!endereco.bairro) erros.push('Bairro é obrigatório.');
+    if (!endereco.cidade) erros.push('Cidade é obrigatória.');
+    if (!cepLimpo) erros.push('CEP é obrigatório.');
+    else if (cepLimpo.length !== 8) erros.push('CEP inválido: precisa ter 8 números.');
 
     if (erros.length > 0) {
       return c.json(respostaDadosInvalidos(erros));
@@ -3462,7 +3459,7 @@ const handleChatbotCliente = async (c: any) => {
       edificio: params.edificio || '',
       apartamento: params.apartamento || '',
       bloco: params.bloco || '',
-      endereco_pendente: cadastroParcial
+      endereco_pendente: false
       });
     } catch (err: any) {
       return c.json(respostaErroCadastro(err));
@@ -3472,20 +3469,6 @@ const handleChatbotCliente = async (c: any) => {
       c.executionCtx.waitUntil(sincronizarChatvoltCliente(c.env.DB, c.env.CHATVOLT_API_KEY, conversationId, res.cliente));
     }
     const fechamento = await fecharAposCadastro(c, conversationId, telefone);
-
-    if (cadastroParcial) {
-      return c.json({
-        sucesso: true,
-        cadastro_parcial: true,
-        endereco_pendente: true,
-        codigo: 'CADASTRO_SEM_VALIDACAO_CEP',
-        criado: res.criado,
-        atualizado: res.atualizado,
-        mensagem: 'Cliente cadastrado. Não foi possível validar o CEP agora; o endereço ficou pendente e a equipe vai completar depois. Siga o atendimento normalmente.',
-        cliente: res.cliente,
-        ...camposDoFechamento(c, fechamento)
-      });
-    }
 
     return c.json({
       sucesso: true,
