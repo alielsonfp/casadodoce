@@ -439,6 +439,31 @@ async function produtosDoCatalogo(db: D1Database, canal: Canal, catalogo: string
   return ctx.catalogos.get(chave)!;
 }
 
+// "Cesta Doce Natal" (14/12, Paula): no cadastro a cesta é só "Doce Natal", e a busca levava
+// para "Cesta Dia do Natal" pelo "cesta" (R$ 205 no lugar de R$ 293). Várias cestas de Natal
+// não têm "cesta" no nome (Feliz Natal, Boas Lembranças, Sacola 01...) e davam não encontrado.
+// Pedido que começa com cesta/kit/caixa/cesto e cujo resto é o nome exato de uma cesta ou kit
+// (catálogos Natal e Cestas) vai direto para ela. "Kit Puro Afeto" acha a "Cesta Puro Afeto";
+// se o mesmo nome existe como cesta e como kit, vale o tipo que o cliente disse.
+const PREFIXO_CESTA = /^(?:cesta|kit|caixa|cesto)\s+/;
+async function cestaPeloNome(db: D1Database, canal: Canal, nome: string, ctx: ContextoCatalogo): Promise<string | null> {
+  const chave = chaveNome(nome);
+  if (!PREFIXO_CESTA.test(chave)) return null;
+  const resto = chave.replace(PREFIXO_CESTA, '');
+  if (!resto) return null;
+  const candidatos: Produto[] = [];
+  for (const catalogo of ['Natal', 'Cestas']) {
+    for (const p of await produtosDoCatalogo(db, canal, catalogo, ctx)) {
+      if (!/\b(?:cestas?|kits?)\b/.test(normalizeText(p.classe || ''))) continue;
+      const k = chaveNome(p.nome);
+      if (k === chave || k === resto || k.replace(PREFIXO_CESTA, '') === resto) candidatos.push(p);
+    }
+  }
+  const mesmoTipo = candidatos.filter(p => chaveNome(p.nome) === chave);
+  const nomes = unicos((mesmoTipo.length ? mesmoTipo : candidatos).map(p => p.nome));
+  return nomes.length === 1 ? nomes[0] : null;
+}
+
 async function gruposDoCanal(db: D1Database, canal: Canal, ctx: ContextoCatalogo): Promise<Produto[]> {
   if (!ctx.grupos.has(canal)) {
     // banco sem a migration 0012 ainda: segue sem grupos
@@ -1179,6 +1204,10 @@ export async function resolverItem(
   linhaConferida = false
 ): Promise<{ ok: true; item: ItemMontado; produto: Produto } | { ok: false; pendencia: PendenciaItem }> {
   if (!entrada.produto_id) entrada = expandirSigla(entrada);
+  if (!entrada.produto_id) {
+    const cesta = await cestaPeloNome(db, canal, String(entrada.nome || entrada.produto || ''), ctx);
+    if (cesta) entrada = { ...entrada, nome: cesta, produto: undefined };
+  }
   // doce "preto" é o ao leite (30/11: "6 doces de morango preto e 6 branco" virou copinho trufado no
   // preto e doce especial no branco). Só o copinho trufado tem PRETO no nome: ele continua quando o
   // cliente diz "copinho" (no nome ou na linha)
